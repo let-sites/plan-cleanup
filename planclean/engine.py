@@ -595,24 +595,61 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         w = dict(group[0]); w['n'] = w['text'] = re.sub(r'\s+', ' ', t).strip(); w.pop('lines', None)
         for v in group[1:]: ocr._absorb(w, v)
         notes.append(w)
+    # more lines of a room name, as big as it, right above or under it ('BEDROOM 3' over '/ OPT. GUEST' over 'SUITE',
+    # 'BALCONY /' over 'OPT. COVERED PORCH'): they belong to the name and are lettered like it
+    for w in rooms:
+        if w.get('vert'): continue
+        stack = [w]; grown = True
+        while grown:
+            grown = False
+            for v in list(notes):
+                if v.get('vert') or v['size'] < 0.85 * w['size'] or v['size'] > 1.25 * w['size']: continue
+                hgt = w['bb'][3] - w['bb'][1]
+                top, bot = min(stack, key=lambda q: q['bb'][1]), max(stack, key=lambda q: q['bb'][3])
+                wide = max(max(q['bb'][2] - q['bb'][0] for q in stack), v['bb'][2] - v['bb'][0])
+                if abs(v['cx'] - w['cx']) > 0.6 * wide: continue
+                below = -0.2 * hgt <= v['bb'][1] - bot['bb'][3] < 0.8 * hgt
+                above = -0.2 * hgt <= top['bb'][1] - v['bb'][3] < 0.8 * hgt
+                if below or above:
+                    stack.append(v); notes.remove(v); grown = True
+        if len(stack) > 1:
+            stack.sort(key=lambda q: q['bb'][1])
+            w['room_lines'] = [q['room'] if q is w else q['n'] for q in stack]
+            w['room_c'] = ((min(q['bb'][0] for q in stack) + max(q['bb'][2] for q in stack)) / 2,
+                           (stack[0]['bb'][1] + stack[-1]['bb'][3]) / 2)
     notes = ocr.stack_lines(notes)
     # a note about an outlet whose leader points at what reads as a light ('PRE WIRE FOR FUTURE OUTLET' at a J box):
     # the builder's own symbol stays as drawn, with its letter; only its wires are redrawn
+    # Same for a note about junction boxes ('INSTALL SEPARATE JUNCTION BOXES...' with leaders to two J's): the J boxes
+    # stay J boxes. A boxed note's leaders can start at its frame and bend once: follow them.
     LIGHTS = ('ceiling_light', 'disk_light', 'wall_light', 'pendant')
+    segs = []
+    for p in pl:
+        it = p['items']
+        if not 1 <= len(it) <= 3 or any(i[0] != 'l' for i in it) or is_filled(p): continue
+        segs.append(((it[0][1].x, it[0][1].y), (it[-1][-1].x, it[-1][-1].y)))
     for w in notes:
-        if 'OUTLET' not in ' '.join(w.get('lines', [w['n']])): continue
+        txt = ' '.join(w.get('lines', [w['n']]))
+        jbox = bool(re.search(r'JUNCTION|J-?BOX', txt))
+        if 'OUTLET' not in txt and not jbox: continue
         bb = w['bb']
         def to_box(q): return math.hypot(max(0.0, bb[0] - q[0], q[0] - bb[2]), max(0.0, bb[1] - q[1], q[1] - bb[3]))
-        for p in pl:
-            it = p['items']
-            if not 1 <= len(it) <= 3 or any(i[0] != 'l' for i in it) or is_filled(p): continue
-            a, b = (it[0][1].x, it[0][1].y), (it[-1][-1].x, it[-1][-1].y)
-            if math.hypot(a[0] - b[0], a[1] - b[1]) < 10: continue
+        tips, starts = [], []
+        for a, b in segs:
             for near_, far_ in ((a, b), (b, a)):
-                if to_box(near_) > 6: continue
-                for h in hits:
-                    if h['cls'] in LIGHTS and math.hypot(h['x'] - far_[0], h['y'] - far_[1]) <= h.get('hw', 8) + 12:   # (its arrowhead between)
-                        h['as_drawn'] = True
+                if to_box(near_) <= (14 if jbox else 6):
+                    if math.hypot(a[0] - b[0], a[1] - b[1]) >= 10: tips.append(far_)
+                    if jbox: starts.append(far_)
+        for st in starts:                       # one bend
+            for a, b in segs:
+                for near_, far_ in ((a, b), (b, a)):
+                    if math.hypot(near_[0] - st[0], near_[1] - st[1]) <= 1.5 and math.hypot(a[0] - b[0], a[1] - b[1]) >= 10:
+                        tips.append(far_)
+        for far_ in tips:
+            for h in hits:
+                if (h['cls'] in LIGHTS or (jbox and h['cls'] not in ('switch', 'dimmer', 'smoke', 'co_smoke'))) \
+                        and math.hypot(h['x'] - far_[0], h['y'] - far_[1]) <= h.get('hw', 8) + 12:   # (its arrowhead between)
+                    h['as_drawn'] = True
     for h in hits:
         if h.get('as_drawn'):
             for v in words:
@@ -721,7 +758,11 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         if len(hxy) == 0: return [piece]
         d = np.hypot(piece[:, None, 0] - hxy[None, :, 0], piece[:, None, 1] - hxy[None, :, 1])
         d[:, [i for i, h in enumerate(hits) if h['cls'] in ('smoke', 'co_smoke')]] = 1e9   # wires pass by detectors untouched
-        idx = d.argmin(axis=1); near = d[np.arange(len(piece)), idx] <= STEM_R
+        idx = d.argmin(axis=1)
+        # a switch's own strokes are tiny: a wire leaving it only passes close by (two switches stacked a few
+        # points apart each start a wire right beside the other)
+        rad = np.array([7.0 if hits[i]['cls'] in ('switch', 'dimmer') else STEM_R for i in idx])
+        near = d[np.arange(len(piece)), idx] <= rad
         seg = np.hypot(*np.diff(piece, axis=0).T)
         # both ends at the same symbol; the bits of a curved wire that swing past a symbol are short: keep them
         drop = near[:-1] & near[1:] & (idx[:-1] == idx[1:]) & (seg >= 3.0)
@@ -776,6 +817,27 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             if tw >= th and r.height < 5 and r.width > 0.5 * tw and r.x0 < b[2] and r.x1 > b[0] and -14 < r.y0 - b[3] < 14 + th: return True
             if th > tw and r.width < 5 and r.height > 0.5 * th and r.y0 < b[3] and r.y1 > b[1] and -14 - tw < r.x0 - b[0] < 14 + tw: return True
         return False
+    # the dashes of a long dashed line (a tray ceiling, a soffit) that runs past a symbol stay: they're part of
+    # the line, not of the symbol
+    dash_keep = set()
+    _runs = {}
+    for k, p in enumerate(pl):
+        it = p['items']
+        if len(it) != 1 or it[0][0] != 'l' or role(p) not in ('misc', 'opening'): continue
+        a, b = it[0][1], it[0][2]
+        if abs(a.y - b.y) < 0.2 and 1.0 < abs(a.x - b.x) < 12: _runs.setdefault(('h', round(a.y * 2)), []).append((min(a.x, b.x), max(a.x, b.x), k))
+        elif abs(a.x - b.x) < 0.2 and 1.0 < abs(a.y - b.y) < 12: _runs.setdefault(('v', round(a.x * 2)), []).append((min(a.y, b.y), max(a.y, b.y), k))
+    for segs in _runs.values():
+        segs.sort(); grp = [segs[0]]
+        for sg in segs[1:] + [None]:
+            if sg is not None and sg[0] - grp[-1][1] < 10: grp.append(sg); continue
+            if len(grp) >= 6 and grp[-1][1] - grp[0][0] > 50: dash_keep.update(g[2] for g in grp)
+            if sg is not None: grp = [sg]
+    # what the builder drew on a wall, door or window layer is the building, never part of a symbol or a label
+    # (a wall's end cap by a door is as short as a letter's stroke, and a switch sits right by it)
+    for k, p in enumerate(pl):
+        n = (p.get('layer') or '').upper().split('|')[-1]
+        if n.startswith('A-') and any(t in n for t in ('WALL', 'DOOR', 'WINDOW', 'WDW')): dash_keep.add(k)
     for k, p in enumerate(pl):
         rl = role(p); r = p['rect']
         if rl == 'remove': removed['removed pens'] += 1; continue
@@ -785,15 +847,15 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             removed['text strokes'] += 1; continue           # the builder's sheet title: written as clean text
         if id(p) in fan_parts:
             removed['symbol parts'] += 1; continue           # a fan's hub and blades (one can read as a bit of wall)
-        if in_hit[k] and is_filled(p) and max(r.width, r.height) < 25:
+        if in_hit[k] and k not in dash_keep and is_filled(p) and max(r.width, r.height) < 25:
             removed['symbol parts'] += 1; continue           # a filled symbol (smoke detector dot), whatever its pen
         if rl in ('electrical', 'misc', 'opening'):
             # long single strokes are wiring that just touches the symbol: keep them
-            if in_hit[k] and not (rl == 'electrical' and len(p['items']) == 1 and max(r.width, r.height) > 7):
+            if in_hit[k] and k not in dash_keep and not (rl == 'electrical' and len(p['items']) == 1 and max(r.width, r.height) > 7):
                 removed['symbol parts'] += 1; continue
             # a short straight stroke with both ends at one symbol is part of it
             # (a switch's stem, a light's crosshair, an outlet's tails)
-            if len(p['items']) == 1 and p['items'][0][0] == 'l' and len(hxy):
+            if len(p['items']) == 1 and p['items'][0][0] == 'l' and len(hxy) and k not in dash_keep:
                 a, b = p['items'][0][1], p['items'][0][2]
                 ia, ib = near_hit((a.x, a.y), STEM_R), near_hit((b.x, b.y), STEM_R)
                 if ia >= 0 and ia == ib:
@@ -811,7 +873,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         if rl == 'electrical' and not full_circle(p):     # a circle that isn't a symbol (burner) is drawn as is
             for q in wiring.pieces_of(polylines(p)): wire_pieces += trim(q)
             continue
-        if rl == 'misc' and len(p['items']) == 1 and p['items'][0][0] == 'l' and max(r.width, r.height) < 6 \
+        if rl == 'misc' and k not in dash_keep and len(p['items']) == 1 and p['items'][0][0] == 'l' and max(r.width, r.height) < 6 \
                 and near_hit(((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2), 28) >= 0:
             removed['stray letters'] = removed.get('stray letters', 0) + 1; continue   # a stroke of a label by a symbol
         out_role = rl; kept_verbatim.add(k)
@@ -1024,6 +1086,10 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             else: ib = ahead_hit(P[-1], P[-1] - P[max(-4, -len(P))])
         if ia >= 0 and ia == ib:
             continue                                         # both ends at one symbol: part of it
+        SW = ('switch', 'dimmer')
+        if ia >= 0 and ib >= 0 and hits[ia]['cls'] in SW and hits[ib]['cls'] in SW \
+                and math.hypot(hits[ia]['x'] - hits[ib]['x'], hits[ia]['y'] - hits[ib]['y']) < 20:
+            continue                                         # a stroke along a row of switches (their gang line), not a wire
         if ia in hidden or ib in hidden:
             continue                                         # wire to a symbol this builder's plans leave off
         def redraw(A, B):
@@ -1045,7 +1111,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         for b, w in zip(word_boxes_ext, words):
             if w['n'].startswith('TO'): continue              # wires do run up to 'TO LIGHT ABOVE'
             inside |= (P[:, 0] >= b[0]) & (P[:, 0] <= b[2]) & (P[:, 1] >= b[1]) & (P[:, 1] <= b[3])
-        if len(P) and inside.mean() >= 0.6 and not forced:
+        if len(P) and inside.mean() >= 0.6 and not forced and not solid_wire:     # (symbol right to symbol: a wire)
             removed['text strokes'] = removed.get('text strokes', 0) + len(seq)
             continue
         def _attached(i, pt, inward):
@@ -1147,7 +1213,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         if fix: turn_sym(s, fix); s.fix = fix              # this builder's plans: people kept turning this type
         res.symbols.append(s)
     for w in rooms:
-        X, Y = tx(w['cx'], w['cy']); res.texts.append(Text('room', [w['room']], X, Y))
+        X, Y = tx(*w.get('room_c', (w['cx'], w['cy']))); res.texts.append(Text('room', w.get('room_lines', [w['room']]), X, Y))
     for w in notes:
         X, Y = tx(w['cx'], w['cy'])
         lines = [' '.join(NOTE_WORDS.get(t, t) for t in re.sub(r'\b(\d{3}) ?Y\b', r'\1V', ln).split()) for ln in w['lines']]   # 220Y -> 220V

@@ -354,7 +354,7 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self._tab_setup(), 'Builder setup')
         self.tabs.addTab(self._tab_review(), 'Review')
         self.tabs.currentChanged.connect(self._fit_panel)
-        self.tabs.currentChanged.connect(lambda i: i == 1 and self.region and self.view.mode != 'teach' and (self.view.set_mode('teach'), self.show_ex_markers()))
+        self.tabs.currentChanged.connect(lambda i: i == 1 and self._can_teach() and self.view.mode != 'teach' and (self.view.set_mode('teach'), self.show_ex_markers()))
         d = QDockWidget('', self); d.setTitleBarWidget(QWidget()); d.setWidget(self.tabs); d.setFeatures(QDockWidget.NoDockWidgetFeatures)
         self.addDockWidget(Qt.RightDockWidgetArea, d); self.right_dock = d; self._fit_panel(self.tabs.currentIndex())
 
@@ -441,9 +441,13 @@ class MainWindow(QMainWindow):
         self._teach_from = self.tabs.currentIndex() if self.tabs.currentIndex() != 1 else 0
         self.tabs.setCurrentIndex(1); self.fill_setup()            # the builder's whole list, fresh
         # from the review: Done goes back to it, your fixes kept (Redo clean cleans again with what you taught)
-        if self.region: self.view.clear_overlay(); self.view.page_item and self.view.page_item.setOpacity(1.0); self.view.set_mode('teach')
+        # no box needed: teaching reads the drawing around each click
+        if self._can_teach(): self.view.clear_overlay(); self.view.page_item and self.view.page_item.setOpacity(1.0); self.view.set_mode('teach')
         self.show_ex_markers()
         self.statusBar().showMessage('Click the centre of a builder symbol to teach it. Green boxes are ones already taught.')
+
+    def _can_teach(self):
+        return bool(self.sheet is not None and getattr(self.sheet, 'kind', '') == 'pdf' and getattr(self.sheet, 'page', None) is not None)
 
     def close_teach(self):
         self.roles.clearSelection(); self.view.remove_ex_marker(); self._picked_ex = None
@@ -761,8 +765,14 @@ class MainWindow(QMainWindow):
         if i < 0 or i >= len(self.sheets): return
         self.sheet = self.sheets[i]; self.region = None; self.result = None; self.teacher = None; self.editing = None
         self._hide_orig_btn(); self.view.set_sheet(self.sheet.pixmap()); self.view.set_mode('box')
-        self.area_lbl.setText(''); self.clean_btn.setEnabled(False); self.tabs.setCurrentIndex(0); self.fill_setup(); self.update_info()
+        teaching = self.tabs.currentIndex() == 1
+        self.area_lbl.setText(''); self.clean_btn.setEnabled(False)
+        if not teaching: self.tabs.setCurrentIndex(0)
+        self.fill_setup(); self.update_info()
         self.show_done_boxes()
+        if teaching and self._can_teach():          # flipping sheets while teaching: stay on the Teach page, ready to click
+            self.view.set_mode('teach'); self.show_ex_markers()
+            self.statusBar().showMessage('Click the centre of a builder symbol to teach it. Green boxes are ones already taught.'); return
         self.statusBar().showMessage('Find the electrical sheet (↑ ↓), then drag a box around the floor plan.')
 
     def show_done_boxes(self):
@@ -886,7 +896,7 @@ class MainWindow(QMainWindow):
 
     def start_teach(self):
         if not self.profile: QMessageBox.information(self, 'Builder', 'Choose or create a builder first.'); return
-        if not self.region: QMessageBox.information(self, 'Plan area', 'Draw a box around the plan first.'); return
+        if not self._can_teach(): QMessageBox.information(self, 'Teach', 'Pick a PDF sheet first.'); return
         self.view.clear_overlay(); self.view.set_mode('teach'); self.show_ex_markers()
         self.statusBar().showMessage('Click the centre of a builder symbol. Green boxes are ones already taught: drag to centre them.')
 

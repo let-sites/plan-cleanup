@@ -328,12 +328,11 @@ class MainWindow(QMainWindow):
                                        and self.on_page(self.pages.row(it)))
         side = QWidget(); sv = QVBoxLayout(side); sv.setContentsMargins(10, 10, 6, 10)
         hdr = QLabel('<b>Sheets</b>'); hdr.setStyleSheet('font-size:15px'); sv.addWidget(hdr)
-        tip = QLabel('Use ↑ ↓ to flip through'); tip.setProperty('kind', 'muted'); sv.addWidget(tip)
         sv.addWidget(self.pages, 3)
         hdr = QLabel('<b>In this plan</b>'); hdr.setStyleSheet('font-size:15px;margin-top:8px'); sv.addWidget(hdr)
-        tip = QLabel('Click an area to open it'); tip.setProperty('kind', 'muted'); sv.addWidget(tip)
         self.items = QListWidget(); self.items.setObjectName('planitems')
-        self.items.itemClicked.connect(lambda it: self.items.row(it) != self.editing and self.open_item(self.items.row(it)))
+        self.items.itemClicked.connect(lambda it: it.data(Qt.UserRole) is not None and it.data(Qt.UserRole) != self.editing
+                                       and self.open_item(it.data(Qt.UserRole)))
         sv.addWidget(self.items, 2)
         from PySide6.QtWidgets import QAbstractItemView
         self.items.setDragDropMode(QAbstractItemView.InternalMove)        # drag an area up or down to reorder
@@ -619,8 +618,17 @@ class MainWindow(QMainWindow):
     def fill_items(self):
         self.items.clear()
         if not self.plan: self.save_btn.setEnabled(self.result is not None); return
-        for i, it in enumerate(self.plan.items):
-            w = QListWidgetItem(f'{i + 1}. {area_name(it)}'); w.setSizeHint(QSize(160, 30)); self.items.addItem(w)
+        # grouped: plans, then options, then elevations (each area keeps its place in the plan in UserRole)
+        for head, keep in (('Plans', lambda t: t == 'Electrical plan'), ('Options', lambda t: t == 'Option'),
+                           ('Elevations', lambda t: t not in ('Electrical plan', 'Option'))):
+            rows = [(i, it) for i, it in enumerate(self.plan.items) if keep(it.area_type)]
+            if not rows: continue
+            h = QListWidgetItem(head.upper()); h.setFlags(Qt.ItemIsEnabled); h.setSizeHint(QSize(160, 24))
+            f = h.font(); f.setBold(True); f.setPointSizeF(max(8.0, f.pointSizeF() - 2)); h.setFont(f); h.setForeground(QColor('#7a8794'))
+            self.items.addItem(h)
+            for i, it in rows:
+                w = QListWidgetItem(area_name(it)); w.setSizeHint(QSize(160, 30)); w.setData(Qt.UserRole, i); w.setToolTip(area_name(it))
+                w.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsDragEnabled); self.items.addItem(w)
         self.saved_lbl.setText('✓ Saved automatically; reopen it with File ▸ Open plan.<br><b>Done adding areas?</b> Click <b>Export DWG</b> at the top right.'
                                if self.plan.items else '')
         self.saved_lbl.setTextFormat(Qt.RichText)
@@ -671,28 +679,41 @@ class MainWindow(QMainWindow):
         self.on_cleaned(res)
         self.statusBar().showMessage(f'Redoing area {i + 1}. Fix it up, then click Update in plan. Redraw the box to clean it again.')
 
+    def _cur_area(self):
+        it = self.items.currentItem()
+        return it.data(Qt.UserRole) if it is not None and it.data(Qt.UserRole) is not None else -1
+
+    def _select_area(self, i):
+        for r in range(self.items.count()):
+            if self.items.item(r).data(Qt.UserRole) == i: self.items.setCurrentRow(r); return
+
     def remove_item(self):
-        i = self.items.currentRow()
+        i = self._cur_area()
         if not self.plan or i < 0: return
         if QMessageBox.question(self, 'Remove area', f'Take "{area_name(self.plan.items[i])}" out of the plan?') != QMessageBox.Yes: return
         self.plan.remove(i)
         if self.editing is not None: self.editing = None if self.editing == i else self.editing - (self.editing > i)
         self.fill_items()
 
-    def _item_dragged(self, i, row):
-        j = row - 1 if row > i else row                    # Qt counts the drop row before the item left
-        if not self.plan or i == j or not 0 <= j < len(self.plan.items): self.fill_items(); return
-        if self.editing is not None:
-            e = self.editing
-            self.editing = j if e == i else e - 1 if i < e <= j else e + 1 if j <= e < i else e
-        self.plan.move(i, j); self.fill_items(); self.items.setCurrentRow(j)
+    def _item_dragged(self, _i, _row):
+        """An area dragged up or down: the plan takes the list's new order (it snaps back into its own group)."""
+        if not self.plan: return
+        order = [self.items.item(r).data(Qt.UserRole) for r in range(self.items.count())]
+        order = [o for o in order if o is not None]
+        if sorted(order) != list(range(len(self.plan.items))) or order == sorted(order): self.fill_items(); return
+        objs = list(self.plan.items); ed = objs[self.editing] if self.editing is not None and self.editing < len(objs) else None
+        for k, o in enumerate(order):                       # move each area to its new place, one at a time
+            cur = self.plan.items.index(objs[o])
+            if cur != k: self.plan.move(cur, k)
+        if ed is not None: self.editing = self.plan.items.index(ed)
+        self.fill_items()
 
     def move_item(self, d):
-        i = self.items.currentRow()
+        i = self._cur_area()
         if not self.plan or i < 0 or not 0 <= i + d < len(self.plan.items): return
         self.plan.move(i, i + d)
         if self.editing in (i, i + d): self.editing = i + d if self.editing == i else i
-        self.fill_items(); self.items.setCurrentRow(i + d)
+        self.fill_items(); self._select_area(i + d)
 
     def _next_thumb(self):
         if not self._thumb_queue: self._thumb_timer.stop(); return
@@ -751,7 +772,7 @@ class MainWindow(QMainWindow):
         for n, it in enumerate(self.plan.items):
             if n == self.editing or it.file != self.sheet.path or (it.kind == 'pdf' and it.page != getattr(self.sheet, 'index', 0)): continue
             (ax, ay), (bx, by) = self.sheet.to_view(it.region[0], it.region[1]), self.sheet.to_view(it.region[2], it.region[3])
-            boxes.append((QRectF(min(ax, bx), min(ay, by), abs(bx - ax), abs(by - ay)), f'{n + 1}. {area_name(it)}'))
+            boxes.append((QRectF(min(ax, bx), min(ay, by), abs(bx - ax), abs(by - ay)), area_name(it)))
         self.view.show_done(boxes)
 
     def on_region(self, rect: QRectF):

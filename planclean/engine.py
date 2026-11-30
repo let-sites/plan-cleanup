@@ -423,6 +423,8 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             if max(r.width, r.height) * K < 18.0: return False
             # a curve the CAD flattened into many short lines bends: it is a wire, not a straight building line
             pts = [p['items'][0][1]] + [i[2] for i in p['items'] if i[0] == 'l']
+            # on the file's electrical layer, a run of several short lines is a wire's dash, however straight
+            if len(pts) >= 4 and (p.get('layer') or '').split('|')[-1].strip().upper().startswith('E-'): return False
             if len(pts) >= 4:
                 a, b = pts[0], pts[-1]; L = math.hypot(b.x - a.x, b.y - a.y)
                 if L > 1 and max(abs((q.x - a.x) * (b.y - a.y) - (q.y - a.y) * (b.x - a.x)) / L for q in pts) > max(1.5, 0.05 * L): return False
@@ -1018,7 +1020,9 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
                 if len(q) >= 5 and len(hxy):
                     D = np.hypot(q[1:-1, None, 0] - hxy[None, :, 0], q[1:-1, None, 1] - hxy[None, :, 1])
                     j, i = np.unravel_index(int(D.argmin()), D.shape)
-                    if wire_ok[i] and D[j, i] <= at_sym(i) + 1.0 and 1 <= j + 1 <= len(q) - 2: cut_at = j + 1
+                    # (not a few points from the stroke's end: that end is already at the symbol it runs to)
+                    if wire_ok[i] and D[j, i] <= at_sym(i) + 1.0 and 1 <= j + 1 <= len(q) - 2 \
+                            and min(plen(q[:j + 2]), plen(q[j + 1:])) >= 6.0: cut_at = j + 1
                 if cut_at: seq2 += [q[:cut_at + 1], q[cut_at:]]
                 else: seq2.append(q)
             seq = seq2
@@ -1031,6 +1035,13 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
                 # only where the wire carries on well past the symbol on both sides
                 # (through it: the break is at the symbol, not where the wire just passes by)
                 cut = h >= 0 and wire_ok[h] and float(np.hypot(*(mid - hxy[h]))) <= at_sym(h) + 4.0 and (sum(plen(x) for x in cur) > 20 or straight(np.vstack(cur))) and total - before > 20
+                if cut and float(np.hypot(*(mid - hxy[h]))) > 8.0 and len(cur[-1]) >= 2 and len(q) >= 2:
+                    # just a dash gap of a wire running on past the symbol's side (it keeps its line across the
+                    # gap), not two wires that both end at the symbol
+                    u, v, g = cur[-1][-1] - cur[-1][-2], q[1] - q[0], b - a
+                    def _c(x, y): return float(x @ y) / ((float(np.hypot(*x)) * float(np.hypot(*y))) or 1.0)
+                    w_ = u / (float(np.hypot(*u)) or 1.0); _d = hxy[h] - mid; off = abs(float(w_[0] * _d[1] - w_[1] * _d[0]))   # how far off its line
+                    if _c(u, v) > 0.85 and (float(np.hypot(*g)) < 0.5 or _c(u, g) > 0.85) and off > 8.0: cut = False
                 before += plen(q)
                 if cut:
                     out.append(cur); cur = [q]

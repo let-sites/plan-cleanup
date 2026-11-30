@@ -22,6 +22,14 @@ def polylines(path):
         elif k == 're':
             r = it[1]
             out.append(np.array([[r.x0, r.y0], [r.x1, r.y0], [r.x1, r.y1], [r.x0, r.y1], [r.x0, r.y0]]))
+    if path.get('type') in ('f', 'fs') and len(out) > 3:
+        # a solid shape drawn as triangles (Pulte's rail posts): the edge two triangles share is a seam inside
+        # the fill, not a line. Drawn as an outline it would show as an X or a diagonal.
+        def key(q): return tuple(sorted((round(float(q[0][0]), 2), round(float(q[0][1]), 2), round(float(q[-1][0]), 2), round(float(q[-1][1]), 2))[i:i + 2] for i in (0, 2)))
+        n = {}
+        for q in out:
+            if len(q) == 2: n[key(q)] = n.get(key(q), 0) + 1
+        out = [q for q in out if len(q) != 2 or n[key(q)] == 1] or out
     return out
 
 def pen_key(path) -> str:

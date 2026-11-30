@@ -172,6 +172,27 @@ def same_drawing(hits, paths, texts=()):
     return out
 
 
+def dashed_drawing(bb, paths, reach=50.0):
+    """The biggest tight cluster of short strokes (dashes) within reach of a label's box, as a left-off hit
+    covering it; None if there's no such drawing (at least 15 dashes)."""
+    def gap(r, b): return math.hypot(max(0.0, b[0] - r[2], r[0] - b[2]), max(0.0, b[1] - r[3], r[1] - b[3]))
+    small = [tuple(p['rect']) for p in paths if max(p['rect'].width, p['rect'].height) <= 6.0 and gap(tuple(p['rect']), bb) <= reach]
+    best, seen = [], set()
+    for k in range(len(small)):
+        if k in seen: continue
+        grp, todo = [k], [k]; seen.add(k)
+        while todo:
+            a = small[todo.pop()]
+            for j in range(len(small)):
+                if j not in seen and gap(small[j], a) <= 5.0: seen.add(j); grp.append(j); todo.append(j)
+        if len(grp) > len(best): best = grp
+    if len(best) < 15: return None
+    x0 = min(small[j][0] for j in best); y0 = min(small[j][1] for j in best)
+    x1 = max(small[j][2] for j in best); y1 = max(small[j][3] for j in best)
+    return dict(cls='fan', score=0.0, x=(x0 + x1) / 2, y=(y0 + y1) / 2, hw=(x1 - x0) / 2 + 1, hh=(y1 - y0) / 2 + 1, scores={},
+                blades=True, parts=set())
+
+
 def fans_by_blades(hits, paths):
     """A ceiling fan drawn as a small hub with four or more blade outlines around it is a fan, whatever the
     builder's drawing looks like."""
@@ -590,6 +611,12 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             i = min(range(len(hits)), key=lambda i: gap(hits[i]))
             if gap(hits[i]) < max(36.0 if hits[i]['cls'] == 'fan' else 24.0, hits[i].get('hw', 0) + 12.0):   # under a fan's blades
                 hidden.add(i); notes.remove(w); res.dropped_labels.append(w['n'])
+            else:
+                # nothing matched there: the option is drawn in dashes (Pulte's optional fan). The tight cluster of
+                # short electrical strokes by the label is that drawing; leave it off with the label
+                f = dashed_drawing(bb, [p for p in pl if role(p) == 'electrical'])
+                if f:
+                    hits.append(f); hidden.add(len(hits) - 1); notes.remove(w); res.dropped_labels.append(w['n'])
     # a switch whose only wires are on a left-off layer is the option's switch (the pendants' or a pre-wired fan's)
     if dropped_paths and not getattr(profile, 'optional_items', False):
         def _ends(p):

@@ -71,18 +71,26 @@ def paired_walls(paths, K, thick=(3.0, 9.0), least=12.0):
 
 def usable_examples(page, profile, full, kept):
     """Examples taught on something this builder's optional layers now leave off (a pendant taught before the
-    option layer was known) would find more of what's left: skip them."""
+    option layer was known) would find more of what's left (the dashed lines it sat on): skip them. Checked on
+    the sheet each was taught on, when that's in this file."""
     if len(kept) == len(full): return profile.symbols
     import os
     name = os.path.basename(getattr(page.parent, 'name', '') or '')
-    kept_ids = {id(p) for p in kept}
+    sheets = {page.number: (full, {id(p) for p in kept})}
+    def sheet(n):
+        if n not in sheets:
+            try:
+                f = page.parent[n].get_drawings(); sheets[n] = (f, {id(p) for p in drop_layers(f, profile)})
+            except Exception: sheets[n] = None
+        return sheets[n]
     out = []
     for ex in profile.symbols:
         w = getattr(ex, 'where', None) or []
         # (a fan's blades are the same whether the fan is optional or standard: still worth finding)
-        if ex.cls != 'fan' and len(w) >= 4 and os.path.basename(str(w[0])) == name and int(w[1]) == page.number:
+        if ex.cls != 'fan' and len(w) >= 4 and os.path.basename(str(w[0])) == name and sheet(int(w[1])):
+            f, kept_ids = sheet(int(w[1]))
             x, y, h = float(w[2]), float(w[3]), max(ex.half, 4.0)
-            near = [p for p in full if abs((p['rect'].x0 + p['rect'].x1) / 2 - x) < h and abs((p['rect'].y0 + p['rect'].y1) / 2 - y) < h
+            near = [p for p in f if abs((p['rect'].x0 + p['rect'].x1) / 2 - x) < h and abs((p['rect'].y0 + p['rect'].y1) / 2 - y) < h
                     and 'DIM' not in (p.get('layer') or '').upper()]      # (a dimension or centerline through it doesn't count)
             if near and sum(id(p) not in kept_ids for p in near) >= 0.4 * len(near): continue
         out.append(ex)
@@ -118,6 +126,27 @@ def optional_fireplaces(page, full, kept):
 
 def pymupdf_rect(t):
     return (float(t[0]), float(t[1]), float(t[2]), float(t[3]))
+
+
+def detectors_by_letter(hits, paths, texts):
+    """A small plain circle with a lone D, C or X typed in it is a smoke, CO or smoke/CO detector (Pulte's legend:
+    D smoke, C carbon monoxide, X both). Not a disk light: that ring has a tail and ticks, so its path isn't round."""
+    letters = [(c, (bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2) for l in texts if len(l['text'].strip()) == 1
+               for c, bb in l['chars'] if c.upper() in 'DCX']
+    if not letters: return []
+    rings = [p for p in paths if len(p['items']) >= 8 and all(i[0] in ('l', 'c') for i in p['items'])
+             and 6.0 < p['rect'].width < 13.0 and abs(p['rect'].width - p['rect'].height) < 0.6]
+    out = []
+    for c, x, y in letters:
+        for p in rings:
+            r = p['rect']; cx, cy = (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2
+            if math.hypot(cx - x, cy - y) < 2.5:
+                out.append(dict(cls='smoke' if c.upper() == 'D' else 'co_smoke', score=0.95, x=cx, y=cy,
+                                hw=r.width / 2, hh=r.height / 2, scores={}))
+                break
+    if out:     # what the ring read as before (an outlet, say) is the detector
+        hits[:] = [h for h in hits if not any(math.hypot(h['x'] - f['x'], h['y'] - f['y']) < 6 for f in out)]
+    return out
 
 
 def same_drawing(hits, paths, texts=()):
@@ -283,8 +312,11 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
     # 1. symbols
     progress('Finding symbols')
     texts = page_text(page, region, exclude)            # typed text (some builders), not letters drawn as lines
-    img = detect.symbol_image(symbolish, region, texts)
-    anc = detect.anchors(symbolish) + text_anchors(texts)
+    # only short typed text belongs to a symbol (the S of a switch, the D of a disk light): a note's letters
+    # ('WALL LIGHT IS SELECTED') can line up like a symbol
+    sym_texts = [l for l in texts if len(l['text'].strip()) <= 3]
+    img = detect.symbol_image(symbolish, region, sym_texts)
+    anc = detect.anchors(symbolish) + text_anchors(sym_texts)
     OUTLET_CLS = ('outlet', 'outlet_240', 'ceiling_outlet', 'floor_outlet')
     hits = detect.classify(img, region, usable_examples(page, profile, full, allp), anc, weak=0.12, weak_cls=OUTLET_CLS)
     hits += typed_switches(texts, hits, profile)
@@ -292,6 +324,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
     bt = [((bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2) for l in texts if len(l['text'].strip()) == 1
           for c, bb in l['chars'] if c in 'BT']
     if bt: hits = [h for h in hits if not any(math.hypot(h['x'] - x, h['y'] - y) < 6 for x, y in bt)]
+    hits += detectors_by_letter(hits, [p for p in symbolish if role(p) == 'electrical'], texts)
     hits += same_drawing(hits, [p for p in symbolish if role(p) == 'electrical'], texts)
     hits += fans_by_blades(hits, [p for p in symbolish if role(p) == 'electrical'])
 

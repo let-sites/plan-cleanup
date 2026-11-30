@@ -318,7 +318,8 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
     img = detect.symbol_image(symbolish, region, sym_texts)
     anc = detect.anchors(symbolish) + text_anchors(sym_texts)
     OUTLET_CLS = ('outlet', 'outlet_240', 'ceiling_outlet', 'floor_outlet')
-    hits = detect.classify(img, region, usable_examples(page, profile, full, allp), anc, weak=0.12, weak_cls=OUTLET_CLS)
+    examples = usable_examples(page, profile, full, allp)
+    hits = detect.classify(img, region, examples, anc, weak=0.12, weak_cls=OUTLET_CLS)
     hits += typed_switches(texts, hits, profile)
     # a circle with a lone B or T typed in it is a chime or a thermostat (low voltage): not on the electrical plan
     bt = [((bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2) for l in texts if len(l['text'].strip()) == 1
@@ -327,6 +328,21 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
     hits += detectors_by_letter(hits, [p for p in symbolish if role(p) == 'electrical'], texts)
     hits += same_drawing(hits, [p for p in symbolish if role(p) == 'electrical'], texts)
     hits += fans_by_blades(hits, [p for p in symbolish if role(p) == 'electrical'])
+    # a light whose circle the builder stored in one line with one of its tick marks (Pulte's balcony disk lights):
+    # its outline isn't round, so it was never tried as a circle. Where nothing was found at one, the builder's
+    # taught lights are tried there, with the letters beside it (WP) left out of the picture. Lights only.
+    LIGHT_CLS = ('disk_light', 'ceiling_light', 'wall_light', 'recessed_can', 'flood_light', 'pendant')
+    ring_pts = detect.ring_centres([p for p in symbolish if role(p) == 'electrical'])
+    rings = [c for c in ring_pts if not any(math.hypot(h['x'] - c[0], h['y'] - c[1]) < 10 for h in hits)]
+    if rings:
+        hits += detect.match_at_points(detect.symbol_image(symbolish, region), region,
+                                       [e for e in examples if e.cls in LIGHT_CLS], rings, threshold=0.8)
+    # a light found right on such a circle: the sheet-wide search's off-centre match of the same light (beside
+    # it, on its WP label) goes
+    on_ring = [h for h in hits if h['cls'] in LIGHT_CLS and any(math.hypot(h['x'] - c[0], h['y'] - c[1]) < 3 for c in ring_pts)]
+    hits = [h for h in hits if not (h.get('scan') and h not in on_ring and any(
+        n['cls'] == h['cls'] and math.hypot(h['x'] - n['x'], h['y'] - n['y']) > 6 and abs(h['x'] - n['x']) < h.get('hw', 0) + n.get('hw', 0)
+        and abs(h['y'] - n['y']) < h.get('hh', 0) + n.get('hh', 0) for n in on_ring))]
 
     # 2. text
     progress('Reading text')

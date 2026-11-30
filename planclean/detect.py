@@ -29,6 +29,50 @@ def _closed(p):
     a, b = it[0][1], it[-1][-1]
     return abs(a.x - b.x) + abs(a.y - b.y) < 0.2
 
+def _ring_centre(p):
+    """A many-sided circle stored in one line together with one of its tick marks (Pulte's disk light): its box
+    isn't square. The centre is on the side where most corners sit one radius out; None if it isn't that."""
+    r = p['rect']; d = min(r.width, r.height); R = d / 2
+    V = np.array([(i[1].x, i[1].y) for i in p['items']] + [(p['items'][-1][2].x, p['items'][-1][2].y)], float)
+    if r.width >= r.height: cands = [(r.x0 + R, (r.y0 + r.y1) / 2), (r.x1 - R, (r.y0 + r.y1) / 2)]
+    else: cands = [((r.x0 + r.x1) / 2, r.y0 + R), ((r.x0 + r.x1) / 2, r.y1 - R)]
+    best = None
+    for cx, cy in cands:
+        on = float((np.abs(np.hypot(V[:, 0] - cx, V[:, 1] - cy) - R) < max(0.4, 0.06 * R)).mean())
+        if on >= 0.75 and (best is None or on > best[0]): best = (on, cx, cy)
+    return None if best is None else (best[1], best[2])
+
+def ring_centres(paths):
+    """Centres of circles stored together with a tick mark (anchors() skips them: their box isn't square)."""
+    out = []
+    for p in paths:
+        r = p['rect']; it = p['items']
+        if sum(i[0] == 'l' for i in it) >= 16 and not any(i[0] == 'c' for i in it) and 3 < min(r.width, r.height) < 20 \
+                and abs(r.width - r.height) >= 0.4 and max(r.width, r.height) < 1.8 * min(r.width, r.height):
+            c = _ring_centre(p)
+            if c is not None: out.append(c)
+    return out
+
+def match_at_points(img, region, examples, points, threshold=0.8, search=2.0):
+    """The best example match centred near each point (only matches of at least the threshold)."""
+    out = []
+    T = [(ex, np.ascontiguousarray(np.rot90(ex.image(), k))) for ex in distinct(examples) if float(ex.image().std()) >= 1.0
+         for k in ex.rotations]
+    for ax, ay in points:
+        best = None
+        for ex, t in T:
+            m = max(ex.half, getattr(ex, 'half_y', 0) or ex.half) + search
+            x0 = int(round((ax - m - region[0]) * S)); y0 = int(round((ay - m - region[1]) * S)); n = int(round(2 * m * S))
+            if x0 < 0 or y0 < 0: continue
+            win = img[y0:y0 + n, x0:x0 + n]
+            if win.shape[0] < t.shape[0] or win.shape[1] < t.shape[1]: continue
+            _, mx, _, loc = cv2.minMaxLoc(cv2.matchTemplate(win, t, cv2.TM_CCOEFF_NORMED))
+            if mx >= max(threshold, ex.threshold) and (best is None or mx > best['score']):
+                best = dict(cls=ex.cls, score=float(mx), x=region[0] + (x0 + loc[0] + t.shape[1] / 2) / S,
+                            y=region[1] + (y0 + loc[1] + t.shape[0] / 2) / S, hw=t.shape[1] / 2 / S, hh=t.shape[0] / 2 / S, scores={})
+        if best: out.append(best)
+    return out
+
 def anchors(paths):
     """Candidate symbol centres: small circles, and compact glyph-like stroke groups."""
     out = []
@@ -161,7 +205,8 @@ def classify(img, region, examples, anc, search=2.0, wall_bias=('wall_light', 'c
             rr = cv2.matchTemplate(win, t, cv2.TM_CCOEFF_NORMED); _, mx, _, loc = cv2.minMaxLoc(rr)
             if mx < thr: continue
             found.append(dict(cls=ex.cls, score=float(mx), x=region[0] + (X0 + loc[0] + t.shape[1] / 2) / S,
-                              y=region[1] + (Y0 + loc[1] + t.shape[0] / 2) / S, scores={}, hw=t.shape[1] / 2 / S, hh=t.shape[0] / 2 / S))
+                              y=region[1] + (Y0 + loc[1] + t.shape[0] / 2) / S, scores={}, hw=t.shape[1] / 2 / S, hh=t.shape[0] / 2 / S,
+                              scan=True))
     found.sort(key=lambda h: -h['score'])
     keep = []
     for h in found:

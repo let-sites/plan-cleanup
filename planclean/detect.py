@@ -91,6 +91,7 @@ def classify(img, region, examples, anc, search=2.0, wall_bias=('wall_light', 'c
     T = []
     for ex in distinct(examples):
         t = ex.image()
+        if float(t.std()) < 1.0: continue               # a blank picture (taught where nothing was drawn): it would match anything
         for k in ex.rotations:
             T.append((ex, k, np.ascontiguousarray(np.rot90(t, k))))
     found = []

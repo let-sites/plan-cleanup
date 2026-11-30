@@ -914,9 +914,8 @@ class MainWindow(QMainWindow):
     def on_teach_click(self, p: QPointF):
         if self.view.mode == 'place':
             {'symbol': self.place_symbol, 'flag': self.place_flag}.get(getattr(self, '_placing', 'note'), self.place_note)(p); return
-        if self.teacher is None:
-            self.teacher = Teacher(self.sheet.page, self.region, self.profile)
         x, y = self.sheet.from_view(p.x(), p.y())
+        self._teacher_at(x, y)
         old = getattr(self, '_recentre', None)
         if old is not None:                      # fixing an off-centre example: same type, new picture
             self._recentre = None
@@ -940,6 +939,8 @@ class MainWindow(QMainWindow):
             if self.profile.pen_roles.get(k) in (None, 'misc') and not k.startswith('fill'): self.profile.pen_roles[k] = 'electrical'
         self.teacher.refresh()
         ex, (cx, cy) = self.teacher.example_at(x, y, cls)
+        if float(ex.image().std()) < 1.0:
+            QMessageBox.information(self, 'Teach', 'There\'s no drawing there to learn from. Click right on the centre of the builder\'s symbol.'); return
         self._stamp(ex, cx, cy)
         self.profile.symbols.append(ex); self._example_row(ex); self._save_quietly(); self._ex_marker(ex)
 
@@ -1047,8 +1048,20 @@ class MainWindow(QMainWindow):
         if self.profile and self.sheet and self.sheet.kind == 'pdf':
             for ex in self.profile.symbols: self._ex_marker(ex)
 
+    def _teacher_at(self, x, y):
+        """What teaching reads the builder's drawing from: the boxed area when the click is well inside it,
+        else the drawing around the click (teaching with no box, or outside it, used to learn a blank picture)."""
+        r = self.region; M = 30.0
+        if r and r[0] + M <= x <= r[2] - M and r[1] + M <= y <= r[3] - M:
+            if self.teacher is None or tuple(self.teacher.region) != tuple(r): self.teacher = Teacher(self.sheet.page, r, self.profile)
+            return self.teacher
+        t = self.teacher
+        if t is not None and t.region[0] + M <= x <= t.region[2] - M and t.region[1] + M <= y <= t.region[3] - M: return t
+        self.teacher = Teacher(self.sheet.page, (x - 150.0, y - 150.0, x + 150.0, y + 150.0), self.profile)
+        return self.teacher
+
     def _replace_example(self, old, x, y, half=None, half_y=None):
-        if self.teacher is None: self.teacher = Teacher(self.sheet.page, self.region, self.profile)
+        self._teacher_at(x, y)
         ex, (cx, cy) = self.teacher.example_at(x, y, old.cls, half=half or old.half, snap=False,
                                                half_y=getattr(old, 'half_y', 0.0) if half_y is None else half_y)
         ex.id = old.id; ex.learned = getattr(old, 'learned', False); ex.rotations = old.rotations; ex.threshold = old.threshold
@@ -1589,8 +1602,7 @@ class MainWindow(QMainWindow):
         self._snap()
         if self.sheet.kind == 'pdf' and self.region and self.profile:
             try:                      # centre it on the builder's drawing, and learn it so next time it's found
-                if self.teacher is None: self.teacher = Teacher(self.sheet.page, self.region, self.profile)
-                ex, (x, y) = self.teacher.example_at(x, y, cls); ex.learned = True
+                ex, (x, y) = self._teacher_at(x, y).example_at(x, y, cls); ex.learned = True
                 self._stamp(ex, x, y)
             except Exception: ex = None
         X, Y = self._to_drawing(x, y)
@@ -1789,9 +1801,8 @@ class MainWindow(QMainWindow):
         if not (self.profile and self.sheet and self.sheet.kind == 'pdf' and self.region and self.result and self.result.to_page):
             return
         try:
-            if self.teacher is None: self.teacher = Teacher(self.sheet.page, self.region, self.profile)
             x, y = self.result.to_page(s.x, s.y)
-            ex, _ = self.teacher.example_at(x, y, s.cls)
+            ex, _ = self._teacher_at(x, y).example_at(x, y, s.cls)
             ex.learned = True; self._stamp(ex, x, y)
             from planclean.detect import distinct
             if ex not in distinct(self.profile.symbols + [ex]):      # it already knows one just like it

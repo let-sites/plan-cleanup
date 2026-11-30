@@ -29,18 +29,6 @@ def _closed(p):
     a, b = it[0][1], it[-1][-1]
     return abs(a.x - b.x) + abs(a.y - b.y) < 0.2
 
-def _ring_centre(p):
-    import numpy as np
-    r = p['rect']; d = min(r.width, r.height); R = d / 2
-    V = np.array([(i[1].x, i[1].y) for i in p['items']] + [(p['items'][-1][2].x, p['items'][-1][2].y)], float)
-    if r.width >= r.height: cands = [(r.x0 + R, (r.y0 + r.y1) / 2), (r.x1 - R, (r.y0 + r.y1) / 2)]
-    else: cands = [((r.x0 + r.x1) / 2, r.y0 + R), ((r.x0 + r.x1) / 2, r.y1 - R)]
-    best = None
-    for cx, cy in cands:
-        on = float((np.abs(np.hypot(V[:, 0] - cx, V[:, 1] - cy) - R) < max(0.4, 0.06 * R)).mean())
-        if on >= 0.75 and (best is None or on > best[0]): best = (on, cx, cy)
-    return None if best is None else (best[1], best[2])
-
 def anchors(paths):
     """Candidate symbol centres: small circles, and compact glyph-like stroke groups."""
     out = []
@@ -54,11 +42,6 @@ def anchors(paths):
             out.append(('circle', (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2))
         elif roundish and p.get('fill') is not None and 1.5 < r.width <= 3 and abs(r.width - r.height) < 0.4:
             out.append(('circle', (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2))     # a small solid dot (a pendant)
-        elif nline >= 16 and ncurve == 0 and 3 < min(r.width, r.height) < 20 and max(r.width, r.height) < 1.8 * min(r.width, r.height) \
-                and _ring_centre(p) is not None:
-            # a many-sided ring drawn in one stroke with a short tail off one side (Pulte's disk light): its box
-            # isn't square, so find the ring: the side where most corners sit one radius from the centre
-            out.append(('ring',) + _ring_centre(p))
         elif len(p['items']) >= 4 and max(r.width, r.height) < 8 and min(r.width, r.height) > 2.5:
             out.append(('glyph', (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2))
     return out
@@ -101,26 +84,20 @@ def distinct(examples, same=0.92):
         if not dup: keep.append((ex, im))
     return [e for e, _ in keep]
 
-def classify(img, region, examples, anc, search=2.0, wall_bias=('wall_light', 'ceiling_light', 0.06), weak=0.0, weak_cls=(), bare=None):
+def classify(img, region, examples, anc, search=2.0, wall_bias=('wall_light', 'ceiling_light', 0.06), weak=0.0, weak_cls=()):
     """Return detections: dicts with cls, score, x, y (page pts), per-class scores.
     weak: at a circle or glyph, a weak_cls match this far under its threshold is returned too, marked 'weak'
-    (a cluttered outlet: its GFI label can vouch for it).
-    bare: the same drawing without the typed letters; at a circle it's tried too, so a label right beside a
-    symbol (WP by a light) doesn't spoil its match."""
+    (a cluttered outlet: its GFI label can vouch for it)."""
     T = []
     for ex in distinct(examples):
         t = ex.image()
         for k in ex.rotations:
             T.append((ex, k, np.ascontiguousarray(np.rot90(t, k))))
     found = []
-    def match_at(ax, ay, kind, img=img, scan=False):
+    def match_at(ax, ay, kind):
         best = None; per = {}; soft = None
         for ex, k, t in T:
-            # scan=True (at a ring with a tail): only the symbols taught where they had no anchor shape ('scan'),
-            # and they must match well: the sheet-wide search can settle on a spot beside it (a label, a wire).
-            # Not the circle ones: a symbol told apart by its letter (a detector's D) would match any bare ring
-            if (ex.kind != 'scan') if scan else (ex.kind != kind): continue
-            thr = max(ex.threshold, 0.85) if ex.kind == 'scan' and scan else ex.threshold
+            if ex.kind != kind: continue
             m = max(ex.half, getattr(ex, 'half_y', 0) or ex.half) + search      # turned, a tall box is a wide one
             x0 = int(round((ax - m - region[0]) * S)); y0 = int(round((ay - m - region[1]) * S)); n = int(round(2 * m * S))
             if x0 < 0 or y0 < 0: continue
@@ -129,10 +106,10 @@ def classify(img, region, examples, anc, search=2.0, wall_bias=('wall_light', 'c
             res = cv2.matchTemplate(win, t, cv2.TM_CCOEFF_NORMED)
             _, mx, _, loc = cv2.minMaxLoc(res)
             per[ex.cls] = max(per.get(ex.cls, 0), mx)
-            if weak and ex.cls in weak_cls and thr - weak <= mx < thr and (soft is None or mx > soft['score']):
+            if weak and ex.cls in weak_cls and ex.threshold - weak <= mx < ex.threshold and (soft is None or mx > soft['score']):
                 soft = dict(cls=ex.cls, score=float(mx), x=region[0] + (x0 + loc[0] + t.shape[1] / 2) / S,
                             y=region[1] + (y0 + loc[1] + t.shape[0] / 2) / S, hw=t.shape[1] / 2 / S, hh=t.shape[0] / 2 / S, weak=True)
-            if mx >= thr and (best is None or mx > best['score']):
+            if mx >= ex.threshold and (best is None or mx > best['score']):
                 best = dict(cls=ex.cls, score=float(mx), x=region[0] + (x0 + loc[0] + t.shape[1] / 2) / S,
                             y=region[1] + (y0 + loc[1] + t.shape[0] / 2) / S, hw=t.shape[1] / 2 / S, hh=t.shape[0] / 2 / S)
         if best:
@@ -144,12 +121,7 @@ def classify(img, region, examples, anc, search=2.0, wall_bias=('wall_light', 'c
             best = soft; best['scores'] = {k: round(float(v), 3) for k, v in per.items() if v > 0.4}
         return best
     for kind, ax, ay in anc:
-        if kind == 'ring':
-            # a ring with a short tail (Pulte's disk light, its box isn't square): matched without the letters
-            # beside it (WP by a light)
-            h = match_at(ax, ay, kind, bare if bare is not None else img, scan=True)
-        else:
-            h = match_at(ax, ay, kind)
+        h = match_at(ax, ay, kind)
         if h: found.append(h)
     # examples marked 'scan' have no anchor shape: search the whole sheet. First at a third of the size (fast,
     # light), then each likely spot again at full size. Only the best hit per spot: a loose example used to
@@ -188,16 +160,9 @@ def classify(img, region, examples, anc, search=2.0, wall_bias=('wall_light', 'c
             rr = cv2.matchTemplate(win, t, cv2.TM_CCOEFF_NORMED); _, mx, _, loc = cv2.minMaxLoc(rr)
             if mx < thr: continue
             found.append(dict(cls=ex.cls, score=float(mx), x=region[0] + (X0 + loc[0] + t.shape[1] / 2) / S,
-                              y=region[1] + (Y0 + loc[1] + t.shape[0] / 2) / S, scores={}, hw=t.shape[1] / 2 / S, hh=t.shape[0] / 2 / S,
-                              scan=True))
+                              y=region[1] + (Y0 + loc[1] + t.shape[0] / 2) / S, scores={}, hw=t.shape[1] / 2 / S, hh=t.shape[0] / 2 / S))
     found.sort(key=lambda h: -h['score'])
     keep = []
     for h in found:
-        if not all((h['x'] - k['x']) ** 2 + (h['y'] - k['y']) ** 2 > 16 for k in keep): continue
-        # the sheet-wide search found it beside a better match of the same symbol found at its own centre:
-        # the same light seen off centre (with its label or wire), not another one
-        if h.get('scan') and any(k['cls'] == h['cls'] and not k.get('scan') and abs(h['x'] - k['x']) < h.get('hw', 0) + k.get('hw', 0)
-                                 and abs(h['y'] - k['y']) < h.get('hh', 0) + k.get('hh', 0) for k in keep): continue
-        keep.append(h)
-    for h in keep: h.pop('scan', None)
+        if all((h['x'] - k['x']) ** 2 + (h['y'] - k['y']) ** 2 > 16 for k in keep): keep.append(h)
     return keep

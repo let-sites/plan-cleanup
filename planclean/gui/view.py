@@ -20,7 +20,8 @@ class SheetView(QGraphicsView):
     symbolMoved = Signal(object, QPointF)    # a symbol dragged in the review: how far, in view units
     exampleSized = Signal(str, float, float) # a taught symbol's box edge dragged: new half width and height, in view units
     itemPicked = Signal(object)
-    emptyClicked = Signal(QPointF, bool)     # a plain click (no drag) on the cleaned plan away from any symbol or note; bool: Shift held
+    emptyClicked = Signal(QPointF, bool)
+    doneClicked = Signal(object)             # a plain click on a green box of an area already in the plan: its payload     # a plain click (no drag) on the cleaned plan away from any symbol or note; bool: Shift held
     modeChanged = Signal(str)
 
     def __init__(self):
@@ -238,6 +239,8 @@ class SheetView(QGraphicsView):
             if r.width() > 20 and r.height() > 20:
                 self.show_region(r); self.regionDrawn.emit(r)
             elif r.width() < 3 and r.height() < 3:
+                hit = next((pl for rr, pl in getattr(self, 'done_hits', []) if rr.contains(r.center())), None)
+                if hit is not None and not getattr(self, 'focused', False): self.doneClicked.emit(hit); return   # open that area
                 self.zoom(2.0, e.position())        # a plain click zooms in on that spot
             return
         super().mouseReleaseEvent(e)
@@ -254,9 +257,11 @@ class SheetView(QGraphicsView):
         """Outline areas already added to the plan: (rect, label) pairs."""
         for it in getattr(self, 'done_items', []):
             if it.scene() is self.scene_: self.scene_.removeItem(it)
-        self.done_items = []
+        self.done_items = []; self.done_hits = []
         pen = QPen(QColor('#3c9a5f'), 2); pen.setCosmetic(True)
-        for r, label in boxes:
+        for b in boxes:
+            r, label = b[0], b[1]
+            if len(b) > 2: self.done_hits.append((r, b[2]))
             it = self.scene_.addRect(r, pen, QBrush(QColor(60, 154, 95, 28))); it.setZValue(4); self.done_items.append(it)
             t = self.scene_.addSimpleText('✓ ' + label, QFont('Arial', 11, QFont.Bold)); t.setBrush(QColor('#2e7d4c'))
             t.setFlag(t.GraphicsItemFlag.ItemIgnoresTransformations); t.setPos(r.left() + 4, r.top() + 4); t.setZValue(4)

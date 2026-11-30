@@ -194,6 +194,7 @@ class MainWindow(QMainWindow):
         self.view = SheetView(); self.setCentralWidget(self.view)
         self.view.regionDrawn.connect(self.on_region); self.view.clicked.connect(self.on_teach_click); self.view.itemPicked.connect(self.on_pick)
         self.view.emptyClicked.connect(self.on_line_click)
+        self.view.doneClicked.connect(lambda n: self.plan and n < len(self.plan.items) and self.open_item(n))
         self.view.exampleMoved.connect(self.example_moved); self.view.examplePicked.connect(self.example_picked)
         self.view.symbolMoved.connect(self.move_symbol); self.view.arrowKey.connect(self._arrow); self.view.exampleResized.connect(self.example_resized); self.view.exampleSized.connect(self.example_sized)
         for keys, step in (([QKeySequence('+'), QKeySequence('='), QKeySequence(Qt.Key_Plus)], 1), ([QKeySequence('-'), QKeySequence(Qt.Key_Minus)], -1)):
@@ -782,7 +783,7 @@ class MainWindow(QMainWindow):
         for n, it in enumerate(self.plan.items):
             if n == self.editing or it.file != self.sheet.path or (it.kind == 'pdf' and it.page != getattr(self.sheet, 'index', 0)): continue
             (ax, ay), (bx, by) = self.sheet.to_view(it.region[0], it.region[1]), self.sheet.to_view(it.region[2], it.region[3])
-            boxes.append((QRectF(min(ax, bx), min(ay, by), abs(bx - ax), abs(by - ay)), area_name(it)))
+            boxes.append((QRectF(min(ax, bx), min(ay, by), abs(bx - ax), abs(by - ay)), area_name(it), n))
         self.view.show_done(boxes)
 
     def on_region(self, rect: QRectF):

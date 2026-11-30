@@ -834,12 +834,17 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         for sg in segs[1:] + [None]:
             if sg is not None and sg[0] - grp[-1][1] < 10: grp.append(sg); continue
             if len(grp) >= 6 and grp[-1][1] - grp[0][0] > 50: dash_keep.update(g[2] for g in grp)
+            elif len(grp) >= 5 and grp[-1][1] - grp[0][0] > 25:
+                # a short dashed edge (an appliance's box by its outlet): five or more even dashes, evenly spaced
+                L = [g[1] - g[0] for g in grp]; G = [b[0] - a[1] for a, b in zip(grp, grp[1:])]
+                if max(L) - min(L) <= 0.15 * max(L) and min(G) > 0.3 and max(G) - min(G) <= 0.25 * max(G) + 0.2:
+                    dash_keep.update(g[2] for g in grp)
             if sg is not None: grp = [sg]
-    # what the builder drew on a wall, door or window layer is the building, never part of a symbol or a label
+    # what the builder drew on a wall, door, window or dashed-below layer is the building, never part of a symbol or a label
     # (a wall's end cap by a door is as short as a letter's stroke, and a switch sits right by it)
     for k, p in enumerate(pl):
         n = (p.get('layer') or '').upper().split('|')[-1]
-        if n.startswith('A-') and any(t in n for t in ('WALL', 'DOOR', 'WINDOW', 'WDW')): dash_keep.add(k)
+        if n.startswith('A-') and any(t in n for t in ('WALL', 'DOOR', 'WINDOW', 'WDW', 'DASH')): dash_keep.add(k)
     for k, p in enumerate(pl):
         rl = role(p); r = p['rect']
         if rl == 'remove': removed['removed pens'] += 1; continue

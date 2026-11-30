@@ -419,7 +419,7 @@ class MainWindow(QMainWindow):
         a = QAction(self.examples); a.setShortcuts([QKeySequence.Delete, QKeySequence(Qt.Key_Backspace)])
         a.setShortcutContext(Qt.WidgetShortcut); a.triggered.connect(self.remove_example); self.examples.addAction(a)
         self.teach_btn = QPushButton('Click a symbol to teach it'); self.teach_btn.clicked.connect(self.start_teach); self.teach_btn.hide()
-        self.teach_done = _big('Done: save and clean the area', primary=True); self.teach_done.clicked.connect(self.save_and_clean); v.addWidget(self.teach_done)
+        self.teach_done = _big('Done', primary=True); self.teach_done.clicked.connect(self.save_and_clean); v.addWidget(self.teach_done)
         return w
 
     def open_teach(self):
@@ -427,7 +427,6 @@ class MainWindow(QMainWindow):
         self._teach_from = self.tabs.currentIndex() if self.tabs.currentIndex() != 1 else 0
         self.tabs.setCurrentIndex(1); self.fill_setup()            # the builder's whole list, fresh
         # from the review: Done goes back to it, your fixes kept (Redo clean cleans again with what you taught)
-        self.teach_done.setText('Done: back to the review' if self.result else 'Done: save and clean the area')
         if self.region: self.view.clear_overlay(); self.view.page_item and self.view.page_item.setOpacity(1.0); self.view.set_mode('teach')
         self.show_ex_markers()
         self.statusBar().showMessage('Click the centre of a builder symbol to teach it. Green boxes are ones already taught.')
@@ -445,11 +444,14 @@ class MainWindow(QMainWindow):
             if self.sheet: self.run_clean()
 
     def save_and_clean(self):
+        """Done on the Teach page: save what was taught and go back. Nothing is cleaned (there may be no box yet)."""
         self.save_profile()
-        if self.result:                 # came from the review: don't throw away the fixes made there
-            self.close_teach(); self.statusBar().showMessage('Saved. Click Redo clean to clean this area again with the symbols you taught.', 8000); return
         self.view.remove_ex_marker(); self._picked_ex = None
-        self.run_clean()
+        self.close_teach()
+        if self.result: msg = 'Saved. Click Redo clean to clean this area again with the symbols you taught.'
+        elif self.region: msg = 'Saved. Click Clean up this plan when you\'re ready.'
+        else: msg = 'Saved.'
+        self.statusBar().showMessage(msg, 8000)
 
     def _tab_review(self):
         w = QWidget(); v = QVBoxLayout(w); w.setObjectName('reviewtab'); w.setStyleSheet('#reviewtab QPushButton{padding:7px 8px}')

@@ -20,6 +20,7 @@ class SheetView(QGraphicsView):
     symbolMoved = Signal(object, QPointF)    # a symbol dragged in the review: how far, in view units
     exampleSized = Signal(str, float, float) # a taught symbol's box edge dragged: new half width and height, in view units
     itemPicked = Signal(object)
+    emptyClicked = Signal(QPointF, bool)     # a plain click (no drag) on the cleaned plan away from any symbol or note; bool: Shift held
     modeChanged = Signal(str)
 
     def __init__(self):
@@ -180,6 +181,7 @@ class SheetView(QGraphicsView):
                 obj = it.data(0)
                 if hasattr(obj, 'cls'): self._sdrag = [obj, p, None]          # a symbol: may be dragged somewhere else
                 self.itemPicked.emit(obj); return
+            self._eclick = (e.position(), bool(e.modifiers() & Qt.ShiftModifier))   # a line, maybe: picked on release if it wasn't a drag
         super().mousePressEvent(e)
 
     def mouseMoveEvent(self, e):
@@ -227,6 +229,10 @@ class SheetView(QGraphicsView):
             return
         if getattr(self, '_pan', None) is not None:
             self._pan = None; self.set_mode(self.mode); return
+        ec = getattr(self, '_eclick', None); self._eclick = None
+        if ec is not None and self.mode == 'review' and e.button() == Qt.LeftButton and (e.position() - ec[0]).manhattanLength() < 4:
+            super().mouseReleaseEvent(e); self.set_mode(self.mode)
+            self.emptyClicked.emit(self.mapToScene(e.position().toPoint()), ec[1]); return
         if self._band is not None:
             r = self._band.rect(); self.scene_.removeItem(self._band); self._band = None
             if r.width() > 20 and r.height() > 20:

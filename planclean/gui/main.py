@@ -46,6 +46,15 @@ THUMB_W = 200
 AREA_TYPES = ['Electrical plan', 'Option', 'Exterior elevation', 'Interior elevation']
 is_elev = lambda t: 'elevation' in t
 
+def area_name(it):
+    """How an area is named in the In this plan list and on its green box: Pg. 46 - Main, Pg. 46 - Option,
+    Pg. 12 - Exterior elevation (Modern)."""
+    import re
+    where = re.sub(r'\bPage (\d+)', r'Pg. \1', it.label or '')
+    what = (it.level or 'Electrical plan') if it.area_type == 'Electrical plan' else it.area_type
+    if it.elevation: what += f' ({it.elevation})'
+    return f'{where} - {what}' if where else what
+
 SCALES = [('1/4" = 1\'-0"', 48), ('1/8" = 1\'-0"', 96), ('3/16" = 1\'-0"', 64), ('3/8" = 1\'-0"', 32), ('1/2" = 1\'-0"', 24)]
 
 
@@ -71,6 +80,11 @@ def _context_png(page, x, y, half, around=7.0, zoom=3.0):
     return img_to_b64(img)
 
 LAYER_ROLES = {"keep": "Keep", "remove": "Leave off"}
+
+class LineSel:
+    """Lines and arcs picked on the cleaned plan: ('l', index in result.lines) or ('a', index in result.arcs)."""
+    def __init__(self, refs): self.refs = set(refs)
+
 
 class Worker(QObject):
     done = Signal(object); failed = Signal(str); progress = Signal(str)
@@ -179,6 +193,7 @@ class MainWindow(QMainWindow):
         self.teacher = None; self.result: Result | None = None; self.dwg_doc = None; self._lib = None
         self.view = SheetView(); self.setCentralWidget(self.view)
         self.view.regionDrawn.connect(self.on_region); self.view.clicked.connect(self.on_teach_click); self.view.itemPicked.connect(self.on_pick)
+        self.view.emptyClicked.connect(self.on_line_click)
         self.view.exampleMoved.connect(self.example_moved); self.view.examplePicked.connect(self.example_picked)
         self.view.symbolMoved.connect(self.move_symbol); self.view.arrowKey.connect(self._arrow); self.view.exampleResized.connect(self.example_resized); self.view.exampleSized.connect(self.example_sized)
         for keys, step in (([QKeySequence('+'), QKeySequence('='), QKeySequence(Qt.Key_Plus)], 1), ([QKeySequence('-'), QKeySequence(Qt.Key_Minus)], -1)):
@@ -456,7 +471,8 @@ class MainWindow(QMainWindow):
     def _tab_review(self):
         w = QWidget(); v = QVBoxLayout(w); w.setObjectName('reviewtab'); w.setStyleSheet('#reviewtab QPushButton{padding:7px 8px}')
         v.addWidget(self._step(2, 'Check it and add it to the plan', 'Anything the app wasn\'t sure about is in <span style="color:#d00000">red</span> and listed below. '
-                               'Click an item to jump to it, then change its type, delete it, or mark it as right.'))
+                               'Click an item to jump to it, then change its type, delete it, or mark it as right. '
+                               'To get rid of an extra line or arrow, click it on the plan and press Delete.'))
         self.summary = QLabel(''); self.summary.setWordWrap(True); v.addWidget(self.summary)
         self.summary.setProperty('kind', 'muted')
         self.show_removed = QCheckBox('Show what was removed (faded red)'); self.show_removed.toggled.connect(self.draw_result); self.show_removed.hide()   # state only: View ▸ Show what was removed (X)
@@ -604,8 +620,7 @@ class MainWindow(QMainWindow):
         self.items.clear()
         if not self.plan: self.save_btn.setEnabled(self.result is not None); return
         for i, it in enumerate(self.plan.items):
-            typ = f' ({it.area_type})' if it.area_type != 'Electrical plan' else f' ({it.elevation})' if it.elevation else ''
-            w = QListWidgetItem(f'{i + 1}. {it.label}{typ}'); w.setSizeHint(QSize(160, 30)); self.items.addItem(w)
+            w = QListWidgetItem(f'{i + 1}. {area_name(it)}'); w.setSizeHint(QSize(160, 30)); self.items.addItem(w)
         self.saved_lbl.setText('✓ Saved automatically; reopen it with File ▸ Open plan.<br><b>Done adding areas?</b> Click <b>Export DWG</b> at the top right.'
                                if self.plan.items else '')
         self.saved_lbl.setTextFormat(Qt.RichText)
@@ -659,7 +674,7 @@ class MainWindow(QMainWindow):
     def remove_item(self):
         i = self.items.currentRow()
         if not self.plan or i < 0: return
-        if QMessageBox.question(self, 'Remove area', f'Take "{self.plan.items[i].label}" out of the plan?') != QMessageBox.Yes: return
+        if QMessageBox.question(self, 'Remove area', f'Take "{area_name(self.plan.items[i])}" out of the plan?') != QMessageBox.Yes: return
         self.plan.remove(i)
         if self.editing is not None: self.editing = None if self.editing == i else self.editing - (self.editing > i)
         self.fill_items()
@@ -736,7 +751,7 @@ class MainWindow(QMainWindow):
         for n, it in enumerate(self.plan.items):
             if n == self.editing or it.file != self.sheet.path or (it.kind == 'pdf' and it.page != getattr(self.sheet, 'index', 0)): continue
             (ax, ay), (bx, by) = self.sheet.to_view(it.region[0], it.region[1]), self.sheet.to_view(it.region[2], it.region[3])
-            boxes.append((QRectF(min(ax, bx), min(ay, by), abs(bx - ax), abs(by - ay)), f'{n + 1}. {it.area_type}'))
+            boxes.append((QRectF(min(ax, bx), min(ay, by), abs(bx - ax), abs(by - ay)), f'{n + 1}. {area_name(it)}'))
         self.view.show_done(boxes)
 
     def on_region(self, rect: QRectF):
@@ -863,11 +878,14 @@ class MainWindow(QMainWindow):
             return
         if e.key() == Qt.Key_F and not e.modifiers() and self.tabs.currentIndex() == 2 and self.result:
             self.start_place_flag(); return
+        if e.key() in (Qt.Key_Delete, Qt.Key_Backspace) and self.tabs.currentIndex() == 2 and self.result and getattr(self, '_sel', None) is not None:
+            self.delete_sel(); return
         if e.key() == Qt.Key_R and self.tabs.currentIndex() == 2 and hasattr(getattr(self, '_sel', None), 'cls'):
             self.rotate_sel(-1 if e.modifiers() & Qt.ShiftModifier else 1); return
         if e.key() == Qt.Key_Escape:
             if self.roles.selectedItems(): self.roles.clearSelection(); return
             if getattr(self, '_picked_ex', None): self._picked_ex = None; self.view.select_ex_marker(None); self.examples.clearSelection(); return
+            if isinstance(getattr(self, '_sel', None), LineSel): self._sel = None; self._clear_line_hl(); self.statusBar().clearMessage(); return
             self._recentre = None
             self.view.set_mode('review' if self.result else 'pan'); self.statusBar().clearMessage()
         else: super().keyPressEvent(e)
@@ -1212,6 +1230,7 @@ class MainWindow(QMainWindow):
     def draw_result(self):
         if hasattr(self, 'sel_box'): self.sel_box.setVisible(hasattr(getattr(self, '_sel', None), 'cls') and self.result is not None and getattr(self, '_sel', None) in self.result.symbols)
         if not self.result: return
+        self._line_idx = None; self._line_hl = []
         self.view.clear_overlay()
         self.view.page_item.setOpacity(0.0)
         bg = self.view.scene_.addRect(self.view.sceneRect(), Qt.NoPen, QColor('white')); bg.setZValue(-1); self.view.overlay.append(bg)
@@ -1293,6 +1312,148 @@ class MainWindow(QMainWindow):
         self.review_tabs.setTabText(1, f'Flags ({self.flags.count()})' if self.flags.count() else 'Flags')
         self._sel = None
 
+    # ---------- picking lines and arcs on the cleaned plan (an extra leader, an arrow, a stray line) to delete them
+    def _line_polys(self, ref):
+        from planclean.wiring import arc_points
+        if ref[0] == 'l': return [self.result.lines[ref[1]][1]]
+        _, cx, cy, r, a0, a1 = self.result.arcs[ref[1]]
+        return [arc_points(cx, cy, r, a0, a1)]
+
+    def _line_index(self):
+        """Every segment of the result's lines and arcs, in view coordinates, with what it belongs to."""
+        if getattr(self, '_line_idx', None) is not None: return self._line_idx
+        import numpy as np
+        A, B, own, refs = [], [], [], []
+        for kind, n in (('l', len(self.result.lines)), ('a', len(self.result.arcs))):
+            for i in range(n):
+                ref = (kind, i); k = len(refs); refs.append(ref)
+                for pts in self._line_polys(ref):
+                    v = [self._view_pt(*p) for p in pts]
+                    if kind == 'l' and self.result.lines[i][2] and len(v) > 2: v = v + [v[0]]     # a filled shape (an arrowhead): its closing edge too
+                    for p, q in zip(v, v[1:]): A.append(p); B.append(q); own.append(k)
+        self._line_idx = (np.array(A, float).reshape(-1, 2), np.array(B, float).reshape(-1, 2), np.array(own, int), refs)
+        return self._line_idx
+
+    def _seg_dist(self, P):
+        import numpy as np
+        A, B, own, refs = self._line_index()
+        if len(A) == 0: return A, own, refs, np.zeros(0)
+        d = B - A; L2 = (d ** 2).sum(1); L2[L2 == 0] = 1e-12
+        t = np.clip(((P - A) * d).sum(1) / L2, 0, 1)
+        return A, own, refs, np.hypot(*(A + d * t[:, None] - P).T)
+
+    def _arrow_partners(self, ref, near=None):
+        """A leader and its arrowhead go together. The arrowhead is a small closed shape: one closed or filled
+        outline, or a few short strokes joined end to end (how Pulte draws it). Clicking either picks both.
+        Drawing units (inches on the drawing)."""
+        import numpy as np
+        L = self.result.lines
+        if ref[0] != 'l': return set()
+        V = [np.asarray(q, float) for _, q, _ in L]
+        HEAD = 18.0
+        size = lambda i: float(np.ptp(V[i], axis=0).max()) if len(V[i]) else 0.0
+        def seg_d(P, i):
+            v = V[i]; A, B = v[:-1], v[1:]; d = B - A; l2 = (d ** 2).sum(1); l2[l2 == 0] = 1e-12
+            t = np.clip(((P - A) * d).sum(1) / l2, 0, 1); return float(np.hypot(*(A + d * t[:, None] - P).T).min())
+        def closed_one(i):
+            n = len(V[i]); shut = n >= 2 and float(np.hypot(*(V[i][0] - V[i][-1]))) < 0.5
+            return size(i) <= HEAD and ((n == 4 and shut) or (n == 3 and L[i][2]))     # a triangle
+        def shape_from(i):
+            """The small closed shape piece i belongs to, or None."""
+            if L[i][0] == 'wiring': return None
+            if closed_one(i): return {i}
+            if len(V[i]) != 2 or size(i) > HEAD: return None
+            got = {i}; frontier = [i]
+            while frontier:
+                k = frontier.pop()
+                for e in (V[k][0], V[k][-1]):
+                    for j in range(len(L)):
+                        if j in got or len(V[j]) != 2 or L[j][0] == 'wiring' or size(j) > HEAD: continue
+                        if min(float(np.hypot(*(e - V[j][0]))), float(np.hypot(*(e - V[j][-1])))) < 0.1:      # drawn as one: corners meet exactly
+                            got.add(j); frontier.append(j)
+                if len(got) > 3: return None
+            if len(got) != 3: return None            # a triangle
+            E = np.vstack([V[k][[0, -1]] for k in got])
+            for e in E:                                   # closed: every corner is shared
+                if int((np.hypot(*(E - e).T) < 0.1).sum()) < 2: return None
+            if float(np.ptp(E, axis=0).max()) > HEAD: return None
+            return got
+        def bends(j, shape):
+            """The rest of a leader past its bends (the short landing line under the note): lines joined end to end."""
+            got = {j}; frontier = [j]
+            while frontier and len(got) < 4:
+                k = frontier.pop()
+                for e in (V[k][0], V[k][-1]):
+                    if any(seg_d(e, h) <= 0.75 for h in shape): continue        # the arrow end
+                    for m in range(len(L)):
+                        if m in got or m in shape or L[m][0] in ('wall', 'wiring') or len(V[m]) < 2: continue
+                        if min(float(np.hypot(*(e - V[m][0]))), float(np.hypot(*(e - V[m][-1])))) < 0.1:
+                            got.add(m); frontier.append(m)
+            return got if len(got) < 4 else {j}
+        me = ref[1]
+        shape = shape_from(me)
+        if shape is not None:
+            # the leader: a longer line (not part of the shape) that starts on the shape
+            big = 1.5 * max(size(k) for k in shape)
+            cands = [j for j in range(len(L)) if j not in shape and L[j][0] != 'wiring' and len(V[j]) >= 2 and size(j) > big
+                     and min(seg_d(e, k) for e in (V[j][0], V[j][-1]) for k in shape) <= 0.75]
+            keep = (shape - {me}) | (bends(cands[0], shape) if len(cands) == 1 else set())
+            return {('l', k) for k in keep}
+        if L[me][0] in ('wall', 'wiring'): return set()
+        out = set()
+        for e in (V[me][0], V[me][-1]):
+            near = [j for j in range(len(L)) if j != me and L[j][0] != 'wiring' and size(j) <= HEAD and seg_d(e, j) <= 0.75]
+            for j in near:
+                sh = shape_from(j)
+                if sh is not None and me not in sh: out |= {('l', k) for k in sh | bends(me, sh)} - {ref}; break
+        return out
+
+    def on_line_click(self, p, shift):
+        """A click on the cleaned plan away from symbols and notes: pick the line or arc under it (Shift adds more)."""
+        if not self.result or self.tabs.currentIndex() != 2: return
+        import numpy as np
+        t = self.view.transform(); px = 1.0 / max(math.sqrt(abs(t.m11() * t.m22() - t.m12() * t.m21())), 1e-9)   # view units per screen pixel
+        A, own, refs, dist = self._seg_dist(np.array([p.x(), p.y()]))
+        cur = self._sel if isinstance(getattr(self, '_sel', None), LineSel) else None
+        if len(dist) == 0 or float(dist.min()) > 7 * px:
+            if cur is not None and not shift: self._sel = None; self._clear_line_hl(); self.statusBar().clearMessage()
+            return
+        ref = refs[int(own[int(dist.argmin())])]
+        group = {ref} | self._arrow_partners(ref)
+        if shift and cur is not None:
+            refs_ = cur.refs - group if ref in cur.refs else cur.refs | group
+        else:
+            refs_ = group
+        self._clear_line_hl(); self.sel_box.hide()
+        if not refs_: self._sel = None; self.statusBar().clearMessage(); return
+        self._sel = LineSel(refs_); self._show_line_sel()
+        n = len(refs_)
+        self.statusBar().showMessage(f'Selected {"a line" if n == 1 else f"{n} lines"}. Delete removes {"it" if n == 1 else "them"} '
+                                     f'(⌘Z undoes). Shift-click to pick more, Esc to let go.')
+
+    def _clear_line_hl(self):
+        for it in getattr(self, '_line_hl', []) or []:
+            if it.scene() is not None: self.view.scene_.removeItem(it)
+        self._line_hl = []
+
+    def _show_line_sel(self):
+        s = self._sel
+        polys = [[self._view_pt(*q) for q in pts] for ref in s.refs for pts in self._line_polys(ref)]
+        it = self.view.add_paths(polys, '#2f7fb0', 0)
+        pen = it.pen(); pen.setWidthF(5); pen.setCosmetic(True); it.setPen(pen); it.setOpacity(0.55); it.setZValue(7)
+        self._line_hl = [it]
+
+    def delete_lines(self, s):
+        self._snap()
+        res = self.result; gone = []
+        for kind, i in sorted(s.refs, key=lambda r: -r[1]):
+            gone += self._line_polys((kind, i))
+            (res.lines if kind == 'l' else res.arcs).pop(i)
+        res.original = list(res.original or []) + [list(map(tuple, g)) for g in gone]   # Show what was removed shows it
+        self._sel = None; self.draw_result(); self.fill_review(); self._show_corner(True)
+        n = len(s.refs)
+        self.statusBar().showMessage(f'Deleted {"the line" if n == 1 else f"{n} lines"}. ⌘Z to undo.', 5000)
+
     def on_review_item(self, it):
         self.on_pick(it.data(Qt.UserRole), zoom=True)
 
@@ -1309,6 +1470,7 @@ class MainWindow(QMainWindow):
         if zoom: self.view.fitInView(QRectF(x - 8 * r, y - 5 * r, 16 * r, 10 * r), Qt.KeepAspectRatio)
 
     def on_pick(self, obj, zoom=False, ask=True):
+        self._clear_line_hl()
         self._sel = obj; self.sel_box.setVisible(hasattr(obj, 'cls'))
         if hasattr(obj, 'cls'):
             self.edit_type.setCurrentIndex(list(SYMBOL_TYPES).index(obj.cls))
@@ -1347,14 +1509,16 @@ class MainWindow(QMainWindow):
         if not self.result: return
         import copy as _copy
         prof = (list(self.profile.symbols), list(self.profile.drop_labels)) if self.profile else None
-        self._undo.append((self.result, _copy.deepcopy((self.result.symbols, self.result.texts)), prof))
+        geo = (list(self.result.lines), list(self.result.arcs), list(self.result.original or []))
+        self._undo.append((self.result, _copy.deepcopy((self.result.symbols, self.result.texts)), prof, geo))
         del self._undo[:-50]; self._update_undo_btn()
 
     def undo(self):
         while self._undo and self._undo[-1][0] is not self.result: self._undo.pop()   # from another area
         if not self._undo: self.statusBar().showMessage('Nothing to undo.', 3000); return
-        _, (syms, texts), prof = self._undo.pop()
+        _, (syms, texts), prof, geo = self._undo.pop()
         self.result.symbols, self.result.texts = syms, texts
+        self.result.lines, self.result.arcs, self.result.original = list(geo[0]), list(geo[1]), list(geo[2])
         if prof and self.profile:
             changed = (len(prof[0]) != len(self.profile.symbols) or prof[1] != self.profile.drop_labels)
             self.profile.symbols, self.profile.drop_labels = list(prof[0]), list(prof[1])
@@ -1372,6 +1536,7 @@ class MainWindow(QMainWindow):
     def delete_sel(self):
         s = getattr(self, '_sel', None)
         if s is None: return
+        if isinstance(s, LineSel): self.delete_lines(s); return
         self._snap()
         if hasattr(s, 'cls'): self.result.symbols.remove(s)
         elif s in self.result.texts:

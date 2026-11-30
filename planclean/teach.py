@@ -25,7 +25,8 @@ class Teacher:
         role = lambda p: self.profile.pen_roles.get(pen_key(p), 'misc')
         sym = detect.symbol_paths(self.paths, role)
         self.img = detect.symbol_image(sym, self.region, self.texts)
-        self.anchors = detect.anchors(sym) + text_anchors(self.texts)
+        # (not a ring with a tail: one taught there is found by the sheet-wide search, as it always was)
+        self.anchors = [a for a in detect.anchors(sym) if a[0] != 'ring'] + text_anchors(self.texts)
 
     def example_at(self, x, y, cls, half=None, snap=True, half_y=0.0):
         """Make an example from a click at page point (x, y). Snaps to the nearest symbol centre (snap=False: exactly there)."""

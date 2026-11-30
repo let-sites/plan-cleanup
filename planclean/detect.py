@@ -58,7 +58,7 @@ def anchors(paths):
                 and _ring_centre(p) is not None:
             # a many-sided ring drawn in one stroke with a short tail off one side (Pulte's disk light): its box
             # isn't square, so find the ring: the side where most corners sit one radius from the centre
-            out.append(('circle',) + _ring_centre(p))
+            out.append(('ring',) + _ring_centre(p))
         elif len(p['items']) >= 4 and max(r.width, r.height) < 8 and min(r.width, r.height) > 2.5:
             out.append(('glyph', (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2))
     return out
@@ -113,12 +113,14 @@ def classify(img, region, examples, anc, search=2.0, wall_bias=('wall_light', 'c
         for k in ex.rotations:
             T.append((ex, k, np.ascontiguousarray(np.rot90(t, k))))
     found = []
-    def match_at(ax, ay, kind, img=img):
+    def match_at(ax, ay, kind, img=img, scan=False):
         best = None; per = {}; soft = None
         for ex, k, t in T:
-            # a symbol taught where it had no anchor shape ('scan') is tried at every circle too: the sheet-wide
-            # search can settle on a spot beside it (a label, a wire)
-            if ex.kind != kind and not (ex.kind == 'scan' and kind == 'circle'): continue
+            # scan=True (at a ring with a tail): only the symbols taught where they had no anchor shape ('scan'),
+            # and they must match well: the sheet-wide search can settle on a spot beside it (a label, a wire).
+            # Not the circle ones: a symbol told apart by its letter (a detector's D) would match any bare ring
+            if (ex.kind != 'scan') if scan else (ex.kind != kind): continue
+            thr = max(ex.threshold, 0.85) if ex.kind == 'scan' and scan else ex.threshold
             m = max(ex.half, getattr(ex, 'half_y', 0) or ex.half) + search      # turned, a tall box is a wide one
             x0 = int(round((ax - m - region[0]) * S)); y0 = int(round((ay - m - region[1]) * S)); n = int(round(2 * m * S))
             if x0 < 0 or y0 < 0: continue
@@ -127,10 +129,10 @@ def classify(img, region, examples, anc, search=2.0, wall_bias=('wall_light', 'c
             res = cv2.matchTemplate(win, t, cv2.TM_CCOEFF_NORMED)
             _, mx, _, loc = cv2.minMaxLoc(res)
             per[ex.cls] = max(per.get(ex.cls, 0), mx)
-            if weak and ex.cls in weak_cls and ex.threshold - weak <= mx < ex.threshold and (soft is None or mx > soft['score']):
+            if weak and ex.cls in weak_cls and thr - weak <= mx < thr and (soft is None or mx > soft['score']):
                 soft = dict(cls=ex.cls, score=float(mx), x=region[0] + (x0 + loc[0] + t.shape[1] / 2) / S,
                             y=region[1] + (y0 + loc[1] + t.shape[0] / 2) / S, hw=t.shape[1] / 2 / S, hh=t.shape[0] / 2 / S, weak=True)
-            if mx >= ex.threshold and (best is None or mx > best['score']):
+            if mx >= thr and (best is None or mx > best['score']):
                 best = dict(cls=ex.cls, score=float(mx), x=region[0] + (x0 + loc[0] + t.shape[1] / 2) / S,
                             y=region[1] + (y0 + loc[1] + t.shape[0] / 2) / S, hw=t.shape[1] / 2 / S, hh=t.shape[0] / 2 / S)
         if best:
@@ -142,9 +144,12 @@ def classify(img, region, examples, anc, search=2.0, wall_bias=('wall_light', 'c
             best = soft; best['scores'] = {k: round(float(v), 3) for k, v in per.items() if v > 0.4}
         return best
     for kind, ax, ay in anc:
-        h = match_at(ax, ay, kind)
-        if h is None and bare is not None and kind == 'circle':
-            h = match_at(ax, ay, kind, bare)       # nothing matched: try again without the letters beside it
+        if kind == 'ring':
+            # a ring with a short tail (Pulte's disk light, its box isn't square): matched without the letters
+            # beside it (WP by a light)
+            h = match_at(ax, ay, kind, bare if bare is not None else img, scan=True)
+        else:
+            h = match_at(ax, ay, kind)
         if h: found.append(h)
     # examples marked 'scan' have no anchor shape: search the whole sheet. First at a third of the size (fast,
     # light), then each likely spot again at full size. Only the best hit per spot: a loose example used to

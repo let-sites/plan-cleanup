@@ -332,7 +332,7 @@ class MainWindow(QMainWindow):
         side = QWidget(); sv = QVBoxLayout(side); sv.setContentsMargins(10, 10, 6, 10)
         hdr = QLabel('<b>Sheets</b>'); hdr.setStyleSheet('font-size:15px'); sv.addWidget(hdr)
         sv.addWidget(self.pages, 3)
-        hdr = QLabel('<b>Plan Areas</b>'); hdr.setStyleSheet('font-size:15px;margin-top:8px'); sv.addWidget(hdr)
+        hdr = QLabel('<b>Cleaned Up Plans</b>'); hdr.setStyleSheet('font-size:15px;margin-top:8px'); sv.addWidget(hdr)
         self.items = QListWidget(); self.items.setObjectName('planitems')
         self.items.itemClicked.connect(lambda it: it.data(Qt.UserRole) is not None and it.data(Qt.UserRole) != self.editing
                                        and self.open_item(it.data(Qt.UserRole)))

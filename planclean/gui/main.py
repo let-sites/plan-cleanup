@@ -342,10 +342,10 @@ class MainWindow(QMainWindow):
         self.items.model().rowsMoved.connect(lambda _p, a, _e, _d, row: QTimer.singleShot(0, lambda: self._item_dragged(a, row)))
         row = QHBoxLayout(); row.setSpacing(4)
         for txt, fn, tipx in [('Remove', self.remove_item, 'Take this area out of the plan')]:
-            b = QPushButton(txt); b.setToolTip(tipx); b.clicked.connect(fn); row.addWidget(b)
+            b = QPushButton(txt); b.setToolTip(tipx); b.clicked.connect(fn); b.setProperty('round', True); row.addWidget(b)
         sv.addLayout(row)
         row = QHBoxLayout(); row.setSpacing(4)
-        b = QPushButton('Add Files…'); b.setToolTip('Add more of the builder\'s PDFs or DWGs to this plan'); b.clicked.connect(self.add_files); row.addWidget(b)
+        b = QPushButton('Add Files…'); b.setProperty('round', True); b.setToolTip('Add more of the builder\'s PDFs or DWGs to this plan'); b.clicked.connect(self.add_files); row.addWidget(b)
         sv.addLayout(row)
         self.saved_lbl = QLabel(''); self.tpl_lbl = QLabel('')       # not shown: the panel stays uncluttered
         self.pages.setFixedWidth(QWIDTH := 200); side.setFixedWidth(QWIDTH + 16)        # narrow: the plan gets the room
@@ -524,6 +524,7 @@ class MainWindow(QMainWindow):
         self.heights_btn.setToolTip('Finds the floor plan sheet that matches this area and copies its ceiling heights across')
         grid.addWidget(self.heights_btn, 1, 0)
         for b in (self.sym_btn, self.note_btn, self.flag_btn): b.setCheckable(True)
+        for b in (self.sym_btn, self.note_btn, self.flag_btn, self.heights_btn): b.setProperty('round', True)
         self.view.modeChanged.connect(lambda m: [b.setChecked(m == 'place' and getattr(self, '_placing', '') == k)
                                                  for k, b in (('symbol', self.sym_btn), ('note', self.note_btn), ('flag', self.flag_btn))])
         v.addLayout(grid)

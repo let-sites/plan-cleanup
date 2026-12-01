@@ -89,18 +89,32 @@ def take_note():
     return d
 
 
+def _log(msg):
+    """The last start-up check, in words (Help > About shows it)."""
+    try: (config_dir() / 'update_check.txt').write_text(f'{time.strftime("%Y-%m-%d %H:%M")}: {msg}')
+    except Exception: pass
+
+
+def last_check() -> str:
+    try: return (config_dir() / 'update_check.txt').read_text()
+    except Exception: return ''
+
+
 def apply_update() -> bool:
     """At start-up: put in a newer published version if there is one. True if the code changed."""
-    if from_source(): return False
+    if from_source(): _log('this is a developer copy; it updates with git'); return False
     try:
+        if not team_dir(): _log('no team folder is set (Settings > General > Team folder)'); return False
         new = latest()
-        if not new or new.get('stamp', '') <= installed().get('stamp', ''): return False
+        if not new: _log(f'no published update found in {updates_dir()}'); return False
+        if new.get('stamp', '') <= installed().get('stamp', ''):
+            _log(f'up to date (this copy {installed().get("stamp", "?")}, newest published {new.get("stamp", "?")})'); return False
         mine = req_hash((HERE / 'requirements.txt').read_text()) if (HERE / 'requirements.txt').exists() else ''
         if new.get('req_hash') and mine and new['req_hash'] != mine:
             seen = config_dir() / 'update_skipped.txt'
             if not seen.exists() or seen.read_text() != new['stamp']:
                 seen.write_text(new['stamp']); _note('download', new)
-            return False
+            _log(f'{new.get("version")} needs the new installer (its libraries changed)'); return False
         z = updates_dir() / new['file']
         tmp = HERE.parent / '_update_new'
         shutil.rmtree(tmp, ignore_errors=True)
@@ -112,7 +126,7 @@ def apply_update() -> bool:
             if (tmp / p).exists(): shutil.move(str(tmp / p), str(HERE / p))
         (HERE / 'BUILD.json').write_text(json.dumps({k: new.get(k, '') for k in ('stamp', 'version', 'notes')}))
         shutil.rmtree(tmp, ignore_errors=True); shutil.rmtree(old, ignore_errors=True)
-        _note('updated', new)
+        _note('updated', new); _log(f'updated to {new.get("version")} ({new.get("stamp")})')
         return True
     except Exception as e:
         # put back whatever was moved, so the app still opens as it was
@@ -125,6 +139,7 @@ def apply_update() -> bool:
                     shutil.move(str(old / p), str(HERE / p))
         try: (config_dir() / 'update_error.txt').write_text(f'{time.ctime()}: {e}\n')
         except Exception: pass
+        _log(f'the update could not be put in: {e}')
         return False
 
 

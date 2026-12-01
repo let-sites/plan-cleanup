@@ -522,7 +522,14 @@ class MainWindow(QMainWindow):
         QMessageBox.about(self, 'About Plan Cleanup',
                           f'<b>Plan Cleanup {__version__}</b> ({self.build_info()})<br><br>'
                           f'{"Admin: teaches builders and publishes updates." if self.admin() else "Builders are set up by the admin."}<br>'
-                          f'Team folder: {team if team else "not set (Settings ▸ General)"}')
+                          f'Team folder: {team if team else "not set (Settings ▸ General)"}<br><br>'
+                          f'Last update check: {self._last_check()}')
+
+    def _last_check(self):
+        try:
+            import pc_update
+            return pc_update.last_check() or 'none yet'
+        except Exception: return 'unknown'
 
     def first_run_checks(self):
         """An employee's first launch: join the team folder by itself, and point them to the ODA converter if it's missing."""

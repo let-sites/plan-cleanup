@@ -1018,8 +1018,16 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
                                     c25 = math.cos(math.radians(25.0))     # joins only what carries straight on
                                     if np.dot(da, -db) < c25 or (g > 0.3 and np.dot((pb - pa) / g, da) < c25): continue
                                 cm = cos_max if g <= gap else math.cos(math.radians(25.0))
-                                if np.dot(da, -db) < cm: continue
-                                if g > 0.3 and np.dot((pb - pa) / g, da) < cm: continue
+                                if g > gap and not (np.dot(da, -db) >= cm and np.dot((pb - pa) / g, da) >= cm):
+                                    # a curved wire carries on round its curve under the word: it turns
+                                    # the same way, by about the same angle, before and after the gap
+                                    u = (pb - pa) / g
+                                    t1 = math.degrees(math.atan2(da[0] * u[1] - da[1] * u[0], float(da @ u)))
+                                    t2 = math.degrees(math.atan2(u[0] * -db[1] - u[1] * -db[0], float(u @ -db)))
+                                    if not (bi or bj) or abs(t1) > 30 or abs(t2) > 30 or abs(t1 - t2) > 12: continue
+                                else:
+                                    if np.dot(da, -db) < cm: continue
+                                    if g > 0.3 and np.dot((pb - pa) / g, da) < cm: continue
                                 if best is None or (g, i, li, j, lj) < best: best = (g, i, li, j, lj)
             if not best: break
             _, i, li, j, lj = best

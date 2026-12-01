@@ -113,6 +113,10 @@ def config_dir():
         base = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config'))
     d = base / 'PlanCleanup'; d.mkdir(parents=True, exist_ok=True); return d
 
+# what the admin sets once for the whole team (Team Settings.json in the team folder)
+TEAM_KEYS = ('master_template', 'block_library', 'block_map', 'text_height_room', 'text_height_note', 'text_height_title',
+             'text_style', 'text_layer', 'symbol_layer')
+
 @dataclass
 class Settings:
     profiles_folder: str = ""      # shared folder (Dropbox / network drive) for builder profiles
@@ -126,6 +130,7 @@ class Settings:
     text_layer: str = "$RoomNames" # room names and kept notes
     symbol_layer: str = "$Standard"
     master_template: str = ""      # your MASTER FILE TEMPLATE; new plans start from it
+    team_folder: str = ""          # the shared OneDrive folder: Builders, Team Settings.json, Updates, Reports
     settings_version: int = 4
 
     @staticmethod
@@ -140,13 +145,70 @@ class Settings:
             if d.get('settings_version', 1) < 4:
                 if d.get('text_layer') == '$Circuits': d['text_layer'] = '$RoomNames'     # your text layer
                 d['settings_version'] = 4
-            return Settings(**{k: v for k, v in d.items() if k in Settings.__dataclass_fields__})
-        return Settings(profiles_folder=str(config_dir() / 'profiles'))
+            s = Settings(**{k: v for k, v in d.items() if k in Settings.__dataclass_fields__})
+        else:
+            s = Settings(profiles_folder=str(config_dir() / 'profiles'))
+        s.load_team()
+        return s
 
     def save(self):
         (config_dir() / 'settings.json').write_text(json.dumps(asdict(self), indent=1))
+        if self.team_dir() and self.is_admin(): self.save_team()
+
+    # ---- the team: one shared folder everyone syncs; one computer (the admin's) teaches and publishes
+    def team_dir(self):
+        if not self.team_folder: return None
+        d = Path(self.team_folder)
+        return d if d.is_dir() else None
+
+    def is_admin(self):
+        """Teaching, builder changes and publishing. On your own (no team folder) you're the admin."""
+        return not self.team_folder or (config_dir() / 'admin.key').exists()
+
+    @staticmethod
+    def make_admin():
+        (config_dir() / 'admin.key').write_text('This computer teaches builders and publishes updates for the team.\n')
+
+    def team_file(self):
+        d = self.team_dir(); return d / 'Team Settings.json' if d else None
+
+    def _rel(self, path):
+        """A path inside the team folder is stored relative to it: everyone's OneDrive sits somewhere else."""
+        d = self.team_dir()
+        if not path or not d: return path
+        try: return Path(path).resolve().relative_to(d.resolve()).as_posix()
+        except ValueError: return path
+
+    def _abs(self, path):
+        d = self.team_dir()
+        if not path or not d or Path(path).is_absolute(): return path
+        return str(d / path)
+
+    def save_team(self):
+        f = self.team_file()
+        if not f: return
+        d = {k: getattr(self, k) for k in TEAM_KEYS}
+        d['master_template'] = self._rel(self.master_template); d['block_library'] = self._rel(self.block_library)
+        f.write_text(json.dumps(d, indent=1))
+
+    def load_team(self):
+        """The admin's template, block library, blocks and text sizes, for everyone on the team."""
+        f = self.team_file()
+        if not f or not f.exists(): return False
+        try: d = json.loads(f.read_text())
+        except Exception: return False
+        for k in TEAM_KEYS:
+            if k in d: setattr(self, k, d[k])
+        self.master_template = self._abs(self.master_template); self.block_library = self._abs(self.block_library)
+        return True
+
+    def team_sub(self, name):
+        d = self.team_dir()
+        if not d: return None
+        p = d / name; p.mkdir(exist_ok=True); return p
 
     def profiles_dir(self):
+        if self.team_dir(): return self.team_sub('Builders')
         d = Path(self.profiles_folder or (config_dir() / 'profiles')); d.mkdir(parents=True, exist_ok=True); return d
 
     def list_profiles(self):

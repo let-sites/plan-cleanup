@@ -21,6 +21,7 @@ QTabWidget > QWidget {{ background: white; }}
 QPushButton {{ background: #f1f3f5; border: 1px solid {LINE}; border-radius: 6px; padding: 7px 14px; }}
 QPushButton[round="true"] {{ border-radius: 16px; }}
 QPushButton:hover {{ background: #e8ebee; }}
+QLineEdit:disabled, QDoubleSpinBox:disabled {{ color: #9aa5ae; background: #f3f5f7; }}
 QPushButton:checked {{ background: {BLUE}; border: 1px solid {BLUE}; color: {BLUE_TEXT}; font-weight: 600; }}
 QPushButton:checked:hover {{ background: {BLUE_HOVER}; }}
 QPushButton[kind="primary"] {{ background: {BLUE}; color: {BLUE_TEXT}; border: none; font-weight: 600; padding: 9px 18px; }}

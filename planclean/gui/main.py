@@ -139,7 +139,9 @@ class SettingsDialog(QDialog):
         self.lib = QLineEdit(settings.block_library); b2 = QPushButton('Choose…'); b2.clicked.connect(lambda: self._file(self.lib, 'Drawings (*.dwg *.dxf)'))
         self.prof = QLineEdit(settings.profiles_folder); b1 = QPushButton('Choose…'); b1.clicked.connect(lambda: self._dir(self.prof))
         self.oda = QLineEdit(settings.oda_path or (oda.find_converter() or '')); b3 = QPushButton('Choose…'); b3.clicked.connect(lambda: self._file(self.oda, 'Programs (*)'))
-        for lab, ed, b, tip in [('Master template', self.tpl, b4, 'Your MASTER FILE TEMPLATE (DWG). Plans and options are placed on it when you export. Empty: a blank drawing.'),
+        self.team = QLineEdit(settings.team_folder); b0 = QPushButton('Choose…'); b0.clicked.connect(lambda: self._dir(self.team))
+        admin = settings.is_admin(); self._team_rows = []
+        for lab, ed, b, tip in [('Team folder', self.team, b0, 'The shared OneDrive folder everyone at LET syncs. Builders, updates and bug reports live there.'),('Master template', self.tpl, b4, 'Your MASTER FILE TEMPLATE (DWG). Plans and options are placed on it when you export. Empty: a blank drawing.'),
                                 ('Block library', self.lib, b2, 'A drawing (DWG or DXF) that holds your standard blocks, e.g. one of your plan files.'),
                                 ('Builders folder', self.prof, b1, 'Put this in a shared folder (OneDrive, Dropbox) so everyone uses the same builder setups.'),
                                 ('ODA File Converter', self.oda, b3, 'Free from opendesign.com. Needed to read and write DWG.')]:
@@ -151,9 +153,15 @@ class SettingsDialog(QDialog):
             hint = QLabel(tip); hint.setProperty('kind', 'muted'); hint.setWordWrap(True); col.addWidget(hint)
             box = QWidget(); box.setLayout(col)
             l = QLabel(f'<b>{lab}</b>'); f.addRow(l, box)
+            if ed in (self.tpl, self.lib): self._team_rows.append(box)
+            if ed is self.prof and settings.team_folder: l.hide(); box.hide()          # builders live in the team folder
         self.th_room = QDoubleSpinBox(); self.th_room.setValue(settings.text_height_room); self.th_room.setSuffix(' in'); self.th_room.setMaximumWidth(120)
         self.th_note = QDoubleSpinBox(); self.th_note.setValue(settings.text_height_note); self.th_note.setSuffix(' in'); self.th_note.setMaximumWidth(120)
         f.addRow(QLabel('<b>Room name text height</b>'), self.th_room); f.addRow(QLabel('<b>Note text height</b>'), self.th_note)
+        if not admin:            # the admin sets these once for everyone
+            for w_ in self._team_rows + [self.th_room, self.th_note]: w_.setEnabled(False)
+            note = QLabel('Template, block library, blocks and text sizes are set by the admin for the whole team.')
+            note.setProperty('kind', 'muted'); note.setWordWrap(True); f.addRow(note)
         tabs.addTab(g, 'General')
 
         # -- Blocks
@@ -168,9 +176,10 @@ class SettingsDialog(QDialog):
             cb = QComboBox(); cb.setEditable(True); cb.addItems(sorted(set(blocks + [settings.block_for(k)])))
             cb.setCurrentText(settings.block_for(k)); self.table.setCellWidget(i, 1, cb); self.combos[k] = cb
         bv.addWidget(self.table, 1)
+        if not admin: self.table.setEnabled(False)
         tabs.addTab(bl, 'Blocks')
         # -- Builders
-        self.builders = BuildersPage(settings, self, on_change=(parent.builders_changed if parent is not None else None))
+        self.builders = BuildersPage(settings, self, read_only=not admin, on_change=(parent.builders_changed if parent is not None else None))
         bw = QWidget(); bv = QVBoxLayout(bw); bv.setContentsMargins(16, 12, 16, 12); bv.addWidget(self.builders)
         tabs.addTab(bw, 'Builders')
 
@@ -187,10 +196,38 @@ class SettingsDialog(QDialog):
         f, _ = QFileDialog.getOpenFileName(self, 'Choose file', ed.text(), flt)
         if f: ed.setText(f)
     def apply(self):
-        s = self.s; s.profiles_folder = self.prof.text(); s.block_library = self.lib.text(); s.oda_path = self.oda.text()
+        s = self.s
+        new_team = self.team.text().strip()
+        if new_team != s.team_folder:
+            if not self.join_team(new_team): return
+        s.profiles_folder = self.prof.text(); s.block_library = self.lib.text(); s.oda_path = self.oda.text()
         s.text_height_room = self.th_room.value(); s.text_height_note = self.th_note.value(); s.master_template = self.tpl.text()
         s.block_map = {k: cb.currentText() for k, cb in self.combos.items() if cb.currentText() != SYMBOL_TYPES[k][1]}
         s.save()
+        s.load_team()
+
+    def join_team(self, folder):
+        """Point this computer at the team folder. The first computer to set it up becomes the admin."""
+        s = self.s
+        if not folder: s.team_folder = ''; return True
+        d = Path(folder)
+        if not d.is_dir(): QMessageBox.warning(self, 'Team folder', 'That folder doesn\'t exist.'); return False
+        first = not (d / 'Team Settings.json').exists()
+        if first:
+            if QMessageBox.question(self, 'Team folder', 'This folder isn\'t set up yet.\n\nSet it up with this computer as the admin? '
+                                    'Your builders are copied into it, and only this computer can teach builders and publish updates.') != QMessageBox.Yes:
+                return False
+            import shutil
+            old = s.profiles_dir(); s.team_folder = folder; Settings.make_admin()
+            new = s.profiles_dir()
+            for f in old.glob('*.json'):
+                if not (new / f.name).exists(): shutil.copy2(f, new / f.name)
+            for sub in ('Updates', 'Reports'): s.team_sub(sub)
+            s.save_team()
+        else:
+            s.team_folder = folder; s.load_team()
+            for sub in ('Updates', 'Reports'): s.team_sub(sub)
+        return True
 
 class MainWindow(QMainWindow):
     def __init__(self):
@@ -292,7 +329,8 @@ class MainWindow(QMainWindow):
         act(m, 'Show original on/off', lambda: self.orig_btn.isVisible() and self.orig_btn.toggle())
         m = mb.addMenu('Builders')
         act(m, 'Builder Settings…', self.manage_builders, tip='See every builder; change what to show, rename, archive or delete')
-        act(m, 'Teach this Builder…', self.open_teach, QKeySequence('Ctrl+T'), tip='All of this builder\'s taught symbols, to check, change or delete')
+        self.teach_act = act(m, 'Teach this Builder…', self.open_teach, QKeySequence('Ctrl+T'), tip='All of this builder\'s taught symbols, to check, change or delete')
+        self.apply_role()
 
     def _fill_recent(self):
         self.recent_menu.clear()
@@ -316,6 +354,7 @@ class MainWindow(QMainWindow):
         elif name and name == cur: self.set_builder(name)
 
     def current_builder_settings(self):
+        if not self.admin(): self.manage_builders(); return
         if not self.profile:
             QMessageBox.information(self, 'Builder settings', 'No builder is chosen yet. Start or open a plan first, or use Builders ▸ Manage builders….'); return
         edit_builder_settings(self.settings, self.profile.name, self)
@@ -405,7 +444,7 @@ class MainWindow(QMainWindow):
         v.addStretch(); return w
 
     def clean_clicked(self):
-        if self.profile is not None and not (self.profile.symbols or self.profile.dwg_block_map):
+        if self.profile is not None and not (self.profile.symbols or self.profile.dwg_block_map) and self.admin():
             self.open_teach(); return           # new builder: teach symbols first
         self.run_clean()
 
@@ -453,7 +492,17 @@ class MainWindow(QMainWindow):
         self.teach_done = _big('Done', primary=True); self.teach_done.clicked.connect(self.save_and_clean); v.addWidget(self.teach_done)
         return w
 
+    def admin(self):
+        return self.settings.is_admin()
+
+    def apply_role(self):
+        """Employees use the builders as the admin set them up: no teaching, no builder changes."""
+        if hasattr(self, 'teach_act'): self.teach_act.setVisible(self.admin())
+
     def open_teach(self):
+        if not self.admin():
+            QMessageBox.information(self, 'Teach this Builder', 'Teaching builders is done by the admin, so everyone\'s plans stay the same.\n\n'
+                                    'If a symbol keeps coming out wrong, send it with Help ▸ Report a Problem.'); return
         if not self.profile: QMessageBox.information(self, 'Teach symbols', 'Start or open a plan first.'); return
         self._teach_from = self.tabs.currentIndex() if self.tabs.currentIndex() != 1 else 0
         self.tabs.setCurrentIndex(1); self.fill_setup()            # the builder's whole list, fresh
@@ -587,6 +636,7 @@ class MainWindow(QMainWindow):
 
     def save_profile(self):
         if not self.profile: QMessageBox.information(self, 'Builder', 'Choose or create a builder first.'); return
+        if not self.admin(): return
         self.profile.save(self.settings.profile_path(self.profile.name))
         self.statusBar().showMessage(f'Saved builder setup "{self.profile.name}".', 5000)
 
@@ -1999,6 +2049,7 @@ class MainWindow(QMainWindow):
                                      'Undo in Builder settings.', 8000)
 
     def _save_quietly(self):
+        if not self.admin(): self._update_todo(); return        # an employee's fixes change their plan, not the builder
         try: self.profile.save(self.settings.profile_path(self.profile.name))
         except Exception: pass
         self._update_todo()
@@ -2057,7 +2108,7 @@ class MainWindow(QMainWindow):
     def open_settings(self, parent=None):
         d = SettingsDialog(self.settings, self)
         if d.exec():
-            old = self.settings.block_library; d.apply()
+            old = self.settings.block_library; d.apply(); self.apply_role()
             if self.settings.block_library != old: self._lib = None; self._shapes = None
             if self.plan: self.fill_items()
 

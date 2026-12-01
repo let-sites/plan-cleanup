@@ -197,14 +197,14 @@ def edit_builder_settings(settings, name, parent=None):
 
 class BuildersPage(QWidget):
     """Every builder in one place: pick one on the left, act on it on the right."""
-    def __init__(self, settings, parent=None, on_change=None):
-        super().__init__(parent); self.settings = settings; self.on_change = on_change or (lambda *a: None)
+    def __init__(self, settings, parent=None, on_change=None, read_only=False):
+        super().__init__(parent); self.settings = settings; self.on_change = on_change or (lambda *a: None); self.read_only = read_only
         h = QHBoxLayout(self); h.setContentsMargins(0, 8, 0, 0); h.setSpacing(18)
         left = QVBoxLayout(); h.addLayout(left, 1)
         self.show_arch = QCheckBox('Show archived builders'); self.show_arch.toggled.connect(lambda _: self.refresh())
         self.lst = QListWidget(); self.lst.currentRowChanged.connect(lambda _: self.update_side())
         left.addWidget(self.lst, 1); left.addWidget(self.show_arch)
-        nb = QPushButton('+ New builder…'); nb.clicked.connect(self.new); left.addWidget(nb)
+        nb = QPushButton('+ New builder…'); nb.clicked.connect(self.new); left.addWidget(nb); nb.setVisible(not read_only)
         right = QVBoxLayout(); h.addLayout(right, 1)
         self.title = QLabel(''); self.title.setStyleSheet('font-size:18px;font-weight:700'); right.addWidget(self.title)
         self.desc = QLabel(''); self.desc.setWordWrap(True); self.desc.setProperty('kind', 'muted'); right.addWidget(self.desc)
@@ -216,7 +216,9 @@ class BuildersPage(QWidget):
         self.b_arch.clicked.connect(self.archive)
         self.b_del = QPushButton('Delete…'); self.b_del.clicked.connect(self.delete)
         row = QHBoxLayout()
-        for b in (self.b_ren, self.b_arch, self.b_del): small_pill(b); row.addWidget(b)
+        for b in (self.b_ren, self.b_arch, self.b_del): small_pill(b); row.addWidget(b); b.setVisible(not read_only)
+        if read_only:
+            ro = QLabel('Builders are set up by the admin.'); ro.setProperty('kind', 'muted'); row.addWidget(ro)
         row.addStretch(); right.addLayout(row)
         right.addStretch()
         # what has been taught for this builder, and what hasn't yet
@@ -244,7 +246,7 @@ class BuildersPage(QWidget):
     def update_side(self):
         n = self.name(); arch = self.show_arch.isChecked()
         for b in (self.b_edit, self.b_ren, self.b_arch, self.b_del): b.setEnabled(bool(n))
-        self.b_ren.setVisible(not arch)
+        self.b_ren.setVisible(not arch and not self.read_only)
         if self.opts is not None: self.opts.setParent(None); self.opts.deleteLater(); self.opts = None
         self.taught.clear()
         self.saved_note.setText('')
@@ -261,6 +263,7 @@ class BuildersPage(QWidget):
             def save(p=p, path=path, n=n):
                 p.save(path); self.saved_note.setText('✓ Saved'); self.on_change(n)
             self.opts = BuilderOptions(p, self, changed=save); self.opts_box.addWidget(self.opts)
+            if self.read_only: self.opts.setEnabled(False)
             fill_taught(self.taught, p)
         except Exception as e: self.desc.setText(f'Could not read this builder ({e}).')
 
@@ -307,10 +310,10 @@ class BuildersPage(QWidget):
 
 class ManageBuildersDialog(QDialog):
     """The Builders page on its own (from the New plan window)."""
-    def __init__(self, settings, parent=None):
-        super().__init__(parent); self.setWindowTitle('Builders'); self.resize(720, 460)
+    def __init__(self, settings, parent=None, read_only=False):
+        super().__init__(parent); self.setWindowTitle('Builders'); self.resize(980, 560)
         v = QVBoxLayout(self); v.setContentsMargins(24, 20, 24, 16)
-        self.page = BuildersPage(settings, self); v.addWidget(self.page, 1)
+        self.page = BuildersPage(settings, self, read_only=read_only); v.addWidget(self.page, 1)
         bb = QDialogButtonBox(QDialogButtonBox.Close); bb.rejected.connect(self.reject); v.addWidget(bb)
 
 
@@ -381,6 +384,7 @@ class StartDialog(QDialog):
         mb = _big('Builders…'); mb.setToolTip('See every builder; archive or delete ones you no longer need')
         mb.clicked.connect(self.manage_builders)
         row.addWidget(self.builder); row.addWidget(nb); row.addWidget(self.bset); row.addWidget(mb); row.addStretch(); v.addLayout(row)
+        if not self.settings.is_admin(): nb.hide(); self.bset.hide()     # builders are set up by the admin
         self.fill_builders()
         self.template = ''          # the master template is a setting (Settings), read at every save
         v.addStretch()
@@ -439,7 +443,7 @@ class StartDialog(QDialog):
 
     def manage_builders(self):
         keep = self.builder_name()
-        ManageBuildersDialog(self.settings, self).exec()
+        ManageBuildersDialog(self.settings, self, read_only=not self.settings.is_admin()).exec()
         self.fill_builders(keep)
 
     def new_builder(self):

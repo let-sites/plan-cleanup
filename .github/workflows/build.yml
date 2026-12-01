@@ -1,76 +1,51 @@
-name: Build installers
+name: Build Windows installer
 
-# Switched off: the Windows download is built without GitHub (tools/windows/build_windows.sh) and updates go
-# through the team's OneDrive folder, so this uses no GitHub storage or build minutes. Only runs if started by hand.
+# Builds PlanCleanup-Setup.exe on GitHub's Windows machine and checks that the app starts there.
+# Only started by hand, and only needed when the libraries in tools/windows/wheels.txt change:
+# everyday updates go to the team through the OneDrive folder (File > Publish Update).
+# The installer is kept for 1 day, so this uses next to no GitHub storage.
 on:
   workflow_dispatch:
 
-permissions:
-  contents: write
-
 jobs:
-  test:
-    runs-on: ubuntu-latest
+  windows:
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
-        with: { python-version: '3.12' }
-      - run: pip install -r requirements.txt pytest
-      - run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0
-      - run: python -m pytest -q tests
-
-  build:
-    needs: test
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            name: PlanCleanup-Windows
-          - os: macos-latest
-            name: PlanCleanup-Mac
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
-        with: { python-version: '3.12' }
-      - run: pip install -r requirements.txt pyinstaller
-      - run: pyinstaller --noconfirm plancleanup.spec
-      - name: Check the packaged app starts (Windows)
-        if: runner.os == 'Windows'
+      - name: Python and libraries
+        shell: bash
+        run: |
+          mkdir -p dist/PlanCleanup
+          curl -sSL -o py.tgz "https://github.com/astral-sh/python-build-standalone/releases/download/20241206/cpython-3.12.8+20241206-x86_64-pc-windows-msvc-install_only.tar.gz"
+          tar xzf py.tgz -C dist/PlanCleanup
+          dist/PlanCleanup/python/python.exe -m pip install -q --no-deps --no-warn-script-location -r tools/windows/wheels.txt
+          cd dist/PlanCleanup/python && find . -name '*.pdb' -delete && rm -rf include libs Lib/test Lib/idlelib Lib/tkinter Lib/turtledemo tcl
+      - name: Trim Qt and add the app
+        shell: bash
+        run: |
+          dist/PlanCleanup/python/python.exe tools/windows/trim_pyside.py dist/PlanCleanup/python/Lib/site-packages/PySide6
+          A=dist/PlanCleanup/app; mkdir -p $A
+          cp run_plancleanup.py pc_update.py requirements.txt $A/
+          git ls-files planclean assets | while read f; do mkdir -p "$A/$(dirname "$f")"; cp "$f" "$A/$f"; done
+          dist/PlanCleanup/python/python.exe -c "import json,time,sys; sys.path.insert(0,'.'); import pc_update; json.dump({'stamp':time.strftime('%Y%m%d-%H%M%S',time.gmtime()),'version':pc_update._version(pc_update.HERE),'notes':'Setup'},open('$A/BUILD.json','w'))"
+          echo "PC_VERSION=$(dist/PlanCleanup/python/python.exe -c "import sys; sys.path.insert(0,'.'); import pc_update; print(pc_update._version(pc_update.HERE))")" >> $GITHUB_ENV
+      - name: Check the app starts on Windows
         shell: pwsh
         run: |
-          $p = Start-Process -FilePath dist/PlanCleanup/PlanCleanup.exe -ArgumentList '--selftest', "$PWD/selftest.txt" -Wait -PassThru
+          $p = Start-Process -FilePath dist/PlanCleanup/python/python.exe -ArgumentList 'dist/PlanCleanup/app/run_plancleanup.py', '--selftest', "$PWD/selftest.txt" -Wait -PassThru -NoNewWindow
           Get-Content selftest.txt
           if ($p.ExitCode -ne 0) { exit 1 }
-      - name: Check the packaged app starts (Mac)
-        if: runner.os == 'macOS'
+          $env:QT_QPA_PLATFORM = 'offscreen'
+          dist/PlanCleanup/python/python.exe -c "import sys; sys.path.insert(0,'dist/PlanCleanup/app'); from PySide6.QtWidgets import QApplication; app=QApplication([]); from planclean.gui import main as M; w=M.MainWindow(); print('window ok', w.windowTitle())"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Make Setup.exe
+        shell: pwsh
         run: |
-          dist/PlanCleanup.app/Contents/MacOS/PlanCleanup --selftest "$PWD/selftest.txt"
-          cat selftest.txt
-      - name: Zip (Windows)
-        if: runner.os == 'Windows'
-        run: Compress-Archive -Path dist/PlanCleanup -DestinationPath ${{ matrix.name }}.zip
-      - name: Disk image (Mac)
-        if: runner.os == 'macOS'
-        run: |
-          mkdir -p dmg && cp -R dist/PlanCleanup.app dmg/ && ln -s /Applications dmg/Applications
-          hdiutil create -volname "Plan Cleanup" -srcfolder dmg -ov -format UDZO ${{ matrix.name }}.dmg
-      - uses: actions/upload-artifact@v6
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\iscc.exe" /Q tools\windows\installer.iss
+          Get-Item dist\PlanCleanup-Setup.exe
+      - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.name }}
-          path: ${{ matrix.name }}.*
-          if-no-files-found: error
+          name: PlanCleanup-Setup
+          path: dist/PlanCleanup-Setup.exe
           retention-days: 1
-      - name: Read version
-        id: ver
-        shell: bash
-        run: echo "v=$(python -c 'import planclean; print(planclean.__version__)')" >> "$GITHUB_OUTPUT"
-      - name: Attach to release
-        if: github.ref == 'refs/heads/main'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v${{ steps.ver.outputs.v }}
-          name: Plan Cleanup ${{ steps.ver.outputs.v }}
-          target_commitish: ${{ github.sha }}
-          files: ${{ matrix.name }}.*
+          compression-level: 0

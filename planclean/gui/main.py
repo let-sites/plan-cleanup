@@ -278,7 +278,7 @@ class MainWindow(QMainWindow):
     def _toolbar(self):
         tb = QToolBar('Main'); tb.setMovable(False); self.addToolBar(tb)
         # only before a plan is open; once in a plan they're in the File menu
-        self.new_btn = _big('New plan…', primary=True); self.new_btn.clicked.connect(self.new_cleanup); self.new_act_tb = tb.addWidget(self.new_btn)
+        self.new_btn = _big('New plan…', primary=True); self.new_btn.clicked.connect(lambda: self.new_cleanup()); self.new_act_tb = tb.addWidget(self.new_btn)
         self.open_btn = _big('Open plan…'); self.open_btn.clicked.connect(self.open_plan_dialog); self.open_act_tb = tb.addWidget(self.open_btn)
         self.info = QLabel(''); self.info.setStyleSheet('font-size:14px;padding-left:12px'); tb.addWidget(self.info)
         self.names_btn = QPushButton('Plan Names'); self.names_btn.setCursor(Qt.PointingHandCursor)
@@ -1479,7 +1479,7 @@ class MainWindow(QMainWindow):
         if self.area_type.findText(guess) >= 0: self.area_type.setCurrentText(guess)
         self.elev_cb.setVisible(not elev and bool(self.plan and len(self.plan.elevations) > 1))
         if elev:
-            self.summary.setText(f'Elevation: {res.stats.get("removed", 0)} notes, dimensions and leaders taken off. Press X to see them.')
+            self.summary.setText(f'Elevation: {res.stats.get("removed", 0)} notes, dimensions and leaders taken off. Click Show original to compare.')
         self.elev_cb.clear(); self.elev_cb.addItem('first free elevation', '')
         for n in (self.plan.elevations if self.plan else []): self.elev_cb.addItem(n, n)
         if self.editing is not None and self.plan: ev = self.plan.items[self.editing].elevation

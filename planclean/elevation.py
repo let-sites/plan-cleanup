@@ -20,6 +20,20 @@ TITLE_VOCAB = ['FRONT', 'REAR', 'LEFT', 'RIGHT', 'SIDE', 'ELEVATION', 'OPTIONAL'
 KEEP_WORDS = re.compile(r'ELEVATION|^SCALE')
 
 
+def _split_words(tok):
+    """Title words the reader ran together ('RDCARGARAGE' -> ['RD', 'CAR', 'GARAGE']), or None."""
+    words = sorted(set(TITLE_VOCAB) | {'2ND', '3RD', '4TH', 'ND', 'RD', 'TH'}, key=len, reverse=True)
+    def go(r):
+        if not r: return []
+        for w in words:
+            if r.startswith(w):
+                rest = go(r[len(w):])
+                if rest is not None: return [w] + rest
+        return None
+    out = go(tok)
+    return out if out and len(out) > 1 else None
+
+
 def _drect(p, M):
     r = p['rect'] * M
     return (min(r.x0, r.x1), min(r.y0, r.y1), max(r.x0, r.x1), max(r.y0, r.y1))
@@ -251,14 +265,22 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
             c = pymupdf.Point((min(b[0] for b in bs) + max(b[2] for b in bs)) / 2, (min(b[1] for b in bs) + max(b[3] for b in bs)) / 2) * D
             return tx(c.x, c.y)
         def tidy(t):
-            t = re.sub(r'\bA(?=TH\b)', '4', t.upper()); t = re.sub(r'\bOP[T1I]?\.?(?=\s|$)', 'OPT.', t)
+            t = re.sub(r'\bA(?=TH\b)', '4', t.upper()); t = re.sub(r'\bO[PD][T1I]?\.?(?=\s|$)', 'OPT.', t)
             t = re.sub(r'EL[A-Z]?[VY]?AT[I1L]ON\b', ' ELEVATION', t)            # also glued on: 'RISHTELEVATION'
+            t = re.split(r'\s*\(?\bTYP\b', t)[0]                 # '(TYP.)' starts a builder note that ran into the title
+            t = re.sub(r'\bO[PD][T1I]?\.(?=\S)', 'OPT. ', t)          # 'OPT.RDCARGARAGE', 'ODT.WRD'
             toks = []
             for tok in t.split():
-                if tok not in TITLE_VOCAB and len(tok) >= 4 and tok.isalpha():
-                    m = difflib.get_close_matches(tok, TITLE_VOCAB, n=1, cutoff=0.75)
+                if tok not in TITLE_VOCAB and len(tok) >= 3 and tok.isalpha():
+                    parts = _split_words(tok)
+                    if parts: toks += parts; continue
+                    m = difflib.get_close_matches(tok, TITLE_VOCAB, n=1, cutoff=0.75 if len(tok) >= 4 else 0.66)
+                    if not m and toks and toks[-1] == 'CAR': m = difflib.get_close_matches(tok, ['GARAGE', 'TANDEM'], n=1, cutoff=0.5)
                     if m: tok = m[0]
                 toks.append(tok)
+            for i in range(len(toks) - 1):                           # 'RD CAR' -> '3RD CAR' (the 3 was lost)
+                o = re.fullmatch(r'[A-Z0-9]?(ND|RD|TH)', toks[i])
+                if o and toks[i + 1] == 'CAR': toks[i] = {'ND': '2ND', 'RD': '3RD', 'TH': '4TH'}[o.group(1)]
             return re.sub(r'\s*[-–—]\s*$', ' -', ' '.join(toks)).strip()
         tl = [ln for ln in text_lines if ln not in scale_ln]
         if tl:

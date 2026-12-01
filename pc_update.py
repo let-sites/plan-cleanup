@@ -63,6 +63,17 @@ def latest():
     except Exception: return None
 
 
+def waiting():
+    """While the app is open: a newer published version, or None. ('ready' = reopen to get it, 'download' = needs the new Setup.)"""
+    if from_source(): return None
+    try:
+        new = latest()
+        if not new or new.get('stamp', '') <= installed().get('stamp', ''): return None
+        mine = req_hash((HERE / 'requirements.txt').read_text()) if (HERE / 'requirements.txt').exists() else ''
+        return {'kind': 'download' if new.get('req_hash') and mine and new['req_hash'] != mine else 'ready', **new}
+    except Exception: return None
+
+
 def _note(kind, info):
     (config_dir() / 'update_note.json').write_text(json.dumps({'kind': kind, **info}))
 

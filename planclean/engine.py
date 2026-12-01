@@ -514,7 +514,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             # a builder's own wall light (a coach light on its stem) reaches the wall a little further out
             lim = max(profile.wall_light_max_dist, h.get('hw', 0) + 3.0) if h['cls'] == 'wall_light' else profile.wall_light_max_dist
             h['cls'] = 'wall_light' if d < lim else 'ceiling_light'
-        if h['cls'] == 'ceiling_light' and 'DISK' in h['mods']:
+        if h['cls'] == 'ceiling_light' and 'DISK' in h['mods'] and getattr(profile, 'disk_from_label', True):
             h['cls'] = 'disk_light'
         # A wall symbol labelled 220V is a 220/240V outlet (its three lines can read as a wall light).
         if h['cls'] in ('outlet', 'wall_light', 'ceiling_light') and ('220' in h['mods'] or '240' in h['mods']):
@@ -1097,7 +1097,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         ia, ib = wire_hit(P[0]), wire_hit(P[-1])
         if float((P.max(axis=0) - P.min(axis=0)).max()) < 8 and near_hit(P.mean(axis=0), 28) >= 0:
             removed['stray letters'] += 1; continue          # bits of GFI / WP / 220 labels
-        def _tight(i, pt): return i >= 0 and math.hypot(hits[i]['x'] - pt[0], hits[i]['y'] - pt[1]) <= at_sym(i) + 2
+        def _tight(i, pt): return i >= 0 and math.hypot(hits[i]["x"] - pt[0], hits[i]["y"] - pt[1]) <= at_sym(i) + 4
         solid_wire = len(seq) == 1 and len(P) >= 6 and ia != ib and _tight(ia, P[0]) and _tight(ib, P[-1])
         if len(seq) == 1 and not solid_wire:     # (a solid curve from one symbol right to another is a wire drawn solid)
             if length < 6 and ia < 0 and ib < 0:

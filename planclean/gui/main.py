@@ -524,6 +524,32 @@ class MainWindow(QMainWindow):
                           f'{"Admin: teaches builders and publishes updates." if self.admin() else "Builders are set up by the admin."}<br>'
                           f'Team folder: {team if team else "not set (Settings ▸ General)"}')
 
+    def first_run_checks(self):
+        """An employee's first launch: join the team folder by itself, and point them to the ODA converter if it's missing."""
+        try:
+            import pc_update
+            if not self.settings.team_folder and not pc_update.from_source():
+                f = Settings.find_team_folder()
+                if f:
+                    self.settings.team_folder = f; self.settings.load_team(); self.settings.save(); self.apply_role()
+                    self.statusBar().showMessage(f'Connected to the team folder: {f}', 8000)
+        except Exception: pass
+        if not (self.settings.oda_path or oda.find_converter()):
+            from planclean.profile import config_dir
+            flag = config_dir() / 'oda_asked'
+            if not flag.exists():
+                try: flag.write_text('1')
+                except Exception: pass
+                box = QMessageBox(QMessageBox.Information, 'One more thing to install',
+                                  'Plan Cleanup uses the free ODA File Converter to read and write DWG files.\n\n'
+                                  'Install it once, then reopen Plan Cleanup.', parent=self)
+                get = box.addButton('Download ODA File Converter', QMessageBox.AcceptRole); box.addButton('Later', QMessageBox.RejectRole)
+                box.exec()
+                if box.clickedButton() is get:
+                    from PySide6.QtGui import QDesktopServices
+                    from PySide6.QtCore import QUrl
+                    QDesktopServices.openUrl(QUrl('https://www.opendesign.com/guestfiles/oda_file_converter'))
+
     def start_tour(self, then=None):
         from .tour import Tour
         self._tour = Tour(self, on_done=then)
@@ -595,7 +621,51 @@ class MainWindow(QMainWindow):
         try: info = pc_update.publish(notes.toPlainText())
         except Exception as e: QMessageBox.critical(self, 'Publish Update', f'Could not publish:\n{e}'); return
         QMessageBox.information(self, 'Publish Update', f'Published {info["version"]} ({info["stamp"]}).\n\n'
-                                'Everyone gets it the next time they open Plan Cleanup, once OneDrive has synced.')
+                                'Once OneDrive has synced, anyone with Plan Cleanup open sees a bar saying an update is ready, and everyone else gets it the next time they open it.')
+
+    def watch_updates(self):
+        """Check the team folder every few minutes, so an open app tells its user when an update is waiting."""
+        self._update_seen = ''
+        self._update_timer = QTimer(self); self._update_timer.timeout.connect(self.check_update); self._update_timer.start(5 * 60 * 1000)
+        QTimer.singleShot(60 * 1000, self.check_update)
+
+    def check_update(self):
+        try:
+            import pc_update
+            n = pc_update.waiting()
+        except Exception: n = None
+        if not n or n.get('stamp') == self._update_seen: return
+        self._update_seen = n.get('stamp')
+        if getattr(self, 'update_bar', None) is None:
+            from PySide6.QtWidgets import QToolBar
+            bar = self.update_bar = QToolBar('Update'); bar.setMovable(False); bar.setObjectName('updatebar')
+            bar.setStyleSheet('#updatebar{background:#fff4d6;border:none;border-bottom:1px solid #e6cf8f;padding:4px 10px}')
+            self.update_lbl = QLabel(''); self.update_lbl.setStyleSheet('font-size:14px;color:#5c4a12;background:transparent')
+            bar.addWidget(self.update_lbl)
+            sp = QWidget(); sp.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred); bar.addWidget(sp)
+            self.update_go = QPushButton('Reopen Now'); self.update_go.setProperty('kind', 'primary'); self.update_go.setProperty('round', True)
+            self.update_go.setStyleSheet('QPushButton{background:#4a90b8;color:white;border:none;border-radius:14px;padding:6px 16px;font-weight:600}QPushButton:hover{background:#3d7ba0}')
+            self.update_go.setCursor(Qt.PointingHandCursor); self.update_go.clicked.connect(self.reopen_for_update); bar.addWidget(self.update_go)
+            later = QPushButton('Later'); later.setFlat(True); later.setCursor(Qt.PointingHandCursor)
+            later.setStyleSheet('QPushButton{border:none;background:transparent;color:#5c4a12;padding:4px 10px}')
+            later.clicked.connect(lambda: bar.setVisible(False)); bar.addWidget(later)
+            self.addToolBarBreak(Qt.TopToolBarArea); self.addToolBar(Qt.TopToolBarArea, bar)
+        what = f' What\'s new: {n["notes"]}' if n.get('notes') else ''
+        if n['kind'] == 'download':
+            self.update_lbl.setText(f'Version {n.get("version", "")} is out, but it needs the new installer. Ask the admin for it.')
+            self.update_go.setVisible(False)
+        else:
+            self.update_lbl.setText(f'<b>An update is ready</b> (version {n.get("version", "")}). Reopen Plan Cleanup to get it.{what}')
+            self.update_go.setVisible(True)
+        self.update_bar.setVisible(True)
+
+    def reopen_for_update(self):
+        if self.result is not None:
+            if QMessageBox.question(self, 'Reopen Now', 'The area you\'re reviewing hasn\'t been added to the plan yet, so it will be lost.\n\n'
+                                    'Reopen anyway?') != QMessageBox.Yes: return
+        from PySide6.QtCore import QProcess
+        QProcess.startDetached(sys.executable, [os.path.abspath(sys.argv[0])] + sys.argv[1:])
+        QApplication.instance().quit()
 
     def show_update_note(self):
         try:
@@ -2363,6 +2433,8 @@ def main():
             QTimer.singleShot(400, lambda: w.start_tour(then=w.new_cleanup))
         else: QTimer.singleShot(200, w.new_cleanup)    # start with the New cleanup window
     QTimer.singleShot(100, w.show_update_note)     # 'updated to …: what's new', once
+    QTimer.singleShot(150, w.first_run_checks)
+    w.watch_updates()
     sys.exit(app.exec())
 
 if __name__ == '__main__':

@@ -65,6 +65,7 @@ class Profile:
     outlets: str = 'all'                    # 'all' | 'outside' (exterior and garage only) | 'none'
     detectors: bool = True                  # smoke and smoke/CO detectors
     exhaust_fans: bool = True
+    disk_from_label: bool = True            # a ceiling light marked DISK becomes a disk light (False: ceiling light pre-wire)
     optional_items: bool = False            # True keeps symbols labelled OPT. right at them ('OPT. PRE-WIRE'); LET leaves options off
     turns: dict = field(default_factory=dict)   # symbol type -> {'90': count, ...}: how far people turned it in review (learned)
     TEMPLATE_SCALE = 6
@@ -201,6 +202,31 @@ class Settings:
             if k in d: setattr(self, k, d[k])
         self.master_template = self._abs(self.master_template); self.block_library = self._abs(self.block_library)
         return True
+
+    @staticmethod
+    def find_team_folder():
+        """A synced OneDrive / SharePoint folder named Plan Cleanup that the admin has set up (it holds Team Settings.json)."""
+        home = Path.home(); roots = []
+        for k in ('OneDriveCommercial', 'OneDrive', 'OneDriveConsumer'):
+            if os.environ.get(k): roots.append(Path(os.environ[k]))
+        roots += [d for d in home.glob('OneDrive*')] + [d for d in (home / 'Library' / 'CloudStorage').glob('OneDrive*')]
+        roots += [d for d in home.iterdir() if d.is_dir() and ' - ' in d.name] if home.exists() else []   # SharePoint libraries: 'LET - Shared'
+        seen = set()
+        def walk(d, depth):
+            if depth < 0 or d in seen: return None
+            seen.add(d)
+            if d.name.lower() == 'plan cleanup' and (d / 'Team Settings.json').exists(): return d
+            try: subs = [e for e in os.scandir(d) if e.is_dir(follow_symlinks=False) and not e.name.startswith('.')]
+            except OSError: return None
+            for e in subs:
+                r = walk(Path(e.path), depth - 1)
+                if r: return r
+            return None
+        for r in roots:
+            try: hit = walk(r, 3)
+            except Exception: hit = None
+            if hit: return str(hit)
+        return None
 
     def team_sub(self, name):
         d = self.team_dir()

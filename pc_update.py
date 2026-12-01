@@ -100,11 +100,26 @@ def last_check() -> str:
     except Exception: return ''
 
 
+def keep_on_device(folder):
+    """Windows OneDrive: mark the team folder 'Always keep on this device' (once), so updates and builders
+    are really there when the app reads them, not just cloud placeholders."""
+    if os.name != 'nt' or not folder: return
+    flag = config_dir() / 'team_pinned.txt'
+    if flag.exists() and flag.read_text() == str(folder): return
+    try:
+        import subprocess
+        subprocess.run(['attrib', '+P', '-U', str(folder), '/S', '/D'], timeout=60, capture_output=True,
+                       creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        flag.write_text(str(folder))
+    except Exception: pass
+
+
 def apply_update() -> bool:
     """At start-up: put in a newer published version if there is one. True if the code changed."""
     if from_source(): _log('this is a developer copy; it updates with git'); return False
     try:
         if not team_dir(): _log('no team folder is set (Settings > General > Team folder)'); return False
+        keep_on_device(team_dir())
         new = latest()
         if not new: _log(f'no published update found in {updates_dir()}'); return False
         if new.get('stamp', '') <= installed().get('stamp', ''):

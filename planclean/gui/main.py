@@ -597,7 +597,7 @@ class MainWindow(QMainWindow):
         folder = base / f'{time.strftime("%Y-%m-%d %H%M")} {who} - {words}'.strip(' -'); folder.mkdir(parents=True, exist_ok=True)
         info = {'what': what.toPlainText().strip(), 'expected': exp.toPlainText().strip(), 'from': who,
                 'when': time.strftime('%Y-%m-%d %H:%M'), 'version': __version__, 'build': self.build_info(),
-                'computer': f'{platform.system()} {platform.release()}', 'admin': self.admin(),
+                'computer': f'{platform.system()} {platform.release()}', 'admin': self.admin(), 'libraries': self._libs(),
                 'builder': self.profile.name if self.profile else '', 'plan': self.plan.name if self.plan else '',
                 'sheet': getattr(self.sheet, 'title', '') if self.sheet else '', 'box': list(self.region) if self.region else None}
         try: shot.save(str(folder / 'screen.png'))

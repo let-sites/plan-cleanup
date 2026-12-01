@@ -22,5 +22,8 @@ if __name__ == '__main__':
     multiprocessing.freeze_support()   # the packaged app re-runs itself for the cleanup process
     if len(sys.argv) > 2 and sys.argv[1] == '--selftest':
         sys.exit(selftest(sys.argv[2]))
+    try:                               # a newer version published to the team folder: put it in first
+        import pc_update; pc_update.apply_update()
+    except Exception: pass
     from planclean.gui.main import main
     main()

@@ -317,6 +317,8 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         self.save_act = act(m, 'Export DWGs', self.save_plan_dwg, QKeySequence.Save, tip='Last step: write the plan into your drawings')
         m.addSeparator()
+        self.publish_act = act(m, 'Publish Update…', self.publish_update, tip='Send this version to everyone on the team')
+        m.addSeparator()
         act(m, 'Settings…', self.open_settings, QKeySequence.Preferences, QAction.NoRole)     # stays in File, also on a Mac
         act(m, 'Settings…', self.open_settings, None, QAction.PreferencesRole)                # the Mac's app menu (moved there, so not shown twice)
         act(m, 'Quit', self.close, QKeySequence.Quit, QAction.QuitRole)
@@ -330,6 +332,8 @@ class MainWindow(QMainWindow):
         m = mb.addMenu('Builders')
         act(m, 'Builder Settings…', self.manage_builders, tip='See every builder; change what to show, rename, archive or delete')
         self.teach_act = act(m, 'Teach this Builder…', self.open_teach, QKeySequence('Ctrl+T'), tip='All of this builder\'s taught symbols, to check, change or delete')
+        m = mb.addMenu('Help')
+        act(m, 'About Plan Cleanup', self.about, None, QAction.AboutRole)
         self.apply_role()
 
     def _fill_recent(self):
@@ -498,6 +502,53 @@ class MainWindow(QMainWindow):
     def apply_role(self):
         """Employees use the builders as the admin set them up: no teaching, no builder changes."""
         if hasattr(self, 'teach_act'): self.teach_act.setVisible(self.admin())
+        if hasattr(self, 'publish_act'):
+            import pc_update
+            self.publish_act.setVisible(self.admin() and bool(self.settings.team_dir()) and pc_update.from_source())
+
+    def build_info(self):
+        try:
+            import pc_update
+            b = pc_update.installed()
+            return 'your own copy' if pc_update.from_source() else (f'build {b["stamp"]}' if b.get('stamp') else 'first download')
+        except Exception: return ''
+
+    def about(self):
+        team = self.settings.team_dir()
+        QMessageBox.about(self, 'About Plan Cleanup',
+                          f'<b>Plan Cleanup {__version__}</b> ({self.build_info()})<br><br>'
+                          f'{"Admin: teaches builders and publishes updates." if self.admin() else "Builders are set up by the admin."}<br>'
+                          f'Team folder: {team if team else "not set (Settings ▸ General)"}')
+
+    def publish_update(self):
+        import pc_update
+        if not (self.admin() and self.settings.team_dir()): return
+        d = QDialog(self); d.setWindowTitle('Publish Update'); v = QVBoxLayout(d)
+        v.addWidget(QLabel(f'<b>Send Plan Cleanup {__version__} to everyone on the team</b>'))
+        v.addWidget(QLabel('What\'s new (everyone sees this the next time they open the app):'))
+        from PySide6.QtWidgets import QPlainTextEdit
+        notes = QPlainTextEdit(); notes.setPlaceholderText('e.g. Wires that run under a room name now reach their light.'); v.addWidget(notes)
+        bb = QDialogButtonBox(); go = bb.addButton('Publish', QDialogButtonBox.AcceptRole); go.setProperty('kind', 'primary')
+        bb.addButton(QDialogButtonBox.Cancel); bb.accepted.connect(d.accept); bb.rejected.connect(d.reject); v.addWidget(bb)
+        d.resize(520, 300)
+        if d.exec() != QDialog.Accepted: return
+        try: info = pc_update.publish(notes.toPlainText())
+        except Exception as e: QMessageBox.critical(self, 'Publish Update', f'Could not publish:\n{e}'); return
+        QMessageBox.information(self, 'Publish Update', f'Published {info["version"]} ({info["stamp"]}).\n\n'
+                                'Everyone gets it the next time they open Plan Cleanup, once OneDrive has synced.')
+
+    def show_update_note(self):
+        try:
+            import pc_update
+            n = pc_update.take_note()
+        except Exception: n = None
+        if not n: return
+        if n.get('kind') == 'updated':
+            QMessageBox.information(self, 'Plan Cleanup was updated', f'You\'re now on version {n.get("version", "")}.' +
+                                    (f'\n\nWhat\'s new:\n{n["notes"]}' if n.get('notes') else ''))
+        elif n.get('kind') == 'download':
+            QMessageBox.information(self, 'New version needs a download', f'Version {n.get("version", "")} needs the new full download, '
+                                    'so this one wasn\'t updated. Ask the admin for the new download link.')
 
     def open_teach(self):
         if not self.admin():
@@ -2244,6 +2295,7 @@ def main():
     w = MainWindow(); w.showMaximized()          # fill the screen (not macOS full-screen mode)
     if len(sys.argv) > 1: w.load(sys.argv[1:])
     else: QTimer.singleShot(200, w.new_cleanup)    # start with the New cleanup window
+    QTimer.singleShot(100, w.show_update_note)     # 'updated to …: what's new', once
     sys.exit(app.exec())
 
 if __name__ == '__main__':

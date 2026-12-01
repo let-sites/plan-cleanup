@@ -1,7 +1,12 @@
-PySide6>=6.7,<7
-pymupdf>=1.24
-ezdxf>=1.3
-numpy>=1.26
-opencv-python-headless>=4.9
-rapidocr-onnxruntime>=1.3
-matplotlib>=3.8
+# Exact versions, the same on every Mac and Windows PC: the text reader in particular reads small notes
+# differently from one version to the next. tools/windows/wheels.txt must match these.
+PySide6==6.12.0
+pymupdf==2.1
+ezdxf==1.4.5
+numpy==2.5.5
+opencv-python-headless==5.1.0.95
+rapidocr-onnxruntime==1.4.4
+onnxruntime==1.32.0
+matplotlib==3.11.2
+shapely==2.2.0
+pyclipper==1.4.0

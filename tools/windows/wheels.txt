@@ -5,10 +5,10 @@ PySide6_Addons==6.12.0
 shiboken6==6.12.0
 pymupdf==2.1
 ezdxf==1.4.5
-numpy==2.5.3
+numpy==2.5.5
 opencv-python-headless==5.1.0.95
-rapidocr-onnxruntime==1.2.3
-onnxruntime==1.29.0
+rapidocr-onnxruntime==1.4.4
+onnxruntime==1.32.0
 matplotlib==3.11.2
 contourpy==1.4.0
 cycler==0.12.1

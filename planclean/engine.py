@@ -532,11 +532,11 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
                     # the words stay on the plan as a note ('EV READY', '220V 40A GFCI')
     # "BLK & WIRE FOR CLG. FAN" -> the nearest ceiling light becomes a fan
     for w in words:
-        if 'FAN' in w['n'] and ('CLG' in w['n'] or 'WIRE' in w['n']):
+        if re.search(r'\bFAN\b|FAN$', w['n']) and id(w) not in used:      # 'BLOCK & WIRE' may be on the line above
             def gap(a, b):          # space between two word boxes (0 when they touch or overlap)
                 return math.hypot(max(0.0, a[0] - b[2], b[0] - a[2]), max(0.0, a[1] - b[3], b[1] - a[3]))
             # the rest of the note ("BLK & WIRE"), however the text reader split it into words
-            NOTE_WORD = re.compile(r'BLK|BLACK|WIRE|W[I1]R|FOR|CLG|CEIL|FAN|^[&$+]$|^AND$|^T?BLK')
+            NOTE_WORD = re.compile(r'BLK|BLACK|BLOCK|BL[O0]CK|WIRE|W[I1]R|FOR|CLG|CEIL|FAN|^[&$+]$|^AND$|^T?BLK')
             group = [w]
             grown = True
             while grown:            # every line of the note, however the text reader split or misread it
@@ -545,6 +545,8 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
                     if v in group or id(v) in used: continue
                     near = min(gap(v['bb'], g['bb']) for g in group)
                     if near < 12 and (NOTE_WORD.search(v['n']) or len(v['n']) <= 3): group.append(v); grown = True
+            alltext = ' '.join(g['n'] for g in group)
+            if not re.search(r'CLG|CEIL|WIRE|W[I1]R|BLK|BL[O0]CK', alltext): continue      # a fan note says to block or wire for it
             cands = [h for h in hits if h['cls'] in ('ceiling_light', 'disk_light', 'fan')]   # a fan already: its note still takes the wires
             if cands:
                 h = min(cands, key=lambda h: math.hypot(h['x'] - w['cx'], h['y'] - w['cy']))

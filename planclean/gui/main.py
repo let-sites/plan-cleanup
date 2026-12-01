@@ -192,6 +192,7 @@ class MainWindow(QMainWindow):
         self.sheet = None; self.sheets = []; self.region = None; self.profile = None
         self.teacher = None; self.result: Result | None = None; self.dwg_doc = None; self._lib = None
         self.view = SheetView(); self.setCentralWidget(self.view)
+        QApplication.instance().installEventFilter(self)          # Space to move around works from anywhere in the window
         self.view.regionDrawn.connect(self.on_region); self.view.clicked.connect(self.on_teach_click); self.view.itemPicked.connect(self.on_pick)
         self.view.emptyClicked.connect(self.on_line_click)
         self.view.doneClicked.connect(lambda n: self.plan and n < len(self.plan.items) and self.open_item(n))
@@ -683,6 +684,18 @@ class MainWindow(QMainWindow):
         self._mark_where()
         self.statusBar().showMessage(f'Redoing area {i + 1}. Fix it up, then click Update in plan. Redraw the box to clean it again.')
 
+    def eventFilter(self, obj, e):
+        """Hold Space to move the sheet around, wherever the keyboard is (the sheet list, a button), not just over the plan."""
+        from PySide6.QtCore import QEvent
+        from PySide6.QtWidgets import QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox
+        if e.type() in (QEvent.KeyPress, QEvent.KeyRelease) and e.key() == Qt.Key_Space and not e.isAutoRepeat() \
+                and obj is not self.view and self.isActiveWindow():
+            fw = QApplication.focusWidget()
+            if fw is not None and fw is not self.view and not isinstance(fw, (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox)) \
+                    and fw.window() is self:
+                (self.view.keyPressEvent if e.type() == QEvent.KeyPress else self.view.keyReleaseEvent)(e); return True
+        return super().eventFilter(obj, e)
+
     def _mark_where(self):
         """One place highlighted at a time: the area you're redoing, or else the sheet you're on."""
         ed = self.editing is not None
@@ -783,7 +796,7 @@ class MainWindow(QMainWindow):
         if teaching and self._can_teach():          # flipping sheets while teaching: stay on the Teach page, ready to click
             self.view.set_mode('teach'); self.show_ex_markers()
             self.statusBar().showMessage('Click the centre of a builder symbol to teach it. Green boxes are ones already taught.'); return
-        self.statusBar().showMessage('Find the electrical sheet (↑ ↓), then drag a box around the floor plan.')
+        self.statusBar().showMessage('Find the electrical sheet (↑ ↓), then drag a box around the floor plan. To move around: two-finger scroll, or hold Space and drag.')
 
     def show_done_boxes(self):
         """Areas already in the plan stay outlined on their sheet (green), so nothing is boxed twice."""

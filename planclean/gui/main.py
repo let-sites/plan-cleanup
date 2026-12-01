@@ -478,6 +478,23 @@ class MainWindow(QMainWindow):
         v.addWidget(self._step(2, 'Check it and add it to the plan', 'Anything the app wasn\'t sure about is in <span style="color:#d00000">red</span> and listed below. '
                                'Click an item to jump to it, then change its type, delete it, or mark it as right. '
                                'To get rid of an extra line or arrow, click it on the plan and press Delete.'))
+        def section(t):
+            l = QLabel(t.upper()); l.setStyleSheet('color:#7a8794;font-size:11px;font-weight:700;letter-spacing:1px;margin-top:6px'); v.addWidget(l)
+        section('This area')
+        # what the area is, on one line: Electrical plan · Main (· which elevation, when the plan has more than one)
+        row = QHBoxLayout()
+        self.area_type = QComboBox(); self.area_type.addItems(AREA_TYPES); self.area_type.setToolTip('What this area is on the master template'); row.addWidget(self.area_type, 3)
+        self.area_type.activated.connect(self.area_type_changed)
+        self.level_lbl = QLabel('')                  # kept for older code paths; the level combo speaks for itself
+        self.level_cb = QComboBox(); [self.level_cb.addItem(n, n) for n in LEVELS]
+        self.level_cb.setToolTip('Which floor. Floors of one plan go side by side on the template, left to right: upper, main, lower. '
+                                 'It\'s read from the sheet title (2ND FLOOR, BASEMENT...); change it if it\'s wrong.')
+        row.addWidget(self.level_cb, 2)
+        self.for_lbl = QLabel('')
+        self.elev_cb = QComboBox(); self.elev_cb.setToolTip('Which elevation\'s box it goes in on the master template. '
+                     'Include the elevation name in your box and it\'s picked for you.'); row.addWidget(self.elev_cb, 2); v.addLayout(row)
+        self.area_type.currentTextChanged.connect(lambda t: self.level_cb.setVisible(t == 'Electrical plan'))
+        section('Check')
         self.summary = QLabel(''); self.summary.setWordWrap(True); v.addWidget(self.summary)
         self.summary.setProperty('kind', 'muted')
         self.show_removed = QCheckBox('Show what was removed (faded red)'); self.show_removed.toggled.connect(self.draw_result); self.show_removed.hide()   # state only: View ▸ Show what was removed (X)
@@ -497,42 +514,35 @@ class MainWindow(QMainWindow):
         b.clicked.connect(lambda: self.rotate_sel(1)); row.addWidget(b)
         b = QPushButton('Looks right'); b.clicked.connect(self.ok_sel); row.addWidget(b); sv.addLayout(row)
         self.sel_box.hide(); v.addWidget(self.sel_box)
-        # what the area is, on one line: Electrical plan · Main (· which elevation, when the plan has more than one)
-        row = QHBoxLayout()
-        self.area_type = QComboBox(); self.area_type.addItems(AREA_TYPES); self.area_type.setToolTip('What this area is on the master template'); row.addWidget(self.area_type, 3)
-        self.area_type.activated.connect(self.area_type_changed)
-        self.level_lbl = QLabel('')                  # kept for older code paths; the level combo speaks for itself
-        self.level_cb = QComboBox(); [self.level_cb.addItem(n, n) for n in LEVELS]
-        self.level_cb.setToolTip('Which floor. Floors of one plan go side by side on the template, left to right: upper, main, lower. '
-                                 'It\'s read from the sheet title (2ND FLOOR, BASEMENT...); change it if it\'s wrong.')
-        row.addWidget(self.level_cb, 2)
-        self.for_lbl = QLabel('')
-        self.elev_cb = QComboBox(); self.elev_cb.setToolTip('Which elevation\'s box it goes in on the master template. '
-                     'Include the elevation name in your box and it\'s picked for you.'); row.addWidget(self.elev_cb, 2); v.addLayout(row)
-        self.area_type.currentTextChanged.connect(lambda t: self.level_cb.setVisible(t == 'Electrical plan'))
-        row = QHBoxLayout()
+        section('Add')
+        from PySide6.QtWidgets import QGridLayout
+        grid = QGridLayout(); grid.setSpacing(6)
         self.sym_btn = QPushButton('Add Symbol'); self.sym_btn.setToolTip('For one it missed: click it on the plan, then pick what it is (it learns it, too)')
-        self.sym_btn.clicked.connect(self.start_place_symbol); row.addWidget(self.sym_btn)
+        self.sym_btn.clicked.connect(self.start_place_symbol); grid.addWidget(self.sym_btn, 0, 0)
         self.note_btn = QPushButton('Add Note'); self.note_btn.setToolTip('Click on the plan where it goes, then type it (a ceiling height, say)')
-        self.note_btn.clicked.connect(self.start_place_note); row.addWidget(self.note_btn)
+        self.note_btn.clicked.connect(self.start_place_note); grid.addWidget(self.note_btn, 0, 1)
         self.flag_btn = QPushButton('⚑ Flag'); self.flag_btn.setToolTip('Mark something to fix later in CAD (F): click the spot, then type what. '
                                                                        'It goes in the numbered CHECK list in the DWG, which never prints')
-        self.flag_btn.clicked.connect(self.start_place_flag); row.addWidget(self.flag_btn)
+        self.flag_btn.clicked.connect(self.start_place_flag); grid.addWidget(self.flag_btn, 1, 1)
+        self.heights_btn = QPushButton('Add Ceiling Heights'); self.heights_btn.clicked.connect(self.heights_from_sheet)
+        self.heights_btn.setToolTip('Finds the floor plan sheet that matches this area and copies its ceiling heights across')
+        grid.addWidget(self.heights_btn, 1, 0)
         for b in (self.sym_btn, self.note_btn, self.flag_btn): b.setCheckable(True)
         self.view.modeChanged.connect(lambda m: [b.setChecked(m == 'place' and getattr(self, '_placing', '') == k)
                                                  for k, b in (('symbol', self.sym_btn), ('note', self.note_btn), ('flag', self.flag_btn))])
-        v.addLayout(row)
+        v.addLayout(grid)
+        v.addSpacing(6)
         self.add_btn = _big('Add to plan', primary=True); self.add_btn.clicked.connect(self.add_to_plan); v.addWidget(self.add_btn)
         self.add_hint = QLabel('Then box the next area. When you\'re done, click <b>Export DWG</b> at the top right.'); self.add_hint.setProperty('kind', 'muted')
         self.add_hint.setWordWrap(True); v.addWidget(self.add_hint)
-        row = QHBoxLayout()
-        b = QPushButton('Redo clean'); b.setToolTip('Run the cleanup again on the same box (after an update, say). Your changes to this area are lost.')
-        b.clicked.connect(self.start_over); row.addWidget(b)
-        b = QPushButton('Redraw box'); b.setToolTip('Box this area again: it keeps its spot in the plan and its name')
-        b.clicked.connect(self.redraw_box); row.addWidget(b); v.addLayout(row)
-        self.heights_btn = QPushButton('Add Ceiling Heights'); self.heights_btn.clicked.connect(self.heights_from_sheet)
-        self.heights_btn.setToolTip('Finds the floor plan sheet that matches this area and copies its ceiling heights across')
-        v.addWidget(self.heights_btn)
+        # starting this area over: less often, so smaller, under the main button
+        row = QHBoxLayout(); row.addStretch(1)
+        for txt, fn, tip in (('Redo clean', self.start_over, 'Run the cleanup again on the same box (after an update, say). Your changes to this area are lost.'),
+                             ('Redraw box', self.redraw_box, 'Box this area again: it keeps its spot in the plan and its name')):
+            b = QPushButton(txt); b.setToolTip(tip); b.clicked.connect(fn); b.setFlat(True); b.setCursor(Qt.PointingHandCursor)
+            b.setStyleSheet('QPushButton{color:#2f7fb0;border:none;background:transparent;padding:2px 8px;text-decoration:underline}')
+            row.addWidget(b)
+        row.addStretch(1); v.addLayout(row)
         return w
 
     def start_over(self):
@@ -1882,11 +1892,13 @@ class MainWindow(QMainWindow):
         x0, y0 = self.sheet.from_view(0.0, 0.0); x1, y1 = self.sheet.from_view(d.x(), d.y())
         a = self._to_drawing(x0, y0); b = self._to_drawing(x1, y1)
         self._snap(); s.x += b[0] - a[0]; s.y += b[1] - a[1]
-        self._stay_on(s); self.statusBar().showMessage('Moved. ⌘Z to undo. Arrow keys nudge it (Shift: further).', 4000)
+        if hasattr(s, 'cls'): self._stay_on(s)
+        else: self.draw_result(); self.fill_review(); self.on_pick(s, zoom=False, ask=False)   # a note: no dialog after a move
+        self.statusBar().showMessage('Moved. ⌘Z to undo. Arrow keys nudge it (Shift: further).', 4000)
 
     def _arrow(self, key, shift):
         s = getattr(self, '_sel', None)
-        if not hasattr(s, 'cls'): return
+        if not (hasattr(s, 'cls') or hasattr(s, 'lines')): return
         kx, ky = {Qt.Key_Left: (-1, 0), Qt.Key_Right: (1, 0), Qt.Key_Up: (0, -1), Qt.Key_Down: (0, 1)}[key]
         self.nudge_symbol(s, kx, ky, 6.0 if shift else 1.0)
 

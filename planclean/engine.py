@@ -1025,6 +1025,8 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
                                     t1 = math.degrees(math.atan2(da[0] * u[1] - da[1] * u[0], float(da @ u)))
                                     t2 = math.degrees(math.atan2(u[0] * -db[1] - u[1] * -db[0], float(u @ -db)))
                                     if not (bi or bj) or abs(t1) > 30 or abs(t2) > 30 or abs(t1 - t2) > 12: continue
+                                    # and it runs from a symbol to a symbol: a bit of a letter past the word is no wire
+                                    if wire_hit(ends_i[1 - li][0]) < 0 or wire_hit(infos[j][1][1 - lj][0]) < 0: continue
                                 else:
                                     if np.dot(da, -db) < cm: continue
                                     if g > 0.3 and np.dot((pb - pa) / g, da) < cm: continue

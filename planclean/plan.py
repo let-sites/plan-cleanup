@@ -86,7 +86,7 @@ class Plan:
         self.save()
 
     def _store(self, res: Result) -> str:
-        r = copy.copy(res); r.to_page = None; r.original = []          # the faded "removed" overlay isn't kept
+        r = copy.copy(res); r.to_page = None          # what was removed is kept too, for View ▸ Show what was removed
         name = f'area-{int(time.time() * 1000)}.pkl'
         with open(Path(self.folder) / name, 'wb') as fh: pickle.dump(r, fh)
         return name

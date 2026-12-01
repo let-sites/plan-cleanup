@@ -280,7 +280,7 @@ class MainWindow(QMainWindow):
         act(m, 'Zoom in', lambda: self.view.zoom(1.25), QKeySequence.ZoomIn)
         act(m, 'Zoom out', lambda: self.view.zoom(0.8), QKeySequence.ZoomOut)
         act(m, 'Show original on/off', lambda: self.orig_btn.isVisible() and self.orig_btn.toggle())
-        self.removed_act = act(m, 'Show what was removed', lambda: self.show_removed.setChecked(self.removed_act.isChecked()), 'X',
+        self.removed_act = act(m, 'Show what was removed', self._toggle_removed, 'X',
                                tip='Show what the cleanup took off, in faded red, to check nothing went that should stay')
         self.removed_act.setCheckable(True)
         m = mb.addMenu('Builders')
@@ -527,11 +527,11 @@ class MainWindow(QMainWindow):
         row = QHBoxLayout()
         b = QPushButton('Redo clean'); b.setToolTip('Run the cleanup again on the same box (after an update, say). Your changes to this area are lost.')
         b.clicked.connect(self.start_over); row.addWidget(b)
-        more = QPushButton('More ▾'); more.setStyleSheet('QPushButton::menu-indicator{width:0;image:none}'); mm = QMenu(more)
-        rb = mm.addAction('Redraw the box', self.redraw_box); rb.setToolTip('Box this area again: it stays in the same spot in the plan with the same name')
-        self.heights_btn = mm.addAction('Ceiling heights from the floor plan', self.heights_from_sheet)
+        b = QPushButton('Redraw box'); b.setToolTip('Box this area again: it keeps its spot in the plan and its name')
+        b.clicked.connect(self.redraw_box); row.addWidget(b); v.addLayout(row)
+        self.heights_btn = QPushButton('Ceiling heights from the floor plan'); self.heights_btn.clicked.connect(self.heights_from_sheet)
         self.heights_btn.setToolTip('Finds the floor plan sheet that matches this area and copies its ceiling heights across')
-        mm.setToolTipsVisible(True); more.setMenu(mm); row.addWidget(more); v.addLayout(row)
+        v.addWidget(self.heights_btn)
         return w
 
     def start_over(self):
@@ -1238,6 +1238,14 @@ class MainWindow(QMainWindow):
             if n.upper() not in ('PLAN', 'ELECTRICAL', 'ELECTRICAL PLAN'):
                 self.plan.elevations.append(n); self.plan.save(); self.elev_cb.addItem(n, n); return n
         return ''
+
+    def _toggle_removed(self):
+        on = self.removed_act.isChecked(); self.show_removed.setChecked(on)
+        if not on: self.statusBar().showMessage('Removed lines hidden.', 3000)
+        elif not self.result: self.statusBar().showMessage('Clean an area first, then X shows what the cleanup took off.', 5000)
+        elif not getattr(self.result, 'original', None):
+            self.statusBar().showMessage('This area was saved before the app kept what it removed. Redo clean to see it.', 8000)
+        else: self.statusBar().showMessage('Showing what was removed in faded red. X again hides it.', 5000)
 
     def _show_corner(self, on):
         """The Undo and Show original buttons over the cleaned plan."""

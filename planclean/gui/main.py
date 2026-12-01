@@ -332,7 +332,7 @@ class MainWindow(QMainWindow):
         side = QWidget(); sv = QVBoxLayout(side); sv.setContentsMargins(10, 10, 6, 10)
         hdr = QLabel('<b>Sheets</b>'); hdr.setStyleSheet('font-size:15px'); sv.addWidget(hdr)
         sv.addWidget(self.pages, 3)
-        hdr = QLabel('<b>In this plan</b>'); hdr.setStyleSheet('font-size:15px;margin-top:8px'); sv.addWidget(hdr)
+        hdr = QLabel('<b>Plan Areas</b>'); hdr.setStyleSheet('font-size:15px;margin-top:8px'); sv.addWidget(hdr)
         self.items = QListWidget(); self.items.setObjectName('planitems')
         self.items.itemClicked.connect(lambda it: it.data(Qt.UserRole) is not None and it.data(Qt.UserRole) != self.editing
                                        and self.open_item(it.data(Qt.UserRole)))
@@ -343,8 +343,6 @@ class MainWindow(QMainWindow):
         row = QHBoxLayout(); row.setSpacing(4)
         for txt, fn, tipx in [('Remove', self.remove_item, 'Take this area out of the plan')]:
             b = QPushButton(txt); b.setToolTip(tipx); b.clicked.connect(fn); b.setProperty('round', True); row.addWidget(b)
-        sv.addLayout(row)
-        row = QHBoxLayout(); row.setSpacing(4)
         b = QPushButton('Add Files…'); b.setProperty('round', True); b.setToolTip('Add more of the builder\'s PDFs or DWGs to this plan'); b.clicked.connect(self.add_files); row.addWidget(b)
         sv.addLayout(row)
         self.saved_lbl = QLabel(''); self.tpl_lbl = QLabel('')       # not shown: the panel stays uncluttered
@@ -482,15 +480,20 @@ class MainWindow(QMainWindow):
         # what the area is, on one line: Electrical plan · Main (· which elevation, when the plan has more than one)
         row = QHBoxLayout()
         self.area_type = QComboBox(); self.area_type.addItems(AREA_TYPES); self.area_type.setToolTip('What this area is on the master template'); row.addWidget(self.area_type, 3)
+        for cb in (self.area_type,):
+            cb.setStyleSheet('QComboBox{font-size:12px;padding:5px 22px 5px 8px}')
         self.area_type.activated.connect(self.area_type_changed)
         self.level_lbl = QLabel('')                  # kept for older code paths; the level combo speaks for itself
         self.level_cb = QComboBox(); [self.level_cb.addItem(n, n) for n in LEVELS]
         self.level_cb.setToolTip('Which floor. Floors of one plan go side by side on the template, left to right: upper, main, lower. '
                                  'It\'s read from the sheet title (2ND FLOOR, BASEMENT...); change it if it\'s wrong.')
         row.addWidget(self.level_cb, 2)
+        for cb in (self.level_cb, self.elev_cb if hasattr(self, 'elev_cb') else None):
+            if cb is not None: cb.setStyleSheet('QComboBox{font-size:12px;padding:5px 22px 5px 8px}')
         self.for_lbl = QLabel('')
         self.elev_cb = QComboBox(); self.elev_cb.setToolTip('Which elevation\'s box it goes in on the master template. '
                      'Include the elevation name in your box and it\'s picked for you.'); row.addWidget(self.elev_cb, 2); v.addLayout(row)
+        self.elev_cb.setStyleSheet('QComboBox{font-size:12px;padding:5px 22px 5px 8px}')
         self.area_type.currentTextChanged.connect(lambda t: self.level_cb.setVisible(t == 'Electrical plan'))
         self.summary = QLabel(''); self.summary.setWordWrap(True); v.addWidget(self.summary)
         self.summary.setProperty('kind', 'muted')
@@ -520,7 +523,7 @@ class MainWindow(QMainWindow):
         self.flag_btn = QPushButton('⚑ Flag'); self.flag_btn.setToolTip('Mark something to fix later in CAD (F): click the spot, then type what. '
                                                                        'It goes in the numbered CHECK list in the DWG, which never prints')
         self.flag_btn.clicked.connect(self.start_place_flag); grid.addWidget(self.flag_btn, 1, 1)
-        self.heights_btn = QPushButton('Add Ceiling Heights'); self.heights_btn.clicked.connect(self.heights_from_sheet)
+        self.heights_btn = QPushButton('Add Clg. Heights'); self.heights_btn.clicked.connect(self.heights_from_sheet)
         self.heights_btn.setToolTip('Finds the floor plan sheet that matches this area and copies its ceiling heights across')
         grid.addWidget(self.heights_btn, 1, 0)
         for b in (self.sym_btn, self.note_btn, self.flag_btn): b.setCheckable(True)
@@ -531,14 +534,14 @@ class MainWindow(QMainWindow):
         v.addSpacing(6)
         self.add_btn = _big('Add to Plan', primary=True); self.add_btn.clicked.connect(self.add_to_plan); v.addWidget(self.add_btn)
         self.add_hint = QLabel('Then box the next area. When you\'re done, click <b>Export DWG</b> at the top right.'); self.add_hint.setProperty('kind', 'muted')
-        self.add_hint.setWordWrap(True); v.addWidget(self.add_hint)
+        self.add_hint.setWordWrap(True); self.add_hint.hide()      # kept for older code paths: the buttons say enough
         # starting this area over: less often, so smaller, under the main button
         row = QHBoxLayout(); row.setSpacing(8)
         for txt, fn, tip in (('Redo Clean', self.start_over, 'Run the cleanup again on the same box (after an update, say). Your changes to this area are lost.'),
                              ('Redraw Box', self.redraw_box, 'Box this area again: it keeps its spot in the plan and its name')):
             b = QPushButton(txt); b.setToolTip(tip); b.clicked.connect(fn); b.setCursor(Qt.PointingHandCursor)
-            b.setStyleSheet('QPushButton{border-radius:13px;padding:4px 16px;font-size:12px;min-height:18px;border:1px solid #d9dee3;background:#f1f3f5}'
-                            'QPushButton:hover{background:#e8ebee}')
+            b.setStyleSheet('QPushButton{border:1px solid #c9d3db;border-radius:12px;padding:3px 12px;background:white;font-size:13px}'
+                            'QPushButton:hover{background:#edf3f7}')     # like Plan Names
             row.addWidget(b)
         row.insertStretch(0, 1); row.addStretch(1); v.addLayout(row)
         return w

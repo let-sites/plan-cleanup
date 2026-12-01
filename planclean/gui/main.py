@@ -333,6 +333,8 @@ class MainWindow(QMainWindow):
         act(m, 'Builder Settings…', self.manage_builders, tip='See every builder; change what to show, rename, archive or delete')
         self.teach_act = act(m, 'Teach this Builder…', self.open_teach, QKeySequence('Ctrl+T'), tip='All of this builder\'s taught symbols, to check, change or delete')
         m = mb.addMenu('Help')
+        act(m, 'Report a Problem…', self.report_problem, tip='Send the admin what went wrong, with a picture of the screen and the sheet')
+        self.reports_act = act(m, 'Open Reports Folder', self.open_reports, tip='Problems your team reported')
         act(m, 'About Plan Cleanup', self.about, None, QAction.AboutRole)
         self.apply_role()
 
@@ -502,6 +504,7 @@ class MainWindow(QMainWindow):
     def apply_role(self):
         """Employees use the builders as the admin set them up: no teaching, no builder changes."""
         if hasattr(self, 'teach_act'): self.teach_act.setVisible(self.admin())
+        if hasattr(self, 'reports_act'): self.reports_act.setVisible(self.admin() and bool(self.settings.team_dir()))
         if hasattr(self, 'publish_act'):
             import pc_update
             self.publish_act.setVisible(self.admin() and bool(self.settings.team_dir()) and pc_update.from_source())
@@ -519,6 +522,58 @@ class MainWindow(QMainWindow):
                           f'<b>Plan Cleanup {__version__}</b> ({self.build_info()})<br><br>'
                           f'{"Admin: teaches builders and publishes updates." if self.admin() else "Builders are set up by the admin."}<br>'
                           f'Team folder: {team if team else "not set (Settings ▸ General)"}')
+
+    def report_problem(self):
+        """A folder in the team's Reports: what they wrote, a picture of the window, and the sheet with their box."""
+        shot = self.grab()                            # before the dialog covers anything
+        d = QDialog(self); d.setWindowTitle('Report a Problem'); v = QVBoxLayout(d)
+        from PySide6.QtWidgets import QPlainTextEdit
+        v.addWidget(QLabel('<b>What went wrong?</b>'))
+        what = QPlainTextEdit(); what.setPlaceholderText('e.g. The switch wire in the bedroom went to the outlet instead of the wall light.'); v.addWidget(what)
+        v.addWidget(QLabel('What did you expect? (optional)'))
+        exp = QPlainTextEdit(); exp.setMaximumHeight(70); v.addWidget(exp)
+        inc = QCheckBox('Include the sheet and the box I drew, so the admin can see it exactly'); inc.setChecked(self.sheet is not None)
+        inc.setEnabled(self.sheet is not None); v.addWidget(inc)
+        hint = QLabel('A picture of the window is included too.'); hint.setProperty('kind', 'muted'); v.addWidget(hint)
+        bb = QDialogButtonBox(); go = bb.addButton('Send', QDialogButtonBox.AcceptRole); go.setProperty('kind', 'primary')
+        bb.addButton(QDialogButtonBox.Cancel); bb.accepted.connect(d.accept); bb.rejected.connect(d.reject); v.addWidget(bb)
+        d.resize(560, 420)
+        if d.exec() != QDialog.Accepted or not what.toPlainText().strip(): return
+        import time, platform, json as _json
+        from planclean.profile import config_dir
+        who = os.environ.get('USERNAME') or os.environ.get('USER') or 'someone'
+        base = self.settings.team_sub('Reports') or (config_dir() / 'Reports')
+        words = re.sub(r'[^A-Za-z0-9 ]+', '', what.toPlainText().strip().split('\n')[0])[:40].strip()
+        folder = base / f'{time.strftime("%Y-%m-%d %H%M")} {who} - {words}'.strip(' -'); folder.mkdir(parents=True, exist_ok=True)
+        info = {'what': what.toPlainText().strip(), 'expected': exp.toPlainText().strip(), 'from': who,
+                'when': time.strftime('%Y-%m-%d %H:%M'), 'version': __version__, 'build': self.build_info(),
+                'computer': f'{platform.system()} {platform.release()}', 'admin': self.admin(),
+                'builder': self.profile.name if self.profile else '', 'plan': self.plan.name if self.plan else '',
+                'sheet': getattr(self.sheet, 'title', '') if self.sheet else '', 'box': list(self.region) if self.region else None}
+        try: shot.save(str(folder / 'screen.png'))
+        except Exception: pass
+        if inc.isChecked() and self.sheet is not None:
+            try:
+                if getattr(self.sheet, 'kind', '') == 'pdf':
+                    out = pymupdf.open(); out.insert_pdf(self.sheet.doc, from_page=self.sheet.index, to_page=self.sheet.index)
+                    out.save(str(folder / 'sheet.pdf')); info['sheet_file'] = 'sheet.pdf (page 1 = ' + info['sheet'] + ')'
+                info['source_file'] = Path(getattr(self.sheet.doc, 'name', '') or '').name
+            except Exception as e: info['sheet_error'] = str(e)
+        try:
+            crash = config_dir() / 'crash.log'
+            if crash.exists() and crash.stat().st_size: (folder / 'crash.log').write_text(crash.read_text(errors='replace')[-20000:])
+        except Exception: pass
+        lines = [f'{k}: {v}' for k, v in info.items() if k not in ('what', 'expected')]
+        (folder / 'report.txt').write_text(f'WHAT WENT WRONG\n{info["what"]}\n\nEXPECTED\n{info["expected"] or "-"}\n\n' + '\n'.join(lines) + '\n')
+        (folder / 'report.json').write_text(_json.dumps(info, indent=1))
+        where = 'the team\'s Reports folder' if self.settings.team_dir() else str(folder)
+        QMessageBox.information(self, 'Report a Problem', f'Thanks! Your report was saved to {where}.')
+
+    def open_reports(self):
+        from PySide6.QtGui import QDesktopServices
+        from PySide6.QtCore import QUrl
+        d = self.settings.team_sub('Reports')
+        if d: QDesktopServices.openUrl(QUrl.fromLocalFile(str(d)))
 
     def publish_update(self):
         import pc_update

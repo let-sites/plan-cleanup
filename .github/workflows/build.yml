@@ -1,11 +1,8 @@
 name: Build installers
 
-# Mac minutes cost 10x and Windows 2x on private repos, so installers are only
-# built when the version number changes (or when started by hand).
+# Switched off: the Windows download is built without GitHub (tools/windows/build_windows.sh) and updates go
+# through the team's OneDrive folder, so this uses no GitHub storage or build minutes. Only runs if started by hand.
 on:
-  push:
-    branches: [main]
-    paths: ['planclean/__init__.py']
   workflow_dispatch:
 
 permissions:

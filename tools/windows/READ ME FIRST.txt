@@ -1,0 +1,16 @@
+PLAN CLEANUP - SETUP (Windows, once)
+
+1. Move this PlanCleanup folder somewhere in your user folder, for example
+   C:\Users\<you>\PlanCleanup   (not inside OneDrive, and not in Program Files).
+2. Double-click "Make Desktop Shortcut.vbs". A Plan Cleanup icon appears on your desktop.
+3. Install the free ODA File Converter (needed to read and write DWG):
+   https://www.opendesign.com/guestfiles/oda_file_converter
+4. Open Plan Cleanup from the desktop icon. If Windows says "Windows protected your PC",
+   click More info, then Run anyway.
+5. In Plan Cleanup, open Settings > General > Team folder and choose the shared
+   "Plan Cleanup" folder in OneDrive. Builders, the template and the blocks come from there.
+
+UPDATES are automatic: every time Plan Cleanup opens, it checks the team folder and puts in
+the newest version. You never need to download the whole program again.
+
+Found a problem? Use Help > Report a Problem inside the app.

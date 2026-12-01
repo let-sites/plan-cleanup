@@ -17,6 +17,10 @@ UninstallDisplayIcon={app}\app\assets\icon.ico
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
+; An open Plan Cleanup holds its files: close it before replacing them (no 'Access is denied' halfway)
+CloseApplications=force
+CloseApplicationsFilter=*.exe,*.dll,*.pyd
+RestartApplications=no
 
 [Files]
 Source: "..\..\dist\PlanCleanup\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion

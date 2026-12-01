@@ -32,7 +32,7 @@ def team_dir():
 def updates_dir():
     d = team_dir()
     if not d: return None
-    u = d / 'Updates'; u.mkdir(exist_ok=True); return u
+    return d / 'Updates'          # made only by Publish: an empty one made here could clash with the admin's in OneDrive
 
 
 def from_source() -> bool:
@@ -162,6 +162,7 @@ def publish(notes: str, who: str = '') -> dict:
     """The admin's side: pack this copy's code into the team's Updates folder. Returns what was published."""
     u = updates_dir()
     if not u: raise RuntimeError('No team folder is set (Settings > General > Team folder).')
+    u.mkdir(exist_ok=True)
     stamp = time.strftime('%Y%m%d-%H%M%S', time.gmtime())
     version = _version(HERE)
     name = f'PlanCleanup-{version}-{stamp}.zip'

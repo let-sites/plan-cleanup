@@ -528,12 +528,10 @@ class MainWindow(QMainWindow):
         b = QPushButton('Redo clean'); b.setToolTip('Run the cleanup again on the same box (after an update, say). Your changes to this area are lost.')
         b.clicked.connect(self.start_over); row.addWidget(b)
         more = QPushButton('More ▾'); more.setStyleSheet('QPushButton::menu-indicator{width:0;image:none}'); mm = QMenu(more)
-        mm.addAction('Redraw box', self.redraw_box)
+        rb = mm.addAction('Redraw the box', self.redraw_box); rb.setToolTip('Box this area again: it stays in the same spot in the plan with the same name')
         self.heights_btn = mm.addAction('Ceiling heights from the floor plan', self.heights_from_sheet)
         self.heights_btn.setToolTip('Finds the floor plan sheet that matches this area and copies its ceiling heights across')
-        mm.addSeparator(); mm.addAction('Teach this Builder…', self.open_teach)
-        mm.addAction('Show what was removed', lambda: self.removed_act.trigger())
-        more.setMenu(mm); row.addWidget(more); v.addLayout(row)
+        mm.setToolTipsVisible(True); more.setMenu(mm); row.addWidget(more); v.addLayout(row)
         return w
 
     def start_over(self):

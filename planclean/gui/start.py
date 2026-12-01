@@ -109,16 +109,17 @@ class BuilderOptions(QWidget):
         # notes deleted during review are left off from then on: list them so a mistake can be undone
         from planclean.profile import DEFAULT_DROP
         self.learned = [p for p in profile.drop_labels if p not in DEFAULT_DROP]
-        self.drop_list = None
-        if self.learned:
-            v.addWidget(QLabel('<b>Builder notes left off</b> (learned when you deleted them)'))
-            self.drop_list = QListWidget(); self.drop_list.setMaximumHeight(140)
-            for pat in self.learned:
-                it = QListWidgetItem(re.sub(r'\\(.)', r'\1', pat.strip('^$'))); it.setData(Qt.UserRole, pat); self.drop_list.addItem(it)
-            v.addWidget(self.drop_list)
-            rm = QPushButton('Show it again'); rm.setToolTip('Stop leaving the selected note off')
-            rm.clicked.connect(self._show_again)
-            v.addWidget(rm, 0, Qt.AlignLeft)
+        # (shown for every builder, so each one's settings look the same)
+        v.addWidget(QLabel('<b>Builder Notes Left Off</b> (learned when you delete them in the review)'))
+        self.drop_list = QListWidget(); self.drop_list.setMaximumHeight(110)
+        for pat in self.learned:
+            it = QListWidgetItem(re.sub(r'\\(.)', r'\1', pat.strip('^$'))); it.setData(Qt.UserRole, pat); self.drop_list.addItem(it)
+        if not self.learned:
+            it = QListWidgetItem('None yet'); it.setFlags(Qt.NoItemFlags); self.drop_list.addItem(it)
+        v.addWidget(self.drop_list)
+        rm = QPushButton('Show It Again'); rm.setToolTip('Stop leaving the selected note off'); small_pill(rm)
+        rm.clicked.connect(self._show_again); rm.setEnabled(bool(self.learned))
+        v.addWidget(rm, 0, Qt.AlignLeft)
         if changed:
             self.scale.currentIndexChanged.connect(lambda _: self.apply())
             self.out_group.idClicked.connect(lambda _: self.apply()); self.det.toggled.connect(lambda _: self.apply()); self.fan.toggled.connect(lambda _: self.apply()); self.opt.toggled.connect(lambda _: self.apply())
@@ -133,10 +134,45 @@ class BuilderOptions(QWidget):
         self.profile.detectors = self.det.isChecked(); self.profile.exhaust_fans = self.fan.isChecked()
         self.profile.optional_items = self.opt.isChecked()
         if self.drop_list is not None:
-            keep = {self.drop_list.item(i).data(Qt.UserRole) for i in range(self.drop_list.count())}
+            keep = {self.drop_list.item(i).data(Qt.UserRole) for i in range(self.drop_list.count())} - {None}
             self.profile.drop_labels = [p for p in self.profile.drop_labels if p not in self.learned or p in keep]
         if self.changed: self.changed()
 
+
+def small_pill(b):
+    """A small round white button (like Plan Names)."""
+    b.setCursor(Qt.PointingHandCursor)
+    b.setStyleSheet('QPushButton{border:1px solid #c9d3db;border-radius:12px;padding:3px 12px;background:white;font-size:13px}'
+                    'QPushButton:hover{background:#edf3f7}QPushButton:disabled{color:#a9b4bd}')
+
+def taught_counts(profile):
+    """Symbol type -> (examples taught, one example to show), for every type on the list."""
+    from planclean.symbols import SYMBOL_TYPES
+    out = {}
+    for k in SYMBOL_TYPES:
+        if k == 'remove': continue
+        ex = [e for e in profile.symbols if e.cls == k]
+        out[k] = (len(ex), next((e for e in ex if not e.learned), ex[0] if ex else None))
+    return out
+
+def ex_pixmap(ex):
+    import base64
+    pm = QPixmap()
+    try: pm.loadFromData(base64.b64decode(ex.template))
+    except Exception: pass
+    return pm
+
+def fill_taught(lst, profile):
+    """Each symbol type with a picture of what was taught for it, or 'Not taught yet'."""
+    from planclean.symbols import label
+    blocks = set((profile.dwg_block_map or {}).values())
+    for k, (n, ex) in taught_counts(profile).items():
+        if n: it = QListWidgetItem(QIcon(ex_pixmap(ex)), f'{label(k)}\n{n} taught')
+        else:
+            blank = QPixmap(40, 40); blank.fill(Qt.transparent)
+            it = QListWidgetItem(QIcon(blank), f'{label(k)}\n' + ('From their DWG blocks' if k in blocks else 'Not taught yet'))
+            if k not in blocks: it.setForeground(Qt.gray)
+        lst.addItem(it)
 
 class BuilderSettingsDialog(QDialog):
     """What LET's finished plan shows for one builder (a new builder, or from the Teach panel)."""
@@ -180,9 +216,16 @@ class BuildersPage(QWidget):
         self.b_arch.clicked.connect(self.archive)
         self.b_del = QPushButton('Delete…'); self.b_del.clicked.connect(self.delete)
         row = QHBoxLayout()
-        for b in (self.b_ren, self.b_arch, self.b_del): row.addWidget(b)
+        for b in (self.b_ren, self.b_arch, self.b_del): small_pill(b); row.addWidget(b)
         row.addStretch(); right.addLayout(row)
-        right.addStretch(); self.refresh()
+        right.addStretch()
+        # what has been taught for this builder, and what hasn't yet
+        third = QVBoxLayout(); h.addLayout(third, 1)
+        third.addWidget(QLabel('<b>Taught Symbols</b>'))
+        self.taught = QListWidget(); self.taught.setIconSize(QSize(40, 40)); self.taught.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff); self.taught.setTextElideMode(Qt.ElideRight); self.taught.setSelectionMode(QListWidget.NoSelection)
+        self.taught.setToolTip('Teach or change symbols with Builders ▸ Teach this Builder, with one of this builder\'s plans open.')
+        third.addWidget(self.taught, 1)
+        self.refresh()
 
     def archive_dir(self):
         d = self.settings.profiles_dir() / 'Archived'; d.mkdir(exist_ok=True); return d
@@ -203,6 +246,7 @@ class BuildersPage(QWidget):
         for b in (self.b_edit, self.b_ren, self.b_arch, self.b_del): b.setEnabled(bool(n))
         self.b_ren.setVisible(not arch)
         if self.opts is not None: self.opts.setParent(None); self.opts.deleteLater(); self.opts = None
+        self.taught.clear()
         self.saved_note.setText('')
         self.b_arch.setText('Restore' if arch else 'Archive')
         if not n:
@@ -217,6 +261,7 @@ class BuildersPage(QWidget):
             def save(p=p, path=path, n=n):
                 p.save(path); self.saved_note.setText('✓ Saved'); self.on_change(n)
             self.opts = BuilderOptions(p, self, changed=save); self.opts_box.addWidget(self.opts)
+            fill_taught(self.taught, p)
         except Exception as e: self.desc.setText(f'Could not read this builder ({e}).')
 
     def new(self):

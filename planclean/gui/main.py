@@ -8,7 +8,7 @@ from PySide6.QtGui import QFont, QAction, QColor, QPixmap, QImage, QIcon, QKeySe
 from PySide6.QtWidgets import (QApplication, QMainWindow, QFileDialog, QListWidget, QListWidgetItem, QDockWidget,
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QComboBox, QTabWidget, QTableWidget, QTableWidgetItem,
     QHeaderView, QMessageBox, QInputDialog, QProgressDialog, QCheckBox, QToolBar, QLineEdit, QFormLayout, QDialog,
-    QDialogButtonBox, QDoubleSpinBox, QAbstractItemView, QSplitter, QSizePolicy, QListView, QProgressBar, QToolButton, QToolTip, QMenu)
+    QDialogButtonBox, QDoubleSpinBox, QAbstractItemView, QSplitter, QSizePolicy, QListView, QProgressBar, QToolButton, QToolTip, QMenu, QGridLayout)
 
 from planclean import __version__
 from planclean.profile import Profile, Settings, safe_name
@@ -132,7 +132,7 @@ class SettingsDialog(QDialog):
         outer = QVBoxLayout(self); outer.setContentsMargins(20, 16, 20, 14)
         tabs = QTabWidget(); tabs.setObjectName('pilltabs'); outer.addWidget(tabs, 1)
 
-        # -- Files and text
+        # -- General
         g = QWidget(); f = QFormLayout(g); f.setContentsMargins(16, 16, 16, 16); f.setVerticalSpacing(14); f.setHorizontalSpacing(14)
         f.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter); f.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
         self.tpl = QLineEdit(settings.master_template); b4 = QPushButton('Choose…'); b4.clicked.connect(lambda: self._file(self.tpl, 'Drawings (*.dwg *.dxf)'))
@@ -154,12 +154,7 @@ class SettingsDialog(QDialog):
         self.th_room = QDoubleSpinBox(); self.th_room.setValue(settings.text_height_room); self.th_room.setSuffix(' in'); self.th_room.setMaximumWidth(120)
         self.th_note = QDoubleSpinBox(); self.th_note.setValue(settings.text_height_note); self.th_note.setSuffix(' in'); self.th_note.setMaximumWidth(120)
         f.addRow(QLabel('<b>Room name text height</b>'), self.th_room); f.addRow(QLabel('<b>Note text height</b>'), self.th_note)
-        tabs.addTab(g, 'Files and text')
-
-        # -- Builders
-        self.builders = BuildersPage(settings, self, on_change=(parent.builders_changed if parent is not None else None))
-        bw = QWidget(); bv = QVBoxLayout(bw); bv.setContentsMargins(16, 12, 16, 12); bv.addWidget(self.builders)
-        tabs.addTab(bw, 'Builders')
+        tabs.addTab(g, 'General')
 
         # -- Blocks
         bl = QWidget(); bv = QVBoxLayout(bl); bv.setContentsMargins(16, 12, 16, 12)
@@ -173,12 +168,18 @@ class SettingsDialog(QDialog):
             cb = QComboBox(); cb.setEditable(True); cb.addItems(sorted(set(blocks + [settings.block_for(k)])))
             cb.setCurrentText(settings.block_for(k)); self.table.setCellWidget(i, 1, cb); self.combos[k] = cb
         bv.addWidget(self.table, 1)
-        tabs.addTab(bl, 'Symbol blocks')
+        tabs.addTab(bl, 'Blocks')
+        # -- Builders
+        self.builders = BuildersPage(settings, self, on_change=(parent.builders_changed if parent is not None else None))
+        bw = QWidget(); bv = QVBoxLayout(bw); bv.setContentsMargins(16, 12, 16, 12); bv.addWidget(self.builders)
+        tabs.addTab(bw, 'Builders')
+
         if parent is not None and getattr(parent, '_settings_tab', None) is not None: tabs.setCurrentIndex(parent._settings_tab)
 
         bb = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel); bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
+        bb.button(QDialogButtonBox.Save).setProperty('kind', 'primary')
         outer.addWidget(bb)
-        self.resize(860, 620)
+        self.resize(1040, 660)
     def _dir(self, ed):
         d = QFileDialog.getExistingDirectory(self, 'Choose folder', ed.text())
         if d: ed.setText(d)
@@ -249,14 +250,14 @@ class MainWindow(QMainWindow):
                                      'QPushButton:hover{background:#edf3f7}')
         self.names_btn.clicked.connect(self.edit_names); self.names_act_tb = tb.addWidget(self.names_btn); self.names_act_tb.setVisible(False)
         spacer = QWidget(); spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred); tb.addWidget(spacer)
-        self.save_btn = _big('Export DWG', primary=True); self.save_btn.clicked.connect(self.save_plan_dwg); self.save_btn.setEnabled(False)
+        self.save_btn = _big('Export DWGs', primary=True); self.save_btn.clicked.connect(self.save_plan_dwg); self.save_btn.setEnabled(False)
         self.save_btn.setToolTip('The last step: plans and options go on your master template, elevations in their own drawing')
         tb.addWidget(self.save_btn)
         from .style import asset
         g = asset('gear.svg')
         b = _big('' if g else '\u2699\ufe0e'); b.setToolTip('Settings  (⌘,)')
         if g: b.setIcon(QIcon(str(g))); b.setIconSize(QSize(24, 24))
-        side = self.save_btn.sizeHint().height()                     # a square, as tall as Export DWG
+        side = self.save_btn.sizeHint().height()                     # a square, as tall as Export DWGs
         b.setStyleSheet('QPushButton{font-size:24px;font-weight:400;padding:0px}'); b.setFixedSize(side, side)
         b.clicked.connect(self.open_settings); tb.addWidget(b)
 
@@ -277,7 +278,7 @@ class MainWindow(QMainWindow):
         act(m, 'Add files to this plan…', self.add_files)
         act(m, 'Plan names…', self.edit_names)
         m.addSeparator()
-        self.save_act = act(m, 'Export DWG', self.save_plan_dwg, QKeySequence.Save, tip='Last step: write the plan into your drawings')
+        self.save_act = act(m, 'Export DWGs', self.save_plan_dwg, QKeySequence.Save, tip='Last step: write the plan into your drawings')
         m.addSeparator()
         act(m, 'Settings…', self.open_settings, QKeySequence.Preferences, QAction.NoRole)     # stays in File, also on a Mac
         act(m, 'Settings…', self.open_settings, None, QAction.PreferencesRole)                # the Mac's app menu (moved there, so not shown twice)
@@ -290,7 +291,7 @@ class MainWindow(QMainWindow):
         act(m, 'Zoom out', lambda: self.view.zoom(0.8), QKeySequence.ZoomOut)
         act(m, 'Show original on/off', lambda: self.orig_btn.isVisible() and self.orig_btn.toggle())
         m = mb.addMenu('Builders')
-        act(m, 'Builders and what they show…', self.manage_builders, tip='See every builder; change what to show, rename, archive or delete')
+        act(m, 'Builder Settings…', self.manage_builders, tip='See every builder; change what to show, rename, archive or delete')
         act(m, 'Teach this Builder…', self.open_teach, QKeySequence('Ctrl+T'), tip='All of this builder\'s taught symbols, to check, change or delete')
 
     def _fill_recent(self):
@@ -301,7 +302,7 @@ class MainWindow(QMainWindow):
             a = self.recent_menu.addAction(f'{name}  ({builder})' if builder else name); a.triggered.connect(lambda *_, f=folder: self.open_plan(f))
 
     def manage_builders(self):
-        self._settings_tab = 1
+        self._settings_tab = 2
         try: self.open_settings()
         finally: self._settings_tab = None
 
@@ -382,17 +383,18 @@ class MainWindow(QMainWindow):
                                'title block and option plans. Not right? Just drag a new box.<br><br>'
                                'Pinch or use the mouse wheel to zoom. Scroll with two fingers, hold the space bar, or use the middle mouse button to move around.'))
         self.area_lbl = QLabel(''); self.area_lbl.setWordWrap(True); v.addWidget(self.area_lbl)
-        row = QHBoxLayout(); row.addWidget(QLabel('This is'))
+        grid = QGridLayout(); grid.setColumnStretch(1, 1); grid.setHorizontalSpacing(8)     # both dropdowns the same width
+        grid.addWidget(QLabel('This is'), 0, 0)
         self.mode_cb = QComboBox(); self.mode_cb.addItem('found automatically', 'auto'); self.mode_cb.addItem('a plan or option', 'plan')
         self.mode_cb.addItem('an elevation', 'elevation')
         self.mode_cb.setToolTip('An elevation is recognised by its title (FRONT ELEVATION...). Pick it yourself if the title isn\'t in your box.')
-        row.addWidget(self.mode_cb, 1); v.addLayout(row)
-        row = QHBoxLayout(); row.addWidget(QLabel('Scale'))
+        grid.addWidget(self.mode_cb, 0, 1)
+        grid.addWidget(QLabel('Scale'), 1, 0)
         self.scale_area = QComboBox(); self.scale_area.addItem('From the sheet', 0)
         for n, k in SCALES: self.scale_area.addItem(n, k)
         self.scale_area.setToolTip('Read from the SCALE note inside your box. With no note there, the builder\'s usual scale is used. '
                                    'Pick one to set it for this area yourself.')
-        row.addWidget(self.scale_area, 1); v.addLayout(row)
+        grid.addWidget(self.scale_area, 1, 1); v.addLayout(grid)
         self.clean_btn = _big('Clean up this area', primary=True); self.clean_btn.setEnabled(False)
         self.clean_btn.clicked.connect(self.clean_clicked); v.addWidget(self.clean_btn)
         self.prog = QWidget(); pv = QVBoxLayout(self.prog); pv.setContentsMargins(0, 8, 0, 0)
@@ -431,11 +433,15 @@ class MainWindow(QMainWindow):
         self.roles.setSelectionBehavior(QTableWidget.SelectRows); self.roles.setSelectionMode(QTableWidget.SingleSelection)
         rv.addWidget(self.roles, 1)
         self.sym_lbl = QLabel('Symbol examples'); sv.addWidget(self.sym_lbl)
+        # a checklist while setting up a builder: every symbol type on the list not taught yet
+        self.todo_lbl = QLabel(''); self.todo_lbl.setWordWrap(True); self.todo_lbl.setProperty('kind', 'muted')
+        self.todo_lbl.setStyleSheet('background:#fff7e6;border:1px solid #f0d9a8;border-radius:6px;padding:6px 8px;color:#6b5320')
+        sv.addWidget(self.todo_lbl)
         self.examples = QTableWidget(0, 3); self.examples.setHorizontalHeaderLabels(['Builder symbol', 'Is a…', ''])
         self.examples.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch); self.examples.verticalHeader().hide()
         self.examples.setSelectionBehavior(QTableWidget.SelectRows)
         self.examples.setIconSize(QPixmap(56, 56).size()); sv.addWidget(self.examples, 1)
-        self.teach_tabs.addTab(sym_w, 'Symbols'); self.teach_tabs.addTab(role_w, 'Lines & layers')
+        self.teach_tabs.addTab(sym_w, 'Symbols'); self.teach_tabs.addTab(role_w, 'Lines && Layers')
         self.teach_tabs.currentChanged.connect(lambda i: i == 0 and self.roles.clearSelection())   # leaving line types: stop highlighting
         v.addWidget(self.teach_tabs, 1)
         self.examples.cellClicked.connect(self.goto_example)
@@ -543,7 +549,7 @@ class MainWindow(QMainWindow):
         v.addLayout(grid)
         v.addSpacing(6)
         self.add_btn = _big('Add to Plan', primary=True); self.add_btn.clicked.connect(self.add_to_plan); v.addWidget(self.add_btn)
-        self.add_hint = QLabel('Then box the next area. When you\'re done, click <b>Export DWG</b> at the top right.'); self.add_hint.setProperty('kind', 'muted')
+        self.add_hint = QLabel('Then box the next area. When you\'re done, click <b>Export DWGs</b> at the top right.'); self.add_hint.setProperty('kind', 'muted')
         self.add_hint.setWordWrap(True); self.add_hint.hide()      # kept for older code paths: the buttons say enough
         # starting this area over: less often, so smaller, under the main button
         row = QHBoxLayout(); row.setSpacing(8)
@@ -654,7 +660,7 @@ class MainWindow(QMainWindow):
             for i, it in rows:
                 w = QListWidgetItem(area_name(it)); w.setSizeHint(QSize(160, 30)); w.setData(Qt.UserRole, i); w.setToolTip(area_name(it))
                 w.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsDragEnabled); self.items.addItem(w)
-        self.saved_lbl.setText('✓ Saved automatically; reopen it with File ▸ Open plan.<br><b>Done adding areas?</b> Click <b>Export DWG</b> at the top right.'
+        self.saved_lbl.setText('✓ Saved automatically; reopen it with File ▸ Open plan.<br><b>Done adding areas?</b> Click <b>Export DWGs</b> at the top right.'
                                if self.plan.items else '')
         self.saved_lbl.setTextFormat(Qt.RichText)
         self.new_act_tb.setVisible(False); self.open_act_tb.setVisible(False); self.names_act_tb.setVisible(True)
@@ -685,7 +691,7 @@ class MainWindow(QMainWindow):
             lab = getattr(self.sheet, 'label', self.sheet.title)
             self.plan.add(self.result, self.sheet.path, getattr(self.sheet, 'index', 0), self.sheet.kind, self.region, lab, self.area_type.currentText(),
                           self.elev_cb.currentData() or '', self.level_cb.currentData() if not is_elev(self.area_type.currentText()) else '')
-            msg = f'Added to the plan ({len(self.plan.items)} area{"s" if len(self.plan.items) != 1 else ""}). Box the next area, or Export DWG when you\'re done.'
+            msg = f'Added to the plan ({len(self.plan.items)} area{"s" if len(self.plan.items) != 1 else ""}). Box the next area, or Export DWGs when you\'re done.'
         self.editing = None; self.fill_items(); self.redraw_box(); self.statusBar().showMessage(msg, 8000)
         QTimer.singleShot(0, self.view.fit)            # back out to the whole page for the next box
 
@@ -849,9 +855,10 @@ class MainWindow(QMainWindow):
         self.roles.setRowCount(0); self.examples.setRowCount(0)
         if not self.profile or not self.sheet: return
         if self.sheet.kind == 'pdf':
-            self.roles_lbl.setText('Click a line type or layer to see it highlighted on the plan.'); self.teach_tabs.setTabText(1, 'Lines & layers')
+            self.roles_lbl.setText('Click a line type or layer to see it highlighted on the plan.'); self.teach_tabs.setTabText(1, 'Lines && Layers')
             self.sym_lbl.setText('Click one of each kind of symbol on the plan.'); self.teach_tabs.setTabText(0, 'Symbols')
             for ex in self.profile.symbols: self._example_row(ex)          # all of the builder's, box or no box
+            self._update_todo()
             self.teach_btn.setEnabled(True)
             area = self.region or tuple(self.sheet.page.rect)        # no box yet: the whole sheet
             paths = [p for p in self.sheet.page.get_drawings() if in_region(p, area)]
@@ -1994,6 +2001,20 @@ class MainWindow(QMainWindow):
     def _save_quietly(self):
         try: self.profile.save(self.settings.profile_path(self.profile.name))
         except Exception: pass
+        self._update_todo()
+
+    def _update_todo(self):
+        lbl = getattr(self, 'todo_lbl', None)
+        if lbl is None: return
+        if not self.profile or not self.sheet or self.sheet.kind != 'pdf': lbl.hide(); return
+        from planclean.symbols import label
+        from .start import taught_counts
+        left = [label(k) for k, (n, _) in taught_counts(self.profile).items() if not n]
+        if left:
+            lbl.setText(f'<b>Still to teach ({len(left)}):</b> ' + ', '.join(left) +
+                        '<br>Skip any this builder doesn\'t use.')
+        else: lbl.setText('<b>✓ Every symbol type has been taught.</b>')
+        lbl.show()
 
     def _after_review_change(self):
         """Redraw, then move straight on to the next item on the list."""

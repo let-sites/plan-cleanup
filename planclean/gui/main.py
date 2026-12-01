@@ -529,7 +529,7 @@ class MainWindow(QMainWindow):
         b.clicked.connect(self.start_over); row.addWidget(b)
         b = QPushButton('Redraw box'); b.setToolTip('Box this area again: it keeps its spot in the plan and its name')
         b.clicked.connect(self.redraw_box); row.addWidget(b); v.addLayout(row)
-        self.heights_btn = QPushButton('Ceiling heights from the floor plan'); self.heights_btn.clicked.connect(self.heights_from_sheet)
+        self.heights_btn = QPushButton('Add Ceiling Heights'); self.heights_btn.clicked.connect(self.heights_from_sheet)
         self.heights_btn.setToolTip('Finds the floor plan sheet that matches this area and copies its ceiling heights across')
         v.addWidget(self.heights_btn)
         return w
@@ -639,7 +639,7 @@ class MainWindow(QMainWindow):
         self.show_done_boxes()
         t = self.settings.master_template
         self.tpl_lbl.setText(f'Template: {Path(t).name} (change it in Settings)' if t else 'Template: none, set one in Settings')
-        self.save_btn.setEnabled(True)
+        self.save_btn.setEnabled(True); self._mark_where()
         self.setWindowTitle(f'Plan Cleanup {__version__} — {self.plan.name}'); self.update_info()
 
     def _sheet_index(self, file, page):
@@ -680,7 +680,18 @@ class MainWindow(QMainWindow):
         res = reattach(self.plan.result(it), it.kind, self.profile, it.region)
         self.view.focus_region(True)
         self.on_cleaned(res)
+        self._mark_where()
         self.statusBar().showMessage(f'Redoing area {i + 1}. Fix it up, then click Update in plan. Redraw the box to clean it again.')
+
+    def _mark_where(self):
+        """One place highlighted at a time: the area you're redoing, or else the sheet you're on."""
+        ed = self.editing is not None
+        if bool(self.pages.property('dim')) != ed:
+            self.pages.setProperty('dim', ed); self.pages.style().unpolish(self.pages); self.pages.style().polish(self.pages); self.pages.viewport().update()
+        self.items.blockSignals(True)
+        if ed: self._select_area(self.editing)
+        else: self.items.clearSelection(); self.items.setCurrentRow(-1)
+        self.items.blockSignals(False)
 
     def _cur_area(self):
         it = self.items.currentItem()
@@ -768,7 +779,7 @@ class MainWindow(QMainWindow):
         self.area_lbl.setText(''); self.clean_btn.setEnabled(False)
         if not teaching: self.tabs.setCurrentIndex(0)
         self.fill_setup(); self.update_info()
-        self.show_done_boxes()
+        self.show_done_boxes(); self._mark_where()
         if teaching and self._can_teach():          # flipping sheets while teaching: stay on the Teach page, ready to click
             self.view.set_mode('teach'); self.show_ex_markers()
             self.statusBar().showMessage('Click the centre of a builder symbol to teach it. Green boxes are ones already taught.'); return
@@ -1717,8 +1728,8 @@ class MainWindow(QMainWindow):
             k, words, off, _ = r; sh = others[k]
             x0, y0, x1, y1 = reg; m = 24.0      # a height near the edge of the box belongs to a room cut off by it
             res = self.result
-            rooms = [(t.lines[0], *res.to_page(t.x, t.y)) for t in res.texts if t.kind == 'room' and t.lines]
-            found = [f for f in heights.transfer(words, rooms, self.profile.room_names if self.profile else {}, off)
+            # by the walls only: each height lands where it sits on the floor plan (under the room name when there's one right there)
+            found = [f for f in heights.transfer(words, [], self.profile.room_names if self.profile else {}, off)
                      if x0 + m <= f[1] <= x1 - m and y0 + m <= f[2] <= y1 - m]
             self._add_heights(found, sh, exact=True)
         run_in_thread(self, work, done, 'Looking for the ceiling heights…')
@@ -1765,9 +1776,11 @@ class MainWindow(QMainWindow):
         for t in res.texts:
             if t.kind == 'room' and t.lines: room_text[(t.lines[0], *res.to_page(t.x, t.y))] = t
         gap = (self.settings.text_height_room + self.settings.text_height_note) * 0.75 + 1.0
-        def room_above(x, y):        # on the floor plan the height sits just under its room's name
-            near = [k for k in room_text if abs(k[1] - x) < 70 and -12 < y - k[2] < 50]
-            return min(near, key=lambda k: math.hypot(k[1] - x, k[2] - y)) if near else None
+        o, a1 = res.to_page(0, 0), res.to_page(1, 0); su = math.hypot(a1[0] - o[0], a1[1] - o[1]) or 1.0   # page points per drawing unit
+        def room_above(x, y):        # a room name just above the height (in the plan's own up and down, whatever the sheet's turn)
+            X, Y = self._to_drawing(x, y)
+            near = [k for k, t in room_text.items() if abs(t.x - X) * su < 70 and -12 < (t.y - Y) * su < 50]
+            return min(near, key=lambda k: math.hypot(room_text[k].x - X, room_text[k].y - Y)) if near else None
         import numpy as np
         from planclean.heights import HEIGHT
         segs = [(res.to_page(*p), res.to_page(*q)) for role, pts, _ in res.lines if role == 'wall' for p, q in zip(pts, pts[1:])]
@@ -1778,10 +1791,20 @@ class MainWindow(QMainWindow):
             cr = lambda o, a, b: (a[..., 0] - o[..., 0]) * (b[..., 1] - o[..., 1]) - (a[..., 1] - o[..., 1]) * (b[..., 0] - o[..., 0])
             d1, d2 = cr(A, B, p), cr(A, B, q); d3, d4 = cr(p, q, A), cr(p, q, B)
             return bool(np.any((d1 * d2 < 0) & (d3 * d4 < 0)))
+        segs_all = [(res.to_page(*p), res.to_page(*q)) for role, pts, _ in res.lines for p, q in zip(pts, pts[1:])]
+        A2 = np.array([s_[0] for s_ in segs_all] or np.zeros((0, 2)), float); B2 = np.array([s_[1] for s_ in segs_all] or np.zeros((0, 2)), float)
+        def enclosed(x, y, reach=500.0):     # some of this plan's drawing on all four sides: not off in a part this area doesn't show
+            if not len(A2): return True
+            cr = lambda o, a, b: (a[..., 0] - o[..., 0]) * (b[..., 1] - o[..., 1]) - (a[..., 1] - o[..., 1]) * (b[..., 0] - o[..., 0])
+            p = np.array([x, y], float)
+            for d in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                q = p + np.array(d) * reach
+                if not np.any((cr(A2, B2, p) * cr(A2, B2, q) < 0) & (cr(p, q, A2) * cr(p, q, B2) < 0)): return False
+            return True
         value = lambda n: re.sub(r'[^0-9]', '', HEIGHT.search(n.upper()).group(0)) if HEIGHT.search(n.upper()) else n
         def already(text, x, y, rt):
-            """The same height in the same room (nothing but open floor between them)."""
-            for t in res.texts:
+            """The same height in the same room (nothing but open floor between them), already on this plan."""
+            for t in before:
                 n = ' '.join(t.lines)
                 if t.kind != 'note' or not is_height(n.upper()) or value(n) != value(text): continue
                 px, py = res.to_page(t.x, t.y)
@@ -1790,8 +1813,10 @@ class MainWindow(QMainWindow):
             return False
         had = any(t.kind == 'note' and is_height(' '.join(t.lines).upper()) for t in res.texts)
         n = 0; placed = 0; under = {}
+        if exact: found = [f for f in found if enclosed(f[1], f[2])]
+        before = list(res.texts)
         for text, x, y, room in found:
-            room = room if room in room_text else room_above(x, y)
+            room = room if room in room_text else None if exact else room_above(x, y)   # lined up by the walls: right where it was
             rt = room_text.get(room) if room else None
             if already(text, x, y, rt): continue
             if rt is not None:
@@ -1809,8 +1834,9 @@ class MainWindow(QMainWindow):
                                     'for this area, but they\'re all here already. Nothing new to add.'); return
         msg = f'Added {n} ceiling height{"s" if n != 1 else ""} from {sh.label}.'
         if n - placed: msg += f'\n\n{n - placed} went under {"their room names" if n - placed > 1 else "its room name"}.'
-        if placed: msg += (f'\n\n{placed} had no room name here, so {"they sit" if placed > 1 else "it sits"} where {"they were" if placed > 1 else "it was"} on that sheet'
-                           + ('.' if exact and not had else ': check them in Review.' if placed > 1 else ': check it in Review.'))
+        if placed: msg += ((f'\n\n{placed} {"are" if placed > 1 else "is"} right where {"they sit" if placed > 1 else "it sits"} on that sheet.') if exact else
+                           f'\n\n{placed} had no room name here, so {"they sit" if placed > 1 else "it sits"} where {"they were" if placed > 1 else "it was"} on that sheet: check in Review.')
+        if exact and had and placed: msg += ' The area already had some heights, so the new ones are in Review to check for repeats.'
         if len(found) > n: msg += f'\n\n{len(found) - n} {"were" if len(found) - n > 1 else "was"} already here.'
         QMessageBox.information(self, 'Ceiling heights', msg + '\n\n⌘Z undoes it.')
 

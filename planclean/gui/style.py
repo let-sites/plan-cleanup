@@ -49,6 +49,8 @@ QListWidget#sheets {{ background: {BG}; border: none; outline: none; }}
 QListWidget#sheets::item {{ border-radius: 6px; padding: 4px 10px; margin: 1px 0; }}
 QListWidget#sheets::item:hover {{ background: #edf3f7; }}
 QListWidget#sheets::item:selected {{ background: {BLUE}; color: {BLUE_TEXT}; font-weight: 600; }}
+QListWidget#planitems::item:selected {{ background: {BLUE}; color: {BLUE_TEXT}; font-weight: 600; border-radius: 6px; }}
+QListWidget#sheets[dim="true"]::item:selected {{ background: transparent; color: {INK}; font-weight: 400; border: 1px solid {LINE}; }}
 QProgressBar {{ background: #e6eef3; border: none; border-radius: 4px; }}
 QProgressBar::chunk {{ background: {ACCENT}; border-radius: 4px; }}
 QStatusBar {{ background: white; color: {MUTED}; border-top: 1px solid {LINE}; }}

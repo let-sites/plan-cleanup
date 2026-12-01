@@ -9,7 +9,14 @@ from .vec import page_text, is_filled
 
 CLG = r"(C[L1I][GC6]\.?|CEILING|CEIL\.?)"
 HEIGHT = re.compile(r"\d+' ?-? ?\d*( \d/\d+)?\"? ?" + CLG + r"|\b\d{2,3} ?" + CLG +
-                    r"|\bVAULT(ED)?\b|\bTRAY\b|\bCOFFER(ED)?\b")
+                    r"|\bVAULT(ED)?\b|\bTRAY\b|\bCOFFER(ED)?\b|" + CLG + r" ?HG?T\.? ?VARIES")
+
+def fix_reading(n):
+    """Read off drawn letters: a 9 often comes back as Q (or g), V as Y. Only inside a ceiling height."""
+    if not re.search(CLG, n.upper()): return n
+    n = re.sub(r"(?<![A-Z0-9])[QqgO](?=' ?-)", '9', n)                 # Q'-1 1/8" CLG. -> 9'-1 1/8" CLG.
+    n = re.sub(r"(?<=\d)[QqgO](?=' ?-)", '9', n)                       # 1Q'-0" -> 19'-0"
+    return re.sub(r'\bYARIES\b', 'VARIES', n)
 
 def is_height(n):
     return bool(HEIGHT.search(n))
@@ -141,7 +148,7 @@ def find_heights(area_paths, region, sheets, progress=lambda m: None, min_score=
             oreg = (region[0] - dx, region[1] - dy, region[2] - dx, region[3] - dy)
             letters = [p for p in paths if not is_filled(p) and max(p['rect'].width, p['rect'].height) < 30
                        and p['rect'].x0 >= oreg[0] and p['rect'].x1 <= oreg[2] and p['rect'].y0 >= oreg[1] and p['rect'].y1 <= oreg[3]]
-            words = words + ocr.read_words(letters, oreg, page.rotation)
+            words = words + [dict(w, n=fix_reading(w['n'])) for w in ocr.read_words(letters, oreg, page.rotation)]
         inside = [w for w in words if is_height(w['n'].upper()) and region[0] + inset <= w['cx'] + dx <= region[2] - inset
                   and region[1] + inset <= w['cy'] + dy <= region[3] - inset]
         if not inside: continue

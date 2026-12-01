@@ -385,5 +385,5 @@ def looks_like_elevation(page, region):
         try: words = ocr._read_area(ps, b, page.rotation, sc)
         except Exception: return False
         txt = ' '.join(w['n'].upper() for w in words)
-        if re.search(r'ELEVAT|ELEV\b', txt): return True
+        if re.search(r'ELEVAT|ELEV\b|EL[A-Z]?[VY]?AT[I1L]?[O0]N|LEVATI[O0]N', txt): return True     # misreads too: ELEYATION
     return False

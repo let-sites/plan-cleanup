@@ -1480,7 +1480,7 @@ class MainWindow(QMainWindow):
         i = self.elev_cb.findData(ev); self.elev_cb.setCurrentIndex(max(i, 0))
         lv = self.plan.items[self.editing].level if (self.editing is not None and self.plan) else ''
         self.level_cb.setCurrentIndex(LEVELS.index(lv) if lv in LEVELS else level_rank(res))
-        show = self.area_type.currentText() == 'Electrical plan'; self.level_lbl.setVisible(show); self.level_cb.setVisible(show)
+        show = self.area_type.currentText() == 'Electrical plan'; self.level_cb.setVisible(show)
 
     def _K(self):
         """Building inches per page point for the area on screen (the scale it was cleaned at)."""

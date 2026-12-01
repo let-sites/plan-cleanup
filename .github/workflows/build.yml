@@ -35,8 +35,8 @@ jobs:
           $p = Start-Process -FilePath dist/PlanCleanup/python/python.exe -ArgumentList 'dist/PlanCleanup/app/run_plancleanup.py', '--selftest', "$PWD/selftest.txt" -Wait -PassThru -NoNewWindow
           Get-Content selftest.txt
           if ($p.ExitCode -ne 0) { exit 1 }
-          $env:QT_QPA_PLATFORM = 'offscreen'
-          dist/PlanCleanup/python/python.exe -c "import sys; sys.path.insert(0,'dist/PlanCleanup/app'); from PySide6.QtWidgets import QApplication; app=QApplication([]); from planclean.gui import main as M; w=M.MainWindow(); print('window ok', w.windowTitle())"
+          cp tools/windows/check_app.py check_app.py
+          dist/PlanCleanup/python/python.exe -u check_app.py dist/PlanCleanup/app
           if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: Make Setup.exe
         shell: pwsh

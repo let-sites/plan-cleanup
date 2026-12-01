@@ -18,7 +18,7 @@ QMainWindow, QDialog {{ background: {BG}; }}
 QToolBar {{ background: white; border: none; border-bottom: 1px solid {LINE}; padding: 8px 12px; spacing: 10px; }}
 QDockWidget > QWidget, QTabWidget::pane {{ background: white; border: none; }}
 QTabWidget > QWidget {{ background: white; }}
-QPushButton {{ background: #f1f3f5; border: 1px solid {LINE}; border-radius: 6px; padding: 7px 14px; }}
+QPushButton {{ background: #f1f3f5; border: 1px solid {LINE}; border-radius: 16px; padding: 7px 14px; }}
 QPushButton:hover {{ background: #e8ebee; }}
 QPushButton:checked {{ background: {BLUE}; border: 1px solid {BLUE}; color: {BLUE_TEXT}; font-weight: 600; }}
 QPushButton:checked:hover {{ background: {BLUE_HOVER}; }}

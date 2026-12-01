@@ -345,10 +345,10 @@ class MainWindow(QMainWindow):
             b = QPushButton(txt); b.setToolTip(tipx); b.clicked.connect(fn); row.addWidget(b)
         sv.addLayout(row)
         row = QHBoxLayout(); row.setSpacing(4)
-        b = QPushButton('Add files…'); b.setToolTip('Add more of the builder\'s PDFs or DWGs to this plan'); b.clicked.connect(self.add_files); row.addWidget(b)
+        b = QPushButton('Add Files…'); b.setToolTip('Add more of the builder\'s PDFs or DWGs to this plan'); b.clicked.connect(self.add_files); row.addWidget(b)
         sv.addLayout(row)
         self.saved_lbl = QLabel(''); self.tpl_lbl = QLabel('')       # not shown: the panel stays uncluttered
-        self.pages.setFixedWidth(QWIDTH := 170); side.setFixedWidth(QWIDTH + 16)        # narrow: the plan gets the room
+        self.pages.setFixedWidth(QWIDTH := 200); side.setFixedWidth(QWIDTH + 16)        # narrow: the plan gets the room
         d = QDockWidget('', self); d.setTitleBarWidget(QWidget()); d.setWidget(side); d.setFeatures(QDockWidget.NoDockWidgetFeatures)
         self.addDockWidget(Qt.LeftDockWidgetArea, d); self.sheet_dock = d
         self._thumb_queue = []; self._thumb_timer = QTimer(self); self._thumb_timer.timeout.connect(self._next_thumb)
@@ -363,8 +363,8 @@ class MainWindow(QMainWindow):
 
     def _fit_panel(self, i):
         """Step 1 needs little room, so the plan gets it; the review and Teach pages need their buttons."""
-        w = 300 if i == 0 else 360 if i == 2 else 430
-        self.tabs.setMinimumWidth(w); self.tabs.setMaximumWidth(w if i == 0 else 16777215)
+        w = 300 if i in (0, 2) else 430
+        self.tabs.setMinimumWidth(w); self.tabs.setMaximumWidth(w if i in (0, 2) else 16777215)
         if getattr(self, 'right_dock', None) is not None: self.resizeDocks([self.right_dock], [w], Qt.Horizontal)
 
     def _step(self, n, title, text):
@@ -532,13 +532,14 @@ class MainWindow(QMainWindow):
         self.add_hint = QLabel('Then box the next area. When you\'re done, click <b>Export DWG</b> at the top right.'); self.add_hint.setProperty('kind', 'muted')
         self.add_hint.setWordWrap(True); v.addWidget(self.add_hint)
         # starting this area over: less often, so smaller, under the main button
-        row = QHBoxLayout()
+        row = QHBoxLayout(); row.setSpacing(8)
         for txt, fn, tip in (('Redo Clean', self.start_over, 'Run the cleanup again on the same box (after an update, say). Your changes to this area are lost.'),
                              ('Redraw Box', self.redraw_box, 'Box this area again: it keeps its spot in the plan and its name')):
             b = QPushButton(txt); b.setToolTip(tip); b.clicked.connect(fn); b.setCursor(Qt.PointingHandCursor)
-            b.setStyleSheet('QPushButton{border-radius:16px;padding:7px 16px;min-height:18px}')
+            b.setStyleSheet('QPushButton{border-radius:13px;padding:4px 16px;font-size:12px;min-height:18px;border:1px solid #d9dee3;background:#f1f3f5}'
+                            'QPushButton:hover{background:#e8ebee}')
             row.addWidget(b)
-        v.addLayout(row)
+        row.insertStretch(0, 1); row.addStretch(1); v.addLayout(row)
         return w
 
     def start_over(self):

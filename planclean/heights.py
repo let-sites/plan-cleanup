@@ -86,3 +86,72 @@ def transfer(words, plan_rooms, room_names, offset):
                 if math.hypot(r[1] - x, r[2] - y) < 90: room = r
         out.append((text, x, y, room))
     return out
+
+
+# ---- Finding the floor plan sheet by its drawing ------------------------------------------------------
+# Room names alone can't line up a small option area (one room, or none). The walls can: the floor plan
+# and the electrical plan are drawn from the same CAD, so the area's lines sit over the floor plan's own.
+
+def _strokes(paths):
+    return [p for p in paths if max(p['rect'].width, p['rect'].height) > 12]
+
+def _blurred(paths, region, scale):
+    import cv2, numpy as np
+    from .vec import raster
+    return cv2.GaussianBlur(raster(paths, region, scale).astype(np.float32), (0, 0), 1.5)
+
+def _match(o, e):
+    """Best place for e in o, skipping flat spots (blank paper matches anything)."""
+    import cv2, numpy as np
+    if o.shape[0] < e.shape[0] or o.shape[1] < e.shape[1] or e.std() < 1: return 0.0, (0, 0)
+    r = cv2.matchTemplate(o, e, cv2.TM_CCOEFF_NORMED)
+    h, w = e.shape
+    box = lambda a: cv2.boxFilter(a, -1, (w, h), normalize=True, anchor=(0, 0), borderType=cv2.BORDER_CONSTANT)
+    m1, m2 = box(o), box(o * o)
+    sd = np.sqrt(np.maximum(m2 - m1 * m1, 0))[:r.shape[0], :r.shape[1]]
+    r[(sd < 0.5 * e.std()) | ~np.isfinite(r)] = 0
+    _, s, _, loc = cv2.minMaxLoc(r)
+    return float(s), loc
+
+def find_heights(area_paths, region, sheets, progress=lambda m: None, min_score=0.45, inset=24.0):
+    """Look through the other sheets for the one whose drawing matches this area and that has ceiling heights
+    there. sheets: [(key, page)]. Returns (key, words, (dx, dy), score) or None. dx, dy move that sheet onto
+    this one."""
+    from .vec import page_text
+    mine = _strokes(area_paths)
+    if len(mine) < 5: return None
+    e = _blurred(mine, region, 0.5)
+    matches = []
+    for n, (key, page) in enumerate(sheets):
+        progress(f'Looking for the floor plan ({n + 1} of {len(sheets)} sheets)')
+        typed = ocr.typed_words(page_text(page), page.rotation)
+        if len(typed) >= 20 and not any(is_height(w['n'].upper()) for w in typed): continue   # typed, and no heights on it
+        r = page.rect if page.rotation % 180 == 0 else page.mediabox
+        full = (r.x0, r.y0, r.x1, r.y1)
+        paths = page.get_drawings()
+        s, loc = _match(_blurred(_strokes(paths), full, 0.5), e)
+        if s >= min_score:
+            matches.append((s, key, page, paths, typed, (region[0] - (full[0] + loc[0] / 0.5), region[1] - (full[1] + loc[1] / 0.5))))
+    matches.sort(key=lambda m: -m[0])
+    best = None
+    for s, key, page, paths, words, (dx, dy) in matches[:5]:
+        if best is not None and s < best[3] - 0.01: break
+        if len(words) < 20:            # letters drawn as lines: read just the matching part of that sheet
+            progress('Reading the ceiling heights')
+            oreg = (region[0] - dx, region[1] - dy, region[2] - dx, region[3] - dy)
+            letters = [p for p in paths if not is_filled(p) and max(p['rect'].width, p['rect'].height) < 30
+                       and p['rect'].x0 >= oreg[0] and p['rect'].x1 <= oreg[2] and p['rect'].y0 >= oreg[1] and p['rect'].y1 <= oreg[3]]
+            words = words + ocr.read_words(letters, oreg, page.rotation)
+        inside = [w for w in words if is_height(w['n'].upper()) and region[0] + inset <= w['cx'] + dx <= region[2] - inset
+                  and region[1] + inset <= w['cy'] + dy <= region[3] - inset]
+        if not inside: continue
+        if best is None or len(inside) > best[4]: best = (key, words, (dx, dy), s, len(inside), paths)
+    if best is None: return None
+    key, words, (dx, dy), s, _, paths = best
+    # then to the point: the same match at full size, just around that spot
+    reach = 6
+    oreg = (region[0] - dx - reach, region[1] - dy - reach, region[2] - dx + reach, region[3] - dy + reach)
+    near = _strokes([p for p in paths if p['rect'].x1 >= oreg[0] and p['rect'].x0 <= oreg[2] and p['rect'].y1 >= oreg[1] and p['rect'].y0 <= oreg[3]])
+    s2, loc = _match(_blurred(near, oreg, 1.0), _blurred(mine, region, 1.0))
+    if s2 > 0.3: dx, dy = region[0] - (oreg[0] + loc[0]), region[1] - (oreg[1] + loc[1])
+    return key, words, (dx, dy), s

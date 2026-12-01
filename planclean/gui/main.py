@@ -1,6 +1,6 @@
 """Plan Cleanup main window."""
 from __future__ import annotations
-import os, sys, math, traceback, tempfile
+import os, re, sys, math, traceback, tempfile
 from pathlib import Path
 import pymupdf
 from PySide6.QtCore import Qt, QThread, Signal, QObject, QPointF, QRectF, QTimer, QSize
@@ -529,8 +529,8 @@ class MainWindow(QMainWindow):
         b.clicked.connect(self.start_over); row.addWidget(b)
         more = QPushButton('More ▾'); more.setStyleSheet('QPushButton::menu-indicator{width:0;image:none}'); mm = QMenu(more)
         mm.addAction('Redraw box', self.redraw_box)
-        self.heights_btn = mm.addAction('Ceiling heights from another sheet…', self.heights_from_sheet)
-        self.heights_btn.setToolTip('Copy the ceiling heights from the floor plan sheet, lined up by the room names')
+        self.heights_btn = mm.addAction('Ceiling heights from the floor plan', self.heights_from_sheet)
+        self.heights_btn.setToolTip('Finds the floor plan sheet that matches this area and copies its ceiling heights across')
         mm.addSeparator(); mm.addAction('Teach this Builder…', self.open_teach)
         mm.addAction('Show what was removed', lambda: self.removed_act.trigger())
         more.setMenu(mm); row.addWidget(more); v.addLayout(row)
@@ -1690,9 +1690,35 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage('Flagged. Click the next spot to flag, or Esc when you\'re done. ⌘Z to undo.')
 
     def heights_from_sheet(self):
-        if not self.result or self.result.stats.get('kind') == 'elevation': return
+        """Find the floor plan by its drawing: the sheet whose walls match this area and that has ceiling heights there."""
+        if not self.result or self.result.stats.get('kind') == 'elevation' or not self.region: return
         others = [sh for sh in self.sheets if sh is not self.sheet and sh.kind == 'pdf']
         if not others: QMessageBox.information(self, 'Ceiling heights', 'Add the floor plan to this plan first (File ▸ Add files to this plan…).'); return
+        from planclean import heights
+        from planclean.vec import in_region
+        page, reg = self.sheet.page, tuple(self.region)
+        def work(prog):
+            mine = [p for p in page.get_drawings() if in_region(p, reg)]
+            return heights.find_heights(mine, reg, [(k, sh.page) for k, sh in enumerate(others)], prog)
+        def done(r):
+            if r is None:
+                b = QMessageBox.question(self, 'Ceiling heights',
+                    'Couldn\'t find ceiling heights for this area on the other sheets in this plan. (Porches and patios often don\'t have one.)\n\n'
+                    'If the floor plan isn\'t in this plan yet, add it (File ▸ Add files to this plan…) and try again.\n\n'
+                    'Pick the sheet yourself instead? (It lines them up by the room names.)', QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+                if b == QMessageBox.Yes: self._heights_pick(others)
+                return
+            k, words, off, _ = r; sh = others[k]
+            x0, y0, x1, y1 = reg; m = 24.0      # a height near the edge of the box belongs to a room cut off by it
+            res = self.result
+            rooms = [(t.lines[0], *res.to_page(t.x, t.y)) for t in res.texts if t.kind == 'room' and t.lines]
+            found = [f for f in heights.transfer(words, rooms, self.profile.room_names if self.profile else {}, off)
+                     if x0 + m <= f[1] <= x1 - m and y0 + m <= f[2] <= y1 - m]
+            self._add_heights(found, sh, exact=True)
+        run_in_thread(self, work, done, 'Looking for the ceiling heights…')
+
+    def _heights_pick(self, others):
+        """The old way: you say which sheet, and they're lined up by the room names both sheets share."""
         labels = [sh.label for sh in others]
         last = getattr(self, '_heights_sheet', None)
         choice, ok = QInputDialog.getItem(self, 'Ceiling heights', 'Which sheet shows the ceiling heights for this floor?', labels,
@@ -1719,6 +1745,13 @@ class MainWindow(QMainWindow):
         off = heights.refine(mine, self.region, sh.page.get_drawings(), est, walls)
         x0, y0, x1, y1 = self.region
         found = [f for f in heights.transfer(words, rooms, names, off) if x0 <= f[1] <= x1 and y0 <= f[2] <= y1]
+        self._add_heights(found, sh)
+
+    def _add_heights(self, found, sh, exact=False):
+        """found: [(text, x, y, room or None)] in page points. exact: the sheets were lined up by the drawing,
+        so a height with no room name can stay right where it was."""
+        from planclean.heights import is_height
+        res = self.result
         if not found:
             QMessageBox.information(self, 'Ceiling heights', f'No ceiling heights on {sh.label} for this part of the plan.'); return
         self._snap()
@@ -1726,24 +1759,59 @@ class MainWindow(QMainWindow):
         for t in res.texts:
             if t.kind == 'room' and t.lines: room_text[(t.lines[0], *res.to_page(t.x, t.y))] = t
         gap = (self.settings.text_height_room + self.settings.text_height_note) * 0.75 + 1.0
-        n = 0; under = {}
+        def room_above(x, y):        # on the floor plan the height sits just under its room's name
+            near = [k for k in room_text if abs(k[1] - x) < 70 and -12 < y - k[2] < 50]
+            return min(near, key=lambda k: math.hypot(k[1] - x, k[2] - y)) if near else None
+        import numpy as np
+        from planclean.heights import HEIGHT
+        segs = [(res.to_page(*p), res.to_page(*q)) for role, pts, _ in res.lines if role == 'wall' for p, q in zip(pts, pts[1:])]
+        A = np.array([s_[0] for s_ in segs] or np.zeros((0, 2)), float); B = np.array([s_[1] for s_ in segs] or np.zeros((0, 2)), float)
+        def walled(p, q):            # a wall between two spots: they're in different rooms
+            if not len(A): return False
+            p, q = np.array(p, float), np.array(q, float)
+            cr = lambda o, a, b: (a[..., 0] - o[..., 0]) * (b[..., 1] - o[..., 1]) - (a[..., 1] - o[..., 1]) * (b[..., 0] - o[..., 0])
+            d1, d2 = cr(A, B, p), cr(A, B, q); d3, d4 = cr(p, q, A), cr(p, q, B)
+            return bool(np.any((d1 * d2 < 0) & (d3 * d4 < 0)))
+        value = lambda n: re.sub(r'[^0-9]', '', HEIGHT.search(n.upper()).group(0)) if HEIGHT.search(n.upper()) else n
+        def already(text, x, y, rt):
+            """The same height in the same room (nothing but open floor between them)."""
+            for t in res.texts:
+                n = ' '.join(t.lines)
+                if t.kind != 'note' or not is_height(n.upper()) or value(n) != value(text): continue
+                px, py = res.to_page(t.x, t.y)
+                if math.hypot(px - x, py - y) < 70 or (math.hypot(px - x, py - y) < 170 and not walled((px, py), (x, y))): return True
+                if rt is not None and abs(t.x - rt.x) < 60 and 0 < rt.y - t.y < gap * 3: return True
+            return False
+        had = any(t.kind == 'note' and is_height(' '.join(t.lines).upper()) for t in res.texts)
+        n = 0; placed = 0; under = {}
         for text, x, y, room in found:
+            room = room if room in room_text else room_above(x, y)
             rt = room_text.get(room) if room else None
+            if already(text, x, y, rt): continue
             if rt is not None:
                 k = under.get(id(rt), 0); under[id(rt)] = k + 1
                 X, Y = rt.x, rt.y - gap - k * self.settings.text_height_note * 1.4; review = ''
             else:
-                X, Y = self._to_drawing(x, y); review = 'Ceiling height: check where it landed'
-            if any(t.kind == 'note' and ' '.join(t.lines) == text and math.hypot(t.x - X, t.y - Y) < 24 for t in res.texts): continue
+                X, Y = self._to_drawing(x, y); placed += 1
+                review = ('Ceiling height: check where it landed' if not exact else
+                          'Ceiling height from the floor plan: delete it if this room already shows one' if had else '')
             res.texts.append(Text('note', [text], X, Y, review=review)); n += 1
         self.draw_result(); self.fill_review(); self._update_heights_btn()
-        self.statusBar().showMessage(f'Added {n} ceiling height{"s" if n != 1 else ""} from {sh.label}. ⌘Z to undo.', 8000)
+        if n == 0:
+            if self._undo: self._undo.pop(); self._update_undo_btn()     # nothing changed: nothing to undo
+            QMessageBox.information(self, 'Ceiling heights', f'Found {len(found)} ceiling height{"s" if len(found) != 1 else ""} on {sh.label} '
+                                    'for this area, but they\'re all here already. Nothing new to add.'); return
+        msg = f'Added {n} ceiling height{"s" if n != 1 else ""} from {sh.label}.'
+        if n - placed: msg += f'\n\n{n - placed} went under {"their room names" if n - placed > 1 else "its room name"}.'
+        if placed: msg += (f'\n\n{placed} had no room name here, so {"they sit" if placed > 1 else "it sits"} where {"they were" if placed > 1 else "it was"} on that sheet'
+                           + ('.' if exact and not had else ': check them in Review.' if placed > 1 else ': check it in Review.'))
+        if len(found) > n: msg += f'\n\n{len(found) - n} {"were" if len(found) - n > 1 else "was"} already here.'
+        QMessageBox.information(self, 'Ceiling heights', msg + '\n\n⌘Z undoes it.')
 
     def _update_heights_btn(self):
         """The builder's own sheet already has ceiling heights: nothing to copy."""
         from planclean.heights import is_height
-        has = bool(self.result) and any(t.kind == 'note' and is_height(' '.join(t.lines).upper()) for t in self.result.texts)
-        self.heights_btn.setEnabled(bool(self.result) and self.result.stats.get('kind') != 'elevation' and not has)
+        self.heights_btn.setEnabled(bool(self.result) and self.result.stats.get('kind') != 'elevation')   # repeats are skipped
 
     def rotate_sel(self, step=1):
         """Turn the selected symbol a quarter turn (step 1 clockwise, -1 the other way)."""

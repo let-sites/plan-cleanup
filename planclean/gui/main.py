@@ -333,6 +333,7 @@ class MainWindow(QMainWindow):
         act(m, 'Builder Settings…', self.manage_builders, tip='See every builder; change what to show, rename, archive or delete')
         self.teach_act = act(m, 'Teach this Builder…', self.open_teach, QKeySequence('Ctrl+T'), tip='All of this builder\'s taught symbols, to check, change or delete')
         m = mb.addMenu('Help')
+        act(m, 'Tutorial', self.start_tour, tip='A step-by-step tour of Plan Cleanup')
         act(m, 'Report a Problem…', self.report_problem, tip='Send the admin what went wrong, with a picture of the screen and the sheet')
         self.reports_act = act(m, 'Open Reports Folder', self.open_reports, tip='Problems your team reported')
         act(m, 'About Plan Cleanup', self.about, None, QAction.AboutRole)
@@ -522,6 +523,10 @@ class MainWindow(QMainWindow):
                           f'<b>Plan Cleanup {__version__}</b> ({self.build_info()})<br><br>'
                           f'{"Admin: teaches builders and publishes updates." if self.admin() else "Builders are set up by the admin."}<br>'
                           f'Team folder: {team if team else "not set (Settings ▸ General)"}')
+
+    def start_tour(self, then=None):
+        from .tour import Tour
+        self._tour = Tour(self, on_done=then)
 
     def report_problem(self):
         """A folder in the team's Reports: what they wrote, a picture of the window, and the sheet with their box."""
@@ -2349,7 +2354,14 @@ def main():
     from . import style; style.apply(app)
     w = MainWindow(); w.showMaximized()          # fill the screen (not macOS full-screen mode)
     if len(sys.argv) > 1: w.load(sys.argv[1:])
-    else: QTimer.singleShot(200, w.new_cleanup)    # start with the New cleanup window
+    else:
+        from planclean.profile import config_dir
+        seen = config_dir() / 'tutorial_seen'
+        if not seen.exists():                       # first launch: the tour, then the New cleanup window
+            try: seen.write_text('1')
+            except Exception: pass
+            QTimer.singleShot(400, lambda: w.start_tour(then=w.new_cleanup))
+        else: QTimer.singleShot(200, w.new_cleanup)    # start with the New cleanup window
     QTimer.singleShot(100, w.show_update_note)     # 'updated to …: what's new', once
     sys.exit(app.exec())
 

@@ -194,6 +194,7 @@ class MainWindow(QMainWindow):
         self.view = SheetView(); self.setCentralWidget(self.view)
         QApplication.instance().installEventFilter(self)          # Space to move around works from anywhere in the window
         self.view.regionDrawn.connect(self.on_region); self.view.clicked.connect(self.on_teach_click); self.view.itemPicked.connect(self.on_pick)
+        self.view.noteSelected.connect(lambda o: self.on_pick(o, ask=False)); self.view.noteEdit.connect(lambda o: (self.on_pick(o, ask=False), self.edit_note(o)))
         self.view.emptyClicked.connect(self.on_line_click)
         self.view.doneClicked.connect(lambda n: self.plan and n < len(self.plan.items) and self.open_item(n))
         self.view.exampleMoved.connect(self.example_moved); self.view.examplePicked.connect(self.example_picked)
@@ -468,7 +469,7 @@ class MainWindow(QMainWindow):
         self.save_profile()
         self.view.remove_ex_marker(); self._picked_ex = None
         self.close_teach()
-        if self.result: msg = 'Saved. Click Redo clean to clean this area again with the symbols you taught.'
+        if self.result: msg = 'Saved. Click Redo Clean to clean this area again with the symbols you taught.'
         elif self.region: msg = 'Saved. Click Clean up this plan when you\'re ready.'
         else: msg = 'Saved.'
         self.statusBar().showMessage(msg, 8000)
@@ -478,9 +479,6 @@ class MainWindow(QMainWindow):
         v.addWidget(self._step(2, 'Check it and add it to the plan', 'Anything the app wasn\'t sure about is in <span style="color:#d00000">red</span> and listed below. '
                                'Click an item to jump to it, then change its type, delete it, or mark it as right. '
                                'To get rid of an extra line or arrow, click it on the plan and press Delete.'))
-        def section(t):
-            l = QLabel(t.upper()); l.setStyleSheet('color:#7a8794;font-size:11px;font-weight:700;letter-spacing:1px;margin-top:6px'); v.addWidget(l)
-        section('This area')
         # what the area is, on one line: Electrical plan · Main (· which elevation, when the plan has more than one)
         row = QHBoxLayout()
         self.area_type = QComboBox(); self.area_type.addItems(AREA_TYPES); self.area_type.setToolTip('What this area is on the master template'); row.addWidget(self.area_type, 3)
@@ -494,7 +492,6 @@ class MainWindow(QMainWindow):
         self.elev_cb = QComboBox(); self.elev_cb.setToolTip('Which elevation\'s box it goes in on the master template. '
                      'Include the elevation name in your box and it\'s picked for you.'); row.addWidget(self.elev_cb, 2); v.addLayout(row)
         self.area_type.currentTextChanged.connect(lambda t: self.level_cb.setVisible(t == 'Electrical plan'))
-        section('Check')
         self.summary = QLabel(''); self.summary.setWordWrap(True); v.addWidget(self.summary)
         self.summary.setProperty('kind', 'muted')
         self.show_removed = QCheckBox('Show what was removed (faded red)'); self.show_removed.toggled.connect(self.draw_result); self.show_removed.hide()   # state only: View ▸ Show what was removed (X)
@@ -514,7 +511,6 @@ class MainWindow(QMainWindow):
         b.clicked.connect(lambda: self.rotate_sel(1)); row.addWidget(b)
         b = QPushButton('Looks right'); b.clicked.connect(self.ok_sel); row.addWidget(b); sv.addLayout(row)
         self.sel_box.hide(); v.addWidget(self.sel_box)
-        section('Add')
         from PySide6.QtWidgets import QGridLayout
         grid = QGridLayout(); grid.setSpacing(6)
         self.sym_btn = QPushButton('Add Symbol'); self.sym_btn.setToolTip('For one it missed: click it on the plan, then pick what it is (it learns it, too)')
@@ -532,21 +528,21 @@ class MainWindow(QMainWindow):
                                                  for k, b in (('symbol', self.sym_btn), ('note', self.note_btn), ('flag', self.flag_btn))])
         v.addLayout(grid)
         v.addSpacing(6)
-        self.add_btn = _big('Add to plan', primary=True); self.add_btn.clicked.connect(self.add_to_plan); v.addWidget(self.add_btn)
+        self.add_btn = _big('Add to Plan', primary=True); self.add_btn.clicked.connect(self.add_to_plan); v.addWidget(self.add_btn)
         self.add_hint = QLabel('Then box the next area. When you\'re done, click <b>Export DWG</b> at the top right.'); self.add_hint.setProperty('kind', 'muted')
         self.add_hint.setWordWrap(True); v.addWidget(self.add_hint)
         # starting this area over: less often, so smaller, under the main button
-        row = QHBoxLayout(); row.addStretch(1)
-        for txt, fn, tip in (('Redo clean', self.start_over, 'Run the cleanup again on the same box (after an update, say). Your changes to this area are lost.'),
-                             ('Redraw box', self.redraw_box, 'Box this area again: it keeps its spot in the plan and its name')):
-            b = QPushButton(txt); b.setToolTip(tip); b.clicked.connect(fn); b.setFlat(True); b.setCursor(Qt.PointingHandCursor)
-            b.setStyleSheet('QPushButton{color:#2f7fb0;border:none;background:transparent;padding:2px 8px;text-decoration:underline}')
+        row = QHBoxLayout()
+        for txt, fn, tip in (('Redo Clean', self.start_over, 'Run the cleanup again on the same box (after an update, say). Your changes to this area are lost.'),
+                             ('Redraw Box', self.redraw_box, 'Box this area again: it keeps its spot in the plan and its name')):
+            b = QPushButton(txt); b.setToolTip(tip); b.clicked.connect(fn); b.setCursor(Qt.PointingHandCursor)
+            b.setStyleSheet('QPushButton{border-radius:16px;padding:7px 16px;min-height:18px}')
             row.addWidget(b)
-        row.addStretch(1); v.addLayout(row)
+        v.addLayout(row)
         return w
 
     def start_over(self):
-        if QMessageBox.question(self, 'Redo clean', 'Run the cleanup again on the same box?\n\nAny changes you made in the review will be lost.') == QMessageBox.Yes:
+        if QMessageBox.question(self, 'Redo Clean', 'Run the cleanup again on the same box?\n\nAny changes you made in the review will be lost.') == QMessageBox.Yes:
             self.run_clean()
 
     def redraw_box(self):
@@ -692,7 +688,7 @@ class MainWindow(QMainWindow):
         self.view.focus_region(True)
         self.on_cleaned(res)
         self._mark_where()
-        self.statusBar().showMessage(f'Redoing area {i + 1}. Fix it up, then click Update in plan. Redraw the box to clean it again.')
+        self.statusBar().showMessage(f'Redoing area {i + 1}. Fix it up, then click Update in Plan. Redraw Box to clean it again.')
 
     def eventFilter(self, obj, e):
         """Hold Space to move the sheet around, wherever the keyboard is (the sheet list, a button), not just over the plan."""
@@ -1208,7 +1204,7 @@ class MainWindow(QMainWindow):
         self._update_heights_btn()
         QTimer.singleShot(300, lambda r=res: self.check_scale(r))
         QTimer.singleShot(0, self.view.fit)            # zoom to the box you drew
-        self.add_btn.setText('Update in plan' if self.editing is not None else 'Add to plan')
+        self.add_btn.setText('Update in Plan' if self.editing is not None else 'Add to Plan')
         elev = res.stats.get('kind') == 'elevation'
         if self.editing is not None and self.plan and is_elev(self.plan.items[self.editing].area_type) == elev: guess = self.plan.items[self.editing].area_type
         elif elev: guess = 'Interior elevation' if is_elev(self.area_type.currentText()) and 'Interior' in self.area_type.currentText() else 'Exterior elevation'
@@ -1278,7 +1274,7 @@ class MainWindow(QMainWindow):
         if not on: self.statusBar().showMessage('Removed lines hidden.', 3000)
         elif not self.result: self.statusBar().showMessage('Clean an area first, then X shows what the cleanup took off.', 5000)
         elif not getattr(self.result, 'original', None):
-            self.statusBar().showMessage('This area was saved before the app kept what it removed. Redo clean to see it.', 8000)
+            self.statusBar().showMessage('This area was saved before the app kept what it removed. Redo Clean to see it.', 8000)
         else: self.statusBar().showMessage('Showing what was removed in faded red. X again hides it.', 5000)
 
     def _show_corner(self, on):
@@ -1563,7 +1559,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f'Selected: {sym_label(obj.cls)} (match {obj.score:.2f}) {" ".join(obj.mods)}')
         else:
             x, y = self._view_pt(obj.x, obj.y); self.highlight(x, y, zoom)
-            self.statusBar().showMessage(f'Selected {"flag" if obj.kind == "flag" else "note"}: {" ".join(obj.lines)}. Click it again to edit or delete it, or use the buttons.')
+            self.statusBar().showMessage(f'Selected {"flag" if obj.kind == "flag" else "note"}: {" ".join(obj.lines)}. Drag to move it, double-click to edit or delete it.')
             if ask: self.edit_note(obj)
 
     def edit_note(self, obj):

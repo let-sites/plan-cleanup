@@ -17,6 +17,8 @@ class SheetView(QGraphicsView):
     examplePicked = Signal(str)              # a taught symbol's marker clicked
     exampleResized = Signal(str, int)        # +1 bigger, -1 smaller
     arrowKey = Signal(int, bool)
+    noteSelected = Signal(object)            # a plain click on a note: select it (drag to move)
+    noteEdit = Signal(object)                # a double-click on a note: edit it
     symbolMoved = Signal(object, QPointF)    # a symbol dragged in the review: how far, in view units
     exampleSized = Signal(str, float, float) # a taught symbol's box edge dragged: new half width and height, in view units
     itemPicked = Signal(object)
@@ -118,8 +120,18 @@ class SheetView(QGraphicsView):
         target = self.region_item if (self.region_item is not None and (self.mode == 'review' or getattr(self, 'focused', False))) else self.page_item
         if target is not None: self.fitInView(target, Qt.KeepAspectRatio)
 
+    def _obj_at(self, pos):
+        """What's under the mouse that stands for something (a symbol or a note), skipping the selection outline."""
+        for cand in self.items(pos):
+            while cand is not None and cand.data(0) is None: cand = cand.parentItem()
+            if cand is not None: return cand.data(0)
+        return None
+
     def mouseDoubleClickEvent(self, e):
         # double-click zooms in on that spot (Shift + double-click zooms out)
+        if self.mode == 'review' and e.button() == Qt.LeftButton:
+            obj = self._obj_at(e.position().toPoint())
+            if obj is not None and hasattr(obj, 'lines'): self.noteEdit.emit(obj); return     # double-click a note: edit it
         if self.mode in ('box', 'pan', 'review') and e.button() == Qt.LeftButton:
             self.zoom(0.5 if e.modifiers() & Qt.ShiftModifier else 2.0, e.position()); return
         super().mouseDoubleClickEvent(e)
@@ -176,12 +188,8 @@ class SheetView(QGraphicsView):
         if self.mode == 'place' and e.button() == Qt.LeftButton:
             self.clicked.emit(p); return
         if self.mode == 'review' and e.button() == Qt.LeftButton:
-            it = None
-            for cand in self.items(e.position().toPoint()):        # the top item that stands for something (not the selection outline)
-                while cand is not None and cand.data(0) is None: cand = cand.parentItem()
-                if cand is not None: it = cand; break
-            if it is not None:
-                obj = it.data(0)
+            obj = self._obj_at(e.position().toPoint())
+            if obj is not None:
                 if hasattr(obj, 'cls'): self._sdrag = [obj, p, None]          # a symbol: may be dragged somewhere else
                 elif hasattr(obj, 'lines'): self._sdrag = [obj, p, None]; return   # a note: picked (to edit) on release, unless it's dragged
                 self.itemPicked.emit(obj); return
@@ -222,7 +230,7 @@ class SheetView(QGraphicsView):
         if getattr(self, '_sdrag', None) is not None:
             obj, start, items = self._sdrag; self._sdrag = None; self.set_mode(self.mode)
             if items is not None: self.symbolMoved.emit(obj, self.mapToScene(e.position().toPoint()) - start)
-            elif not hasattr(obj, 'cls'): self.itemPicked.emit(obj)          # a plain click on a note: edit it
+            elif not hasattr(obj, 'cls'): self.noteSelected.emit(obj)        # a plain click on a note: select it
             return
         if self._drag is not None:
             m, start, pos0, moved = self._drag; self._drag = None

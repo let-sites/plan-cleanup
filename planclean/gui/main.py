@@ -55,6 +55,13 @@ def area_name(it):
     if it.elevation: what += f' ({it.elevation})'
     return f'{where} - {what}' if where else what
 
+def _scale_k(text):
+    """'SCALE: 1/4" = 1'-0"' -> 48 (building inches per paper inch), or 0."""
+    m = re.search(r'SCALE:?\s*(\d+)/(\d+)', text.upper())
+    if not m or not int(m.group(1)): return 0
+    k = round(12 * int(m.group(2)) / int(m.group(1)))
+    return k if k in [v for _, v in SCALES] else 0
+
 SCALES = [('1/4" = 1\'-0"', 48), ('1/8" = 1\'-0"', 96), ('3/16" = 1\'-0"', 64), ('3/8" = 1\'-0"', 32), ('1/2" = 1\'-0"', 24)]
 
 
@@ -282,9 +289,6 @@ class MainWindow(QMainWindow):
         act(m, 'Zoom in', lambda: self.view.zoom(1.25), QKeySequence.ZoomIn)
         act(m, 'Zoom out', lambda: self.view.zoom(0.8), QKeySequence.ZoomOut)
         act(m, 'Show original on/off', lambda: self.orig_btn.isVisible() and self.orig_btn.toggle())
-        self.removed_act = act(m, 'Show what was removed', self._toggle_removed, 'X',
-                               tip='Show what the cleanup took off, in faded red, to check nothing went that should stay')
-        self.removed_act.setCheckable(True)
         m = mb.addMenu('Builders')
         act(m, 'Builders and what they show…', self.manage_builders, tip='See every builder; change what to show, rename, archive or delete')
         act(m, 'Teach this Builder…', self.open_teach, QKeySequence('Ctrl+T'), tip='All of this builder\'s taught symbols, to check, change or delete')
@@ -383,6 +387,12 @@ class MainWindow(QMainWindow):
         self.mode_cb.addItem('an elevation', 'elevation')
         self.mode_cb.setToolTip('An elevation is recognised by its title (FRONT ELEVATION...). Pick it yourself if the title isn\'t in your box.')
         row.addWidget(self.mode_cb, 1); v.addLayout(row)
+        row = QHBoxLayout(); row.addWidget(QLabel('Scale'))
+        self.scale_area = QComboBox(); self.scale_area.addItem('From the sheet', 0)
+        for n, k in SCALES: self.scale_area.addItem(n, k)
+        self.scale_area.setToolTip('Read from the SCALE note inside your box. With no note there, the builder\'s usual scale is used. '
+                                   'Pick one to set it for this area yourself.')
+        row.addWidget(self.scale_area, 1); v.addLayout(row)
         self.clean_btn = _big('Clean up this area', primary=True); self.clean_btn.setEnabled(False)
         self.clean_btn.clicked.connect(self.clean_clicked); v.addWidget(self.clean_btn)
         self.prog = QWidget(); pv = QVBoxLayout(self.prog); pv.setContentsMargins(0, 8, 0, 0)
@@ -523,7 +533,7 @@ class MainWindow(QMainWindow):
         self.flag_btn = QPushButton('⚑ Flag'); self.flag_btn.setToolTip('Mark something to fix later in CAD (F): click the spot, then type what. '
                                                                        'It goes in the numbered CHECK list in the DWG, which never prints')
         self.flag_btn.clicked.connect(self.start_place_flag); grid.addWidget(self.flag_btn, 1, 1)
-        self.heights_btn = QPushButton('Add Clg. Heights'); self.heights_btn.clicked.connect(self.heights_from_sheet)
+        self.heights_btn = QPushButton('Ceiling Heights'); self.heights_btn.clicked.connect(self.heights_from_sheet)
         self.heights_btn.setToolTip('Finds the floor plan sheet that matches this area and copies its ceiling heights across')
         grid.addWidget(self.heights_btn, 1, 0)
         for b in (self.sym_btn, self.note_btn, self.flag_btn): b.setCheckable(True)
@@ -821,6 +831,7 @@ class MainWindow(QMainWindow):
 
     def on_region(self, rect: QRectF):
         self.region = self.sheet.region_from_view(rect); self.view.set_mode('pan'); self.teacher = None
+        if hasattr(self, 'scale_area'): self.scale_area.setCurrentIndex(0)      # a new box: its scale from the sheet again
 
         if self.profile and self.sheet.kind == 'pdf' and not self.profile.pen_roles:
             paths = [p for p in self.sheet.page.get_drawings() if in_region(p, self.region)]
@@ -1164,6 +1175,10 @@ class MainWindow(QMainWindow):
         prof = self.profile
         self.view.focus_region(True)
         if self.sheet.kind == 'pdf':
+            k = self._area_scale()
+            if k and round(prof.inches_per_pt * 72) != k:      # this area's own scale: the builder's setting stays as it is
+                import copy as _copy
+                prof = _copy.copy(prof); prof.inches_per_pt = k / 72
             mode = mode or self.mode_cb.currentData()
             if not prof.symbols and mode != 'elevation': QMessageBox.information(self, 'Builder setup', 'Teach this builder at least one symbol first (Teach symbols…).'); return
             self.run_pdf_job(self.sheet.doc.name, self.sheet.index, self.region, prof, mode); return
@@ -1184,7 +1199,9 @@ class MainWindow(QMainWindow):
         def tick():
             for kind, payload in job.poll():
                 if kind == 'progress': state['step'] = payload
-                elif kind == 'done': stop(); self.on_cleaned(attach_to_page(payload, prof, region)); return
+                elif kind == 'done':
+                    stop(); payload.stats['inches_per_pt'] = prof.inches_per_pt      # the scale it was cleaned at, kept with it
+                    self.on_cleaned(attach_to_page(payload, prof, region)); return
                 elif kind == 'failed': stop(); self.view.focus_region(False); QMessageBox.critical(self, 'Something went wrong', str(payload)[-2000:]); return
             self.prog_lbl.setText(f"<b>Cleaning…</b> {state['step']} ({int(job.elapsed())} s)")
             self.statusBar().showMessage(f"Cleaning: {state['step']}")
@@ -1227,23 +1244,43 @@ class MainWindow(QMainWindow):
         self.level_cb.setCurrentIndex(LEVELS.index(lv) if lv in LEVELS else level_rank(res))
         show = self.area_type.currentText() == 'Electrical plan'; self.level_lbl.setVisible(show); self.level_cb.setVisible(show)
 
+    def _K(self):
+        """Building inches per page point for the area on screen (the scale it was cleaned at)."""
+        return (self.result.stats.get('inches_per_pt') if self.result is not None else None) or self.profile.inches_per_pt
+
+    def _area_scale(self):
+        """The scale to clean this area at (building inches per paper inch, 48 for 1/4"), or 0 for the builder's own.
+        From the sheet: the SCALE note in the box when it's typed text (a note drawn as lines is read during the clean)."""
+        k = self.scale_area.currentData() if hasattr(self, 'scale_area') else 0
+        if k: return k
+        if getattr(self, '_scale_seen', None) and self._scale_seen[0] == (getattr(self.sheet, 'index', 0), tuple(self.region or ())):
+            return self._scale_seen[1]
+        try:
+            from planclean.vec import page_text
+            x0, y0, x1, y1 = self.region
+            for l in page_text(self.sheet.page):
+                b = l['bbox']
+                if x0 <= (b[0] + b[2]) / 2 <= x1 and y0 <= (b[1] + b[3]) / 2 <= y1:
+                    k = _scale_k(l['text'])
+                    if k: return k
+        except Exception: pass
+        return 0
+
     def check_scale(self, res):
-        """The sheet's own SCALE note against the builder's drawing scale: offer to switch when they differ."""
-        import re as _re
-        if not (self.profile and res is self.result): return
+        """From the sheet: a SCALE note read off the drawn letters that differs from the scale it was cleaned at
+        cleans it again at the sheet's scale (once). The builder's own setting isn't changed."""
+        if not (self.profile and res is self.result) or self.sheet is None or self.sheet.kind != 'pdf': return
+        if hasattr(self, 'scale_area') and self.scale_area.currentData(): return          # you picked the scale
+        used = round(res.stats.get('inches_per_pt', self.profile.inches_per_pt) * 72)
         for t in res.texts:
-            m = _re.search(r'SCALE:?\s*(\d+)/(\d+)', ' '.join(t.lines))
-            if not m: continue
-            a, b = int(m.group(1)), int(m.group(2))
-            if not a: continue
-            k = round(12 * b / a)                       # inches of building per inch of paper (1/4" -> 48)
-            cur = round(self.profile.inches_per_pt * 72)
-            if k == cur or k not in [v for _, v in SCALES]: return
-            name = next(n for n, v in SCALES if v == k); now = next((n for n, v in SCALES if v == cur), f'{cur}')
-            r = QMessageBox.question(self, 'Drawing scale', f'This sheet says SCALE {a}/{b}" = 1\'-0", but {self.profile.name} is set to {now}.\n\n'
-                                     f'Switch {self.profile.name} to {name} and clean this area again?')
-            if r == QMessageBox.Yes:
-                self.profile.inches_per_pt = k / 72; self._save_quietly(); self.after_profile_change(); self.run_clean()
+            k = _scale_k(' '.join(t.lines))
+            if not k: continue
+            key = (getattr(self.sheet, 'index', 0), tuple(self.region or ()))
+            if k != used and getattr(self, '_scale_seen', None) != (key, k):
+                self._scale_seen = (key, k)
+                name = next(n for n, v in SCALES if v == k)
+                self.statusBar().showMessage(f'This sheet says {name}: cleaning it again at that scale…', 8000)
+                self.run_clean(); return
             return
 
     def area_type_changed(self, _=None):
@@ -1273,14 +1310,6 @@ class MainWindow(QMainWindow):
             if n.upper() not in ('PLAN', 'ELECTRICAL', 'ELECTRICAL PLAN'):
                 self.plan.elevations.append(n); self.plan.save(); self.elev_cb.addItem(n, n); return n
         return ''
-
-    def _toggle_removed(self):
-        on = self.removed_act.isChecked(); self.show_removed.setChecked(on)
-        if not on: self.statusBar().showMessage('Removed lines hidden.', 3000)
-        elif not self.result: self.statusBar().showMessage('Clean an area first, then X shows what the cleanup took off.', 5000)
-        elif not getattr(self.result, 'original', None):
-            self.statusBar().showMessage('This area was saved before the app kept what it removed. Redo Clean to see it.', 8000)
-        else: self.statusBar().showMessage('Showing what was removed in faded red. X again hides it.', 5000)
 
     def _show_corner(self, on):
         """The Undo and Show original buttons over the cleaned plan."""
@@ -1662,7 +1691,7 @@ class MainWindow(QMainWindow):
         s = Sym(cls=cls, x=X, y=Y, src=(x, y), review='Added by hand: check its turn, then Looks right', added=True)
         fw = self._face_wall(x, y)
         if fw:                                   # sit it on the nearest wall, facing into the room
-            d, (ux, uy) = fw; s.dx, s.dy = ux, -uy; s.wall = d * self.profile.inches_per_pt
+            d, (ux, uy) = fw; s.dx, s.dy = ux, -uy; s.wall = d * self._K()
         self.result.symbols.append(s)
         if ex is not None:
             self.profile.symbols.append(ex); self._example_row(ex); self._save_quietly()
@@ -1674,7 +1703,7 @@ class MainWindow(QMainWindow):
         if not (self.profile and self.sheet and self.sheet.kind == 'pdf' and self.region): return None
         from planclean.vec import pen_key, polylines, in_region, is_filled
         from planclean.engine import paired_walls
-        K = self.profile.inches_per_pt; reach = reach_in / K
+        K = self._K(); reach = reach_in / K
         box = (x - reach, y - reach, x + reach, y + reach)
         near = [p for p in self.sheet.page.get_drawings() if p['rect'].x1 >= box[0] and p['rect'].x0 <= box[2]
                 and p['rect'].y1 >= box[1] and p['rect'].y0 <= box[3] and not is_filled(p)]

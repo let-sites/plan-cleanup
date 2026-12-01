@@ -523,7 +523,19 @@ class MainWindow(QMainWindow):
                           f'<b>Plan Cleanup {__version__}</b> ({self.build_info()})<br><br>'
                           f'{"Admin: teaches builders and publishes updates." if self.admin() else "Builders are set up by the admin."}<br>'
                           f'Team folder: {team if team else "not set (Settings ▸ General)"}<br><br>'
-                          f'Last update check: {self._last_check()}')
+                          f'Last update check: {self._last_check()}<br><br>'
+                          f'<span style="color:#6b7a86;font-size:11px">{self._libs()}</span>')
+
+    def _libs(self):
+        """The versions that change results (the text reader most of all), so two computers can be compared."""
+        import platform
+        from importlib import metadata
+        out = [f'Python {platform.python_version()} {platform.machine()}']
+        for n in ('numpy', 'opencv-python-headless', 'opencv-python', 'onnxruntime', 'rapidocr-onnxruntime', 'rapidocr',
+                  'pymupdf', 'PySide6', 'shapely', 'pyclipper', 'ezdxf'):
+            try: out.append(f'{n} {metadata.version(n)}')
+            except Exception: pass
+        return ', '.join(out)
 
     def _last_check(self):
         try:

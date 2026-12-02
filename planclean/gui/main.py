@@ -803,8 +803,12 @@ class MainWindow(QMainWindow):
         self.heights_btn = QPushButton('Ceiling Heights'); self.heights_btn.clicked.connect(self.heights_from_sheet)
         self.heights_btn.setToolTip('Finds the floor plan sheet that matches this area and copies its ceiling heights across')
         grid.addWidget(self.heights_btn, 1, 0)
+        self.copy_btn = QPushButton('Copy Electrical From…'); self.copy_btn.clicked.connect(self.copy_electrical_from)
+        self.copy_btn.setToolTip('For a blank plan: copies the symbols, wires and notes from a cleaned plan of the same house and level '
+                                 '(another elevation), lined up by the walls')
+        grid.addWidget(self.copy_btn, 2, 0, 1, 2)
         for b in (self.sym_btn, self.note_btn, self.flag_btn): b.setCheckable(True)
-        for b in (self.sym_btn, self.note_btn, self.flag_btn, self.heights_btn): b.setProperty('round', True)
+        for b in (self.sym_btn, self.note_btn, self.flag_btn, self.heights_btn, self.copy_btn): b.setProperty('round', True)
         self.view.modeChanged.connect(lambda m: [b.setChecked(m == 'place' and getattr(self, '_placing', '') == k)
                                                  for k, b in (('symbol', self.sym_btn), ('note', self.note_btn), ('flag', self.flag_btn))])
         v.addLayout(grid)
@@ -2258,6 +2262,49 @@ class MainWindow(QMainWindow):
         if exact and had and placed: msg += ' The area already had some heights, so the new ones are in Review to check for repeats.'
         if len(found) > n: msg += f'\n\n{len(found) - n} {"were" if len(found) - n > 1 else "was"} already here.'
         QMessageBox.information(self, 'Ceiling heights', msg + '\n\n⌘Z undoes it.')
+
+    def copy_electrical_from(self):
+        """Pick a cleaned plan of the same house and level (another elevation) and copy its electrical onto this one."""
+        if not self.result or self.result.stats.get('kind') == 'elevation':
+            QMessageBox.information(self, 'Copy Electrical', 'Clean the blank plan first, then copy the electrical onto it.'); return
+        rows = []                                  # (shown name, plan, item)
+        here = self.plan
+        if here:
+            for i, it in enumerate(here.items):
+                if i != self.editing and not is_elev(it.area_type): rows.append((area_name(it), here, it))
+        for name, folder, _, builder in Plan.list_saved():
+            if here and Path(folder) == Path(here.folder): continue
+            if self.profile and builder and builder != self.profile.name: continue
+            try: p = Plan.load(folder)
+            except Exception: continue
+            rows += [(f'{name} ▸ {area_name(it)}', p, it) for it in p.items if not is_elev(it.area_type)]
+        if not rows:
+            QMessageBox.information(self, 'Copy Electrical', 'There are no cleaned-up plans to copy from yet. Clean and add the electrical plan first.'); return
+        d = QDialog(self); d.setWindowTitle('Copy Electrical From'); v = QVBoxLayout(d)
+        v.addWidget(QLabel('<b>Copy the electrical from which cleaned-up plan?</b><br>Pick the same level of the same house.'))
+        lst = QListWidget()
+        for name, _, _ in rows: lst.addItem(name)
+        lst.setCurrentRow(0); lst.setMinimumWidth(460); lst.setMinimumHeight(240); v.addWidget(lst)
+        lst.itemDoubleClicked.connect(lambda _: d.accept())
+        bb = QDialogButtonBox(); go = bb.addButton('Copy', QDialogButtonBox.AcceptRole); go.setProperty('kind', 'primary')
+        bb.addButton(QDialogButtonBox.Cancel); bb.accepted.connect(d.accept); bb.rejected.connect(d.reject); v.addWidget(bb)
+        if d.exec() != QDialog.Accepted or lst.currentRow() < 0: return
+        name, p, it = rows[lst.currentRow()]
+        try: src = p.result(it)
+        except Exception as e: QMessageBox.warning(self, 'Copy Electrical', f'Could not read that plan:\n{e}'); return
+        from planclean.copyelec import copy_electrical
+        self._snap()
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try: r = copy_electrical(src, self.result, area_name(it))
+        finally: QApplication.restoreOverrideCursor()
+        res = self.result
+        self.summary.setText(f'{len(res.symbols)} symbols, {sum(1 for t in res.texts if t.kind == "room")} room names, '
+                             f'{sum(1 for t in res.texts if t.kind == "note")} notes')
+        self.draw_result(); self.fill_review(); self._update_undo_btn()
+        msg = f'Copied {r["symbols"]} symbols, {r["wires"]} wires and {r["notes"]} notes from {name}.'
+        if r['check']: msg += f'\n\n{r["check"]} symbol{"s are" if r["check"] != 1 else " is"} in Needs a Look: {"their walls are" if r["check"] != 1 else "its wall is"} different on this plan.'
+        if r['fit'] < 0.6: msg += f'\n\nOnly {int(r["fit"] * 100)}% of the walls lined up. Check that it\'s the same house and level.'
+        QMessageBox.information(self, 'Copy Electrical', msg + '\n\n⌘Z undoes it.')
 
     def _update_heights_btn(self):
         """The builder's own sheet already has ceiling heights: nothing to copy."""

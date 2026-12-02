@@ -106,8 +106,8 @@ class BuilderOptions(QWidget):
         self.det = QCheckBox('Smoke and smoke/CO detectors'); self.det.setChecked(profile.detectors); v.addWidget(self.det)
         self.fan = QCheckBox('Exhaust fans (and their wires)'); self.fan.setChecked(profile.exhaust_fans); v.addWidget(self.fan)
         self.opt = QCheckBox('Optional items labeled OPT. (like an OPT. PRE-WIRE fan)'); self.opt.setChecked(getattr(profile, 'optional_items', False)); v.addWidget(self.opt)
-        self.disk = QCheckBox('Ceiling lights marked DISK become disk lights'); self.disk.setChecked(getattr(profile, 'disk_from_label', True)); v.addWidget(self.disk)
-        self.disk.setToolTip('Off: a ceiling light stays a ceiling light (pre-wire block) even with DISK written beside it')
+        self.disk = QCheckBox('Use Disk Light blocks (off: disk lights get the ceiling light pre-wire block)'); self.disk.setChecked(getattr(profile, 'disk_from_label', True)); v.addWidget(self.disk)
+        self.disk.setToolTip('Off: the builder\'s disk light symbol, and a ceiling light with DISK written beside it, both become a ceiling light pre-wire')
         # notes deleted during review are left off from then on: list them so a mistake can be undone
         from planclean.profile import DEFAULT_DROP
         self.learned = [p for p in profile.drop_labels if p not in DEFAULT_DROP]

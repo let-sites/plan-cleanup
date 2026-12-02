@@ -516,6 +516,8 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             h['cls'] = 'wall_light' if d < lim else 'ceiling_light'
         if h['cls'] == 'ceiling_light' and 'DISK' in h['mods'] and getattr(profile, 'disk_from_label', True):
             h['cls'] = 'disk_light'
+        if h['cls'] == 'disk_light' and not getattr(profile, 'disk_from_label', True):
+            h['cls'] = 'ceiling_light'        # this builder's disk lights all get the ceiling light pre-wire block
         # A wall symbol labelled 220V is a 220/240V outlet (its three lines can read as a wall light).
         if h['cls'] in ('outlet', 'wall_light', 'ceiling_light') and ('220' in h['mods'] or '240' in h['mods']):
             h['cls'] = 'outlet_240'

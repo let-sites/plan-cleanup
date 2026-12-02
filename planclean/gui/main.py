@@ -901,12 +901,13 @@ class MainWindow(QMainWindow):
         moved = {}
         for f in missing:
             if f in moved: continue
-            box = QMessageBox(self); box.setWindowTitle('File Moved'); box.setIcon(QMessageBox.Warning)
-            box.setText(f'This file isn\'t where it was:\n{f}\n\nThe areas you already cleaned are still in the plan. '
-                        'Find the file to show its sheets again.')
-            find = box.addButton('Find File…', QMessageBox.AcceptRole); box.addButton('Skip', QMessageBox.RejectRole)
-            box.setDefaultButton(find); box.exec()
-            if box.clickedButton() is not find: continue
+            box = QDialog(self); box.setWindowTitle('File Moved'); v = QVBoxLayout(box)
+            msg = QLabel(f'<b>This file isn\'t where it was:</b><br>{Path(f).name}<br><span style="color:#777">{Path(f).parent}</span>'
+                         '<br><br>The areas you already cleaned are still in the plan. Find the file to show its sheets again.')
+            msg.setWordWrap(True); msg.setMinimumWidth(460); msg.setTextInteractionFlags(Qt.TextSelectableByMouse); v.addWidget(msg)
+            bb = QDialogButtonBox(); find = bb.addButton('Find File…', QDialogButtonBox.AcceptRole); find.setProperty('kind', 'primary')
+            bb.addButton('Skip', QDialogButtonBox.RejectRole); bb.accepted.connect(box.accept); bb.rejected.connect(box.reject); v.addWidget(bb)
+            if box.exec() != QDialog.Accepted: continue
             ext = Path(f).suffix.lower() or '.pdf'
             new, _ = QFileDialog.getOpenFileName(self, f'Where is {Path(f).name} now?', '', f'Plans (*{ext} *.pdf *.dwg)')
             if not new: continue

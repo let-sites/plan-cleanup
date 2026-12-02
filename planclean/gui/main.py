@@ -889,13 +889,36 @@ class MainWindow(QMainWindow):
         try: plan = Plan.load(folder)
         except Exception as e: QMessageBox.warning(self, 'Open plan', f'Could not open that plan:\n{e}'); return
         missing = [f for f in plan.files if not Path(f).exists()]
-        if missing:
-            QMessageBox.warning(self, 'Files moved', 'These files aren\'t where they were, so their sheets aren\'t shown. '
-                                'The areas you already cleaned are still in the plan.\n\n' + '\n'.join(missing) +
-                                '\n\nUse Add files… to add them again from their new place.')
+        if missing: self._find_moved(plan, missing)
         self.plan = plan
         if plan.builder and plan.builder in self.settings.list_profiles(): self.set_builder(plan.builder)
         self.load([f for f in plan.files if Path(f).exists()]); self.fill_items()
+
+    def _find_moved(self, plan, missing):
+        """A builder's PDF was moved or renamed: let the user point to where it is now. Other missing files
+        that sit in that same new folder under their old names are found with it."""
+        moved = {}
+        for f in missing:
+            if f in moved: continue
+            box = QMessageBox(self); box.setWindowTitle('File Moved'); box.setIcon(QMessageBox.Warning)
+            box.setText(f'This file isn\'t where it was:\n{f}\n\nThe areas you already cleaned are still in the plan. '
+                        'Find the file to show its sheets again.')
+            find = box.addButton('Find File…', QMessageBox.AcceptRole); box.addButton('Skip', QMessageBox.RejectRole)
+            box.setDefaultButton(find); box.exec()
+            if box.clickedButton() is not find: continue
+            ext = Path(f).suffix.lower() or '.pdf'
+            new, _ = QFileDialog.getOpenFileName(self, f'Where is {Path(f).name} now?', '', f'Plans (*{ext} *.pdf *.dwg)')
+            if not new: continue
+            moved[f] = new
+            for g in missing:                       # the rest of the plan's files often moved with it
+                cand = Path(new).parent / Path(g).name
+                if g not in moved and cand.exists(): moved[g] = str(cand)
+        if not moved: return
+        plan.files = [moved.get(f, f) for f in plan.files]
+        for it in plan.items:
+            if it.file in moved: it.file = moved[it.file]
+        try: plan.save()
+        except Exception: pass
 
     def add_files(self):
         if not self.plan: self.new_cleanup(); return
@@ -982,7 +1005,12 @@ class MainWindow(QMainWindow):
         it = self.plan.items[i]; si = self._sheet_index(it.file, it.page)
         if it.kind == 'pdf' and not self.profile: QMessageBox.information(self, 'Redo area', 'Choose the builder first (New plan).'); return
         if si < 0:
-            QMessageBox.information(self, 'Redo area', f'The file this area came from isn\'t in the plan any more:\n{it.file}\n\nUse Add files… to add it again.'); return
+            if not Path(it.file).exists():
+                self._find_moved(self.plan, [it.file]); keep = self.pages.currentRow()
+                self.load([f for f in self.plan.files if Path(f).exists()], max(keep, 0)); self.fill_items()
+                it = self.plan.items[i]; si = self._sheet_index(it.file, it.page)
+            if si < 0:
+                QMessageBox.information(self, 'Redo area', f'The file this area came from isn\'t in the plan any more:\n{it.file}\n\nUse Add files… to add it again.'); return
         self.pages.setCurrentRow(si); self.on_page(si)
         self.region = tuple(it.region); self.editing = i
         self.view.show_done([])                 # just this cleaned area, fit to the window: no boxes

@@ -86,10 +86,15 @@ class Plan:
         d = json.loads((Path(folder) / 'plan.json').read_text())
         items = [PlanItem(**{k: v for k, v in it.items() if k in PlanItem.__dataclass_fields__}) for it in d.get('items', [])]
         for it in items: it.region = tuple(it.region)
+        # an elevation named by its letter alone ('A') is Elevation A
+        full = lambda e: f'Elevation {e.strip().upper()}' if isinstance(e, str) and re.fullmatch(r'\s*[A-Za-z]\s*', e) else e
+        for it in items: it.elevation = full(it.elevation)
+        d['elevations'] = [full(e) for e in d.get('elevations', [])]
+        d['file_elevations'] = {f: full(e) for f, e in (d.get('file_elevations') or {}).items()}
         return Plan(name=d.get('name', Path(folder).name), builder=d.get('builder', ''), files=d.get('files', []),
                     dwg_path=d.get('dwg_path', ''), template=d.get('template', ''), project=d.get('project', ''),
-                    elevations=d.get('elevations', []), items=items, folder=str(folder),
-                    file_elevations=d.get('file_elevations', {}) or {})
+                    elevations=d['elevations'], items=items, folder=str(folder),
+                    file_elevations=d['file_elevations'])
 
     def save(self):
         d = asdict(self); d.pop('folder')

@@ -66,6 +66,21 @@ def _scale_k(text):
 SCALES = [('1/4" = 1\'-0"', 48), ('1/8" = 1\'-0"', 96), ('3/16" = 1\'-0"', 64), ('3/8" = 1\'-0"', 32), ('1/2" = 1\'-0"', 24)]
 
 
+def with_elevation(res, elev):
+    """A copy of an option whose sheet title ends with its elevation: 'OPT. BED 4 W/ BATH 3 (MODERN)'."""
+    import copy as _copy
+    out = _copy.copy(res); out.texts = [_copy.copy(t) for t in res.texts]
+    tag = f'({elev.strip().upper()})'
+    titles = [t for t in out.texts if t.kind == 'title']
+    if titles:
+        t = titles[0]; t.lines = list(t.lines)
+        if t.lines and not t.lines[-1].upper().endswith(tag): t.lines[-1] = f'{t.lines[-1]} {tag}'
+    else:
+        pts = [v for _, q, _ in res.lines for v in q]
+        if pts: out.texts.append(Text('title', [f'OPTION {tag}'], sum(v[0] for v in pts) / len(pts), min(v[1] for v in pts)))
+    return out
+
+
 def upright(res, item):
     """An elevation on a sideways sheet comes out of the cleanup sideways: turn it the way it reads on screen."""
     if item.kind != 'pdf': return res
@@ -259,10 +274,13 @@ class MainWindow(QMainWindow):
                                     '#origbtn:hover{background:#edf3f7}'
                                     '#origbtn:checked{background:#4a90b8;border-color:#4a90b8;color:white}')
         self.orig_btn.toggled.connect(self._orig_toggled)
-        self.undo_btn = QPushButton('↶  Undo'); self.undo_btn.setObjectName('undobtn'); self.undo_btn.setToolTip('Undo the last change  (⌘Z)')
+        from .icons import undo_icon
+        self.undo_btn = QPushButton(); self.undo_btn.setObjectName('undobtn'); self.undo_btn.setToolTip('Undo  (⌘Z)')
+        ic = undo_icon(22); ic.addPixmap(undo_icon(22, '#b8c2ca').pixmap(22, 22), QIcon.Disabled)
+        self.undo_btn.setIcon(ic); self.undo_btn.setIconSize(QSize(22, 22))
         self.undo_btn.setCursor(Qt.PointingHandCursor); self.undo_btn.clicked.connect(self.undo)
-        self.undo_btn.setStyleSheet('#undobtn{background:white;border:1px solid #c9d3db;border-radius:8px;padding:8px 16px;'
-                                    'font-size:14px;font-weight:600;color:#1f2a33}#undobtn:hover{background:#edf3f7}#undobtn:disabled{color:#b8c2ca}')
+        self.undo_btn.setStyleSheet('#undobtn{background:white;border:1px solid #c9d3db;border-radius:8px;padding:2px 12px}'
+                                    '#undobtn:hover{background:#edf3f7}')
         corner = QWidget(); ch = QHBoxLayout(corner); ch.setContentsMargins(0, 0, 0, 0); ch.setSpacing(8)
         ch.addWidget(self.undo_btn); ch.addWidget(self.orig_btn); self._corner = corner
         self.undo_btn.setFixedHeight(self.orig_btn.sizeHint().height())
@@ -1160,7 +1178,11 @@ class MainWindow(QMainWindow):
         for n in (self.plan.elevations if self.plan else []):
             if re.search(r'(?<![A-Z])' + re.escape(n.upper()) + r'(?![A-Z])', stem): return n
         m = re.search(r'(?:ELEV(?:ATION)?\.?\s*|[-_ ])([A-H])$', stem)
-        return m.group(1) if m else ''
+        if not m: return ''
+        letter = f'Elevation {m.group(1)}'
+        for n in (self.plan.elevations if self.plan else []):      # 'A' typed earlier is the same elevation
+            if n.upper() in (m.group(1), letter.upper()): return n if n.upper() != m.group(1) else letter
+        return letter
 
     def ask_file_elevations(self, files=None):
         """Which elevation each of the plan's PDFs is for: every area cleaned from it (options too) goes with that elevation."""
@@ -1182,8 +1204,10 @@ class MainWindow(QMainWindow):
         v.addLayout(form)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel); bb.accepted.connect(d.accept); bb.rejected.connect(d.reject); v.addWidget(bb)
         if d.exec() != QDialog.Accepted: return
+        import re
         for f, cb in combos.items():
             n = cb.currentText().strip()
+            if re.fullmatch(r'[A-Za-z]', n): n = f'Elevation {n.upper()}'          # 'A' is saved as Elevation A
             if n and n.upper() not in [e.upper() for e in self.plan.elevations]: self.plan.elevations.append(n)
             n = next((e for e in self.plan.elevations if e.upper() == n.upper()), n)
             if n: self.plan.file_elevations[f] = n
@@ -1665,7 +1689,7 @@ class MainWindow(QMainWindow):
         if elev:
             self.summary.setText(f'Elevation: {res.stats.get("removed", 0)} notes, dimensions and leaders taken off. Click Show original to compare.')
         self.elev_cb.clear(); self.elev_cb.addItem('Elevation: not set', '')
-        for n in (self.plan.elevations if self.plan else []): self.elev_cb.addItem(f'Elevation: {n}', n)
+        for n in (self.plan.elevations if self.plan else []): self.elev_cb.addItem(n if n.upper().startswith('ELEV') else f'Elevation: {n}', n)
         if self.editing is not None and self.plan: ev = self.plan.items[self.editing].elevation
         else: ev = (self.plan.file_elevations.get(getattr(self.sheet, 'path', ''), '') if self.plan else '') or self.guess_elevation(res)
         i = self.elev_cb.findData(ev); self.elev_cb.setCurrentIndex(max(i, 0))
@@ -2595,7 +2619,13 @@ class MainWindow(QMainWindow):
                 # an area left as a plan whose title says OPT. is an option all the same
                 opt = [it.area_type == 'Option' or (not it.elevation and is_option(r)) for r, it in zip(results, items)]
                 plans = [(r, it.elevation, it.level) for r, it, o in zip(results, items, opt) if not o]
-                opts = [r for r, o in zip(results, opt) if o]
+                opts = [(r, it.elevation) for r, it, o in zip(results, items, opt) if o]
+                if len(self.plan.elevations) > 1:
+                    # options of several elevations share the Options box: grouped by elevation, each title saying which
+                    order = [e.upper() for e in self.plan.elevations]
+                    opts.sort(key=lambda p: order.index(p[1].upper()) if p[1] and p[1].upper() in order else len(order))
+                    opts = [with_elevation(r, e) if e else r for r, e in opts]
+                else: opts = [r for r, _ in opts]
                 res, spill = on_board(board, plans, opts, self.settings.text_height_title, self.plan.project, self.plan.name, self.plan.elevations)
                 if spill:      # more plans than boxes: they go above the board
                     extra = dxfout._moved_clear_of(combine(spill, self.settings.text_height_title), base)

@@ -67,19 +67,27 @@ class SheetView(QGraphicsView):
         self.modeChanged.emit(mode)
 
     def _zoom_buttons(self):
-        """Rotate, zoom out, zoom in and Fit: separate buttons in the plan's corner, like Undo and Show original."""
-        from PySide6.QtWidgets import QWidget, QHBoxLayout, QPushButton
+        """Rotate, zoom out, zoom in and Fit in one bar in the plan's corner, with a thin line between each."""
+        from PySide6.QtWidgets import QWidget, QHBoxLayout, QToolButton, QFrame
+        from PySide6.QtCore import QSize
+        from .icons import rotate_icon
         w = QWidget(self); w.setObjectName('zoombar')
-        w.setStyleSheet('QPushButton{background:white;border:1px solid #c9d3db;border-radius:8px;padding:0 14px;'
-                        'font-size:14px;font-weight:600;color:#1f2a33;min-height:36px;max-height:36px}'
-                        'QPushButton:hover{background:#edf3f7}'
-                        'QPushButton#zsq{font-size:20px;padding:0;min-width:36px;max-width:36px}')
-        h = QHBoxLayout(w); h.setContentsMargins(0, 0, 0, 0); h.setSpacing(8)
-        for text, tip, fn, sq in (('↻  Rotate', 'Turn this page a quarter turn (right-click a page in Sheets to rotate them all)', self.rotateRequested.emit, False),
-                                  ('−', 'Zoom out', lambda: self.zoom(0.8), True), ('+', 'Zoom in', lambda: self.zoom(1.25), True),
-                                  ('Fit', 'Show the whole sheet', self.fit, False)):
-            b = QPushButton(text); b.setToolTip(tip); b.clicked.connect(fn); b.setCursor(Qt.PointingHandCursor)
-            if sq: b.setObjectName('zsq')
+        w.setStyleSheet('#zoombar{background:white;border:1px solid #c9d3db;border-radius:8px}'
+                        'QToolButton{border:none;min-width:34px;min-height:32px;padding:0 6px;font-size:18px;font-weight:600;color:#1f2a33}'
+                        'QToolButton#fit{font-size:13px;padding:0 10px}'
+                        'QToolButton:hover{background:#edf3f7;border-radius:6px}'
+                        'QFrame#sep{color:#dfe3e7}')
+        h = QHBoxLayout(w); h.setContentsMargins(3, 2, 3, 2); h.setSpacing(2)
+        items = (('', 'Turn this page a quarter turn (right-click a page in Sheets to rotate them all)', self.rotateRequested.emit),
+                 ('−', 'Zoom out', lambda: self.zoom(0.8)), ('+', 'Zoom in', lambda: self.zoom(1.25)),
+                 ('Fit', 'Show the whole sheet', self.fit))
+        for k, (text, tip, fn) in enumerate(items):
+            if k:
+                sep = QFrame(); sep.setObjectName('sep'); sep.setFrameShape(QFrame.VLine); sep.setFixedHeight(20); h.addWidget(sep)
+            b = QToolButton(); b.setToolTip(tip); b.clicked.connect(fn); b.setCursor(Qt.PointingHandCursor)
+            if text: b.setText(text)
+            else: b.setIcon(rotate_icon(22)); b.setIconSize(QSize(22, 22))
+            if text == 'Fit': b.setObjectName('fit')
             h.addWidget(b)
         w.adjustSize(); self._zb = w
 

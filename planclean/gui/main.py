@@ -66,6 +66,9 @@ def _scale_k(text):
 SCALES = [('1/4" = 1\'-0"', 48), ('1/8" = 1\'-0"', 96), ('3/16" = 1\'-0"', 64), ('3/8" = 1\'-0"', 32), ('1/2" = 1\'-0"', 24)]
 
 
+ALL_ELEVATIONS = 'All Elevations'     # an option that goes with every elevation (asked once, not at every save)
+
+
 def with_elevation(res, elev):
     """A copy of an option whose sheet title ends with its elevation: 'OPT. BED 4 W/ BATH 3 (MODERN)'."""
     import copy as _copy
@@ -1690,6 +1693,7 @@ class MainWindow(QMainWindow):
             self.summary.setText(f'Elevation: {res.stats.get("removed", 0)} notes, dimensions and leaders taken off. Click Show original to compare.')
         self.elev_cb.clear(); self.elev_cb.addItem('Elevation: not set', '')
         for n in (self.plan.elevations if self.plan else []): self.elev_cb.addItem(n if n.upper().startswith('ELEV') else f'Elevation: {n}', n)
+        if self.plan and len(self.plan.elevations) > 1: self.elev_cb.addItem('All Elevations (an option for every one)', ALL_ELEVATIONS)
         if self.editing is not None and self.plan: ev = self.plan.items[self.editing].elevation
         else: ev = (self.plan.file_elevations.get(getattr(self.sheet, 'path', ''), '') if self.plan else '') or self.guess_elevation(res)
         i = self.elev_cb.findData(ev); self.elev_cb.setCurrentIndex(max(i, 0))
@@ -2570,6 +2574,32 @@ class MainWindow(QMainWindow):
             if self.settings.block_library != old: self._lib = None; self._shapes = None
             if self.plan: self.fill_items()
 
+    def ask_missing_elevations(self):
+        """A plan with several elevations: plans and options with none set are asked for before saving, so each
+        goes in the right box (an option can be for every elevation). False: cancelled."""
+        if len(self.plan.elevations) < 2: return True
+        todo = [it for it in self.plan.items if not is_elev(it.area_type) and not it.elevation]
+        if not todo: return True
+        d = QDialog(self); d.setWindowTitle('Set Elevations'); v = QVBoxLayout(d); d.setMinimumWidth(520)
+        lbl = QLabel(f'<b>{len(todo)} area{"s have" if len(todo) != 1 else " has"} no elevation set.</b><br>Pick which elevation each '
+                     'goes with on the DWG. An option for every elevation can stay at All Elevations.')
+        lbl.setWordWrap(True); v.addWidget(lbl)
+        from PySide6.QtWidgets import QFormLayout
+        form = QFormLayout(); combos = []
+        for it in todo:
+            cb = QComboBox(); cb.addItem('All Elevations', ALL_ELEVATIONS) if it.area_type == 'Option' else cb.addItem('Not Set', '')
+            for n in self.plan.elevations: cb.addItem(n, n)
+            fe = self.plan.file_elevations.get(it.file, '')
+            if fe: cb.setCurrentIndex(max(0, cb.findData(fe)))
+            cb.setMinimumWidth(200); form.addRow(area_name(it), cb); combos.append((it, cb))
+        v.addLayout(form)
+        bb = QDialogButtonBox(); go = bb.addButton('Save', QDialogButtonBox.AcceptRole); go.setProperty('kind', 'primary')
+        bb.addButton(QDialogButtonBox.Cancel); bb.accepted.connect(d.accept); bb.rejected.connect(d.reject); v.addWidget(bb)
+        if d.exec() != QDialog.Accepted: return False
+        for it, cb in combos: it.elevation = cb.currentData() or ''
+        self.plan.save(); self.fill_items()
+        return True
+
     def save_plan_dwg(self):
         """Write every area in the plan into one drawing."""
         if self.result is not None:
@@ -2580,6 +2610,7 @@ class MainWindow(QMainWindow):
             if r == QMessageBox.Yes: self.add_to_plan()
         if not (self.plan and self.plan.items):
             QMessageBox.information(self, 'Save drawing', 'Nothing in the plan yet. Clean an area and click Add to plan first.'); return
+        if not self.ask_missing_elevations(): return
         n_plan = sum(1 for it in self.plan.items if it.area_type == 'Electrical plan')
         n_opt = sum(1 for it in self.plan.items if it.area_type == 'Option')
         n_el = sum(1 for it in self.plan.items if is_elev(it.area_type))
@@ -2624,7 +2655,7 @@ class MainWindow(QMainWindow):
                     # options of several elevations share the Options box: grouped by elevation, each title saying which
                     order = [e.upper() for e in self.plan.elevations]
                     opts.sort(key=lambda p: order.index(p[1].upper()) if p[1] and p[1].upper() in order else len(order))
-                    opts = [with_elevation(r, e) if e else r for r, e in opts]
+                    opts = [with_elevation(r, e) if e and e != ALL_ELEVATIONS else r for r, e in opts]
                 else: opts = [r for r, _ in opts]
                 res, spill = on_board(board, plans, opts, self.settings.text_height_title, self.plan.project, self.plan.name, self.plan.elevations)
                 if spill:      # more plans than boxes: they go above the board

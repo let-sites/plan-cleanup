@@ -259,10 +259,10 @@ class MainWindow(QMainWindow):
                                     '#origbtn:hover{background:#edf3f7}'
                                     '#origbtn:checked{background:#4a90b8;border-color:#4a90b8;color:white}')
         self.orig_btn.toggled.connect(self._orig_toggled)
-        self.undo_btn = QPushButton('↶'); self.undo_btn.setObjectName('undobtn'); self.undo_btn.setToolTip('Undo  (⌘Z)')
+        self.undo_btn = QPushButton('↶  Undo'); self.undo_btn.setObjectName('undobtn'); self.undo_btn.setToolTip('Undo the last change  (⌘Z)')
         self.undo_btn.setCursor(Qt.PointingHandCursor); self.undo_btn.clicked.connect(self.undo)
-        self.undo_btn.setStyleSheet('#undobtn{background:white;border:1px solid #c9d3db;border-radius:8px;padding:2px 12px;'
-                                    'font-size:22px;color:#1f2a33}#undobtn:hover{background:#edf3f7}#undobtn:disabled{color:#b8c2ca}')
+        self.undo_btn.setStyleSheet('#undobtn{background:white;border:1px solid #c9d3db;border-radius:8px;padding:8px 16px;'
+                                    'font-size:14px;font-weight:600;color:#1f2a33}#undobtn:hover{background:#edf3f7}#undobtn:disabled{color:#b8c2ca}')
         corner = QWidget(); ch = QHBoxLayout(corner); ch.setContentsMargins(0, 0, 0, 0); ch.setSpacing(8)
         ch.addWidget(self.undo_btn); ch.addWidget(self.orig_btn); self._corner = corner
         self.undo_btn.setFixedHeight(self.orig_btn.sizeHint().height())
@@ -768,8 +768,10 @@ class MainWindow(QMainWindow):
         for cb in (self.level_cb, self.elev_cb if hasattr(self, 'elev_cb') else None):
             if cb is not None: cb.setStyleSheet('QComboBox{font-size:12px;padding:5px 22px 5px 8px}')
         self.for_lbl = QLabel('')
-        self.elev_cb = QComboBox(); self.elev_cb.setToolTip('Which elevation\'s box it goes in on the master template. '
-                     'Include the elevation name in your box and it\'s picked for you.'); row.addWidget(self.elev_cb, 2); v.addLayout(row)
+        self.elev_cb = QComboBox(); self.elev_cb.setToolTip('Which elevation it goes with on the master template. It\'s set from the PDF\'s '
+                     'elevation (right-click a sheet: Set Elevation of This PDF), or from an elevation name inside your box. '
+                     'Not set: a plan goes in the first empty elevation box.')
+        v.addLayout(row); v.addWidget(self.elev_cb)
         self.elev_cb.setStyleSheet('QComboBox{font-size:12px;padding:5px 22px 5px 8px}')
         self.area_type.currentTextChanged.connect(lambda t: self.level_cb.setVisible(t == 'Electrical plan'))
         self.summary = QLabel(''); self.summary.setWordWrap(True); v.addWidget(self.summary)
@@ -883,6 +885,7 @@ class MainWindow(QMainWindow):
         self.plan.save()
         self.set_builder(d.builder_name())
         self.load(d.paths, d.sheet_index); self.fill_items()
+        if len(self.plan.files) > 1: self.ask_file_elevations()
         if self.profile is not None and not (self.profile.symbols or self.profile.dwg_block_map) and self.admin() and self._can_teach():
             QTimer.singleShot(0, self.open_teach)             # a new builder: straight into teaching its symbols
 
@@ -923,6 +926,7 @@ class MainWindow(QMainWindow):
         plan.files = [moved.get(f, f) for f in plan.files]
         for it in plan.items:
             if it.file in moved: it.file = moved[it.file]
+        plan.file_elevations = {moved.get(f, f): e for f, e in plan.file_elevations.items()}
         try: plan.save()
         except Exception: pass
 
@@ -936,6 +940,7 @@ class MainWindow(QMainWindow):
         if not fs: return
         self.plan.add_files(fs); keep = self.pages.currentRow()
         self.load([f for f in self.plan.files if Path(f).exists()], max(keep, 0))
+        if len(self.plan.files) > 1: self.ask_file_elevations([f for f in fs if f in self.plan.files])
 
     def edit_names(self):
         if not self.plan: return
@@ -1124,9 +1129,18 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f'Plan Cleanup {__version__} — {self.plan.name if self.plan else self.file_name}')
         for sh in self.sheets:
             it = QListWidgetItem(sh.label); it.setSizeHint(QSize(160, 34)); self.pages.addItem(it)
+        self._label_sheets()
         self.pages.blockSignals(False)
         if self.sheets: self.pages.setCurrentRow(min(index, len(self.sheets) - 1)); self.pages.setFocus()
         else: self.view.clear_overlay(); self.update_info()
+
+    def _label_sheets(self):
+        """A sheet from a PDF for one elevation says which ('C375-A · Page 3 · A')."""
+        fe = self.plan.file_elevations if self.plan else {}
+        for i, sh in enumerate(self.sheets):
+            e = fe.get(getattr(sh, 'path', None), '')
+            it = self.pages.item(i)
+            if it is not None: it.setText(sh.label + (f'  ·  {e}' if e and not sh.label.upper().endswith(e.upper()) else ''))
 
     def _pages_menu(self, pos):
         row = self.pages.indexAt(pos).row()
@@ -1135,7 +1149,51 @@ class MainWindow(QMainWindow):
         m.addAction('Rotate This Page', lambda: self.rotate_pages([row]))
         same = [i for i, sh in enumerate(self.sheets) if getattr(sh, 'path', None) == self.sheets[row].path]
         m.addAction('Rotate All Pages', lambda: self.rotate_pages(same))
+        if self.plan:
+            m.addSeparator(); m.addAction('Set Elevation of This PDF…', lambda: self.ask_file_elevations([self.sheets[row].path]))
         m.exec(self.pages.mapToGlobal(pos))
+
+    def _guess_file_elevation(self, f):
+        """The elevation a builder's PDF is for, from its name: 'C375-A.pdf' is A, 'Plan 2 Modern.pdf' is Modern."""
+        import re
+        stem = Path(f).stem.upper()
+        for n in (self.plan.elevations if self.plan else []):
+            if re.search(r'(?<![A-Z])' + re.escape(n.upper()) + r'(?![A-Z])', stem): return n
+        m = re.search(r'(?:ELEV(?:ATION)?\.?\s*|[-_ ])([A-H])$', stem)
+        return m.group(1) if m else ''
+
+    def ask_file_elevations(self, files=None):
+        """Which elevation each of the plan's PDFs is for: every area cleaned from it (options too) goes with that elevation."""
+        if not self.plan: return
+        files = [f for f in (files or self.plan.files) if Path(f).suffix.lower() != '.dwg']
+        if not files: return
+        d = QDialog(self); d.setWindowTitle('Elevation of Each PDF'); v = QVBoxLayout(d)
+        v.addWidget(QLabel('<b>Which elevation is each PDF for?</b><br>Everything you clean from a PDF, options too, goes with its '
+                           'elevation on the DWG. Pick one, type a new name, or leave it blank if a PDF has every elevation.'))
+        v.itemAt(v.count() - 1).widget().setWordWrap(True); d.setMinimumWidth(480)
+        from PySide6.QtWidgets import QFormLayout
+        form = QFormLayout(); combos = {}
+        for f in files:
+            cb = QComboBox(); cb.setEditable(True); cb.addItem('')
+            for n in self.plan.elevations: cb.addItem(n)
+            cur = self.plan.file_elevations.get(f) or self._guess_file_elevation(f)
+            cb.setCurrentText(cur); cb.setMinimumWidth(200); combos[f] = cb
+            form.addRow(Path(f).name, cb)
+        v.addLayout(form)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel); bb.accepted.connect(d.accept); bb.rejected.connect(d.reject); v.addWidget(bb)
+        if d.exec() != QDialog.Accepted: return
+        for f, cb in combos.items():
+            n = cb.currentText().strip()
+            if n and n.upper() not in [e.upper() for e in self.plan.elevations]: self.plan.elevations.append(n)
+            n = next((e for e in self.plan.elevations if e.upper() == n.upper()), n)
+            if n: self.plan.file_elevations[f] = n
+            else: self.plan.file_elevations.pop(f, None)
+            for it in self.plan.items:                     # areas already cleaned from it go with it too
+                if it.file == f and not is_elev(it.area_type): it.elevation = n
+        self.plan.save(); keep = self.pages.currentRow()
+        if self.result is None: self.load([f for f in self.plan.files if Path(f).exists()], max(keep, 0))
+        else: self._label_sheets()
+        self.fill_items()
 
     def rotate_pages(self, rows, quarter=90):
         """Turn sideways pages the right way up. The builder's own file isn't touched: the plan keeps a turned copy
@@ -1165,6 +1223,7 @@ class MainWindow(QMainWindow):
             self.plan.files = [str(dest) if f == src else f for f in self.plan.files]
             for it in self.plan.items:
                 if it.file == src: it.file = str(dest)
+            if src in self.plan.file_elevations: self.plan.file_elevations[str(dest)] = self.plan.file_elevations.pop(src)
             self.plan.save()
         self.load(files, keep); self.fill_items()
         self.statusBar().showMessage('Rotated. The builder\'s original file is unchanged.', 5000)
@@ -1605,10 +1664,10 @@ class MainWindow(QMainWindow):
         self.elev_cb.setVisible(not elev and bool(self.plan and len(self.plan.elevations) > 1))
         if elev:
             self.summary.setText(f'Elevation: {res.stats.get("removed", 0)} notes, dimensions and leaders taken off. Click Show original to compare.')
-        self.elev_cb.clear(); self.elev_cb.addItem('first free elevation', '')
-        for n in (self.plan.elevations if self.plan else []): self.elev_cb.addItem(n, n)
+        self.elev_cb.clear(); self.elev_cb.addItem('Elevation: not set', '')
+        for n in (self.plan.elevations if self.plan else []): self.elev_cb.addItem(f'Elevation: {n}', n)
         if self.editing is not None and self.plan: ev = self.plan.items[self.editing].elevation
-        else: ev = self.guess_elevation(res)
+        else: ev = (self.plan.file_elevations.get(getattr(self.sheet, 'path', ''), '') if self.plan else '') or self.guess_elevation(res)
         i = self.elev_cb.findData(ev); self.elev_cb.setCurrentIndex(max(i, 0))
         lv = self.plan.items[self.editing].level if (self.editing is not None and self.plan) else ''
         self.level_cb.setCurrentIndex(LEVELS.index(lv) if lv in LEVELS else level_rank(res))

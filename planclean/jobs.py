@@ -9,8 +9,22 @@ import multiprocessing as mp
 import queue, time, traceback
 
 
+def looks_blank(page, region):
+    """A floor plan with no electrical on it: its sheet is titled FLOOR PLAN, and nothing on it says ELECTRICAL
+    (the title inside the box is read first, then the whole sheet's)."""
+    import re, pymupdf
+    try:
+        inside = page.get_text('text', clip=pymupdf.Rect(*region)).upper()
+        if re.search(r'ELECTRICAL|LIGHTING|POWER PLAN', inside): return False
+        if re.search(r'FLOOR\s+PLAN', inside): return True
+        whole = page.get_text('text').upper()
+        return bool(re.search(r'FLOOR\s+PLAN', whole)) and not re.search(r'ELECTRICAL\s+PLAN|LIGHTING\s+PLAN', whole)
+    except Exception:
+        return False
+
+
 def _clean_pdf_worker(pdf_path, page_index, region, profile, q, mode='auto'):
-    """mode: 'auto' (an elevation is recognised by its title), 'plan' or 'elevation'."""
+    """mode: 'auto' (an elevation or a blank floor plan is recognised by its title), 'plan', 'blank' or 'elevation'."""
     try:
         import pymupdf
         from planclean.engine import clean_pdf
@@ -19,7 +33,7 @@ def _clean_pdf_worker(pdf_path, page_index, region, profile, q, mode='auto'):
         prog = lambda m: q.put(('progress', m))
         if mode == 'auto':
             prog('Is it a plan or an elevation?')
-            mode = 'elevation' if elevation.looks_like_elevation(page, region) else 'plan'
+            mode = 'elevation' if elevation.looks_like_elevation(page, region) else 'blank' if looks_blank(page, region) else 'plan'
         if mode == 'elevation':
             res = elevation.clean_elevation(page, region, profile.inches_per_pt, progress=prog)
         else:

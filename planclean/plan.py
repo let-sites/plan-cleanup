@@ -55,6 +55,7 @@ class Plan:
     project: str = ''            # fills PROJECT NAME on the template
     elevations: list = field(default_factory=list)   # fill the ELEVATION labels, e.g. ['Modern', 'Traditional']
     items: list = field(default_factory=list)
+    file_elevations: dict = field(default_factory=dict)   # a builder PDF per elevation: file -> elevation name
     folder: str = ''
 
     # ----- storage
@@ -87,7 +88,8 @@ class Plan:
         for it in items: it.region = tuple(it.region)
         return Plan(name=d.get('name', Path(folder).name), builder=d.get('builder', ''), files=d.get('files', []),
                     dwg_path=d.get('dwg_path', ''), template=d.get('template', ''), project=d.get('project', ''),
-                    elevations=d.get('elevations', []), items=items, folder=str(folder))
+                    elevations=d.get('elevations', []), items=items, folder=str(folder),
+                    file_elevations=d.get('file_elevations', {}) or {})
 
     def save(self):
         d = asdict(self); d.pop('folder')

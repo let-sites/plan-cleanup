@@ -825,6 +825,7 @@ class MainWindow(QMainWindow):
     # ---------- builders
     def set_builder(self, name):
         self.profile = Profile.load(self.settings.profile_path(name)) if name else None
+        self._profile_mtime = self._profile_file_time()
         self.after_profile_change(); self.update_info()
 
     def after_profile_change(self):
@@ -834,10 +835,21 @@ class MainWindow(QMainWindow):
                 if v == k: self.scale_cb.setCurrentIndex(i)
         self.fill_setup()
 
+    def _profile_file_time(self):
+        try: return Path(self.settings.profile_path(self.profile.name)).stat().st_mtime if self.profile else 0
+        except Exception: return 0
+
+    def _fresh_profile(self):
+        """Builder settings changed from another window (or by the admin, through OneDrive): clean with the new ones."""
+        t = self._profile_file_time()
+        if self.profile and t > getattr(self, '_profile_mtime', 0) + 0.5:
+            try: self.profile = Profile.load(self.settings.profile_path(self.profile.name)); self._profile_mtime = t
+            except Exception: pass
+
     def save_profile(self):
         if not self.profile: QMessageBox.information(self, 'Builder', 'Choose or create a builder first.'); return
         if not self.admin(): return
-        self.profile.save(self.settings.profile_path(self.profile.name))
+        self.profile.save(self.settings.profile_path(self.profile.name)); self._profile_mtime = self._profile_file_time()
         self.statusBar().showMessage(f'Saved builder setup "{self.profile.name}".', 5000)
 
     def on_scale(self, i):
@@ -1425,6 +1437,7 @@ class MainWindow(QMainWindow):
 
     # ---------- clean + review
     def run_clean(self, mode=None):
+        self._fresh_profile()
         if not (self.sheet and self.region and self.profile):
             missing = ('a plan (click New cleanup)' if not self.sheet else 'a builder (click New cleanup)' if not self.profile
                        else 'a box around the plan (drag one on the sheet)')
@@ -2250,7 +2263,7 @@ class MainWindow(QMainWindow):
 
     def _save_quietly(self):
         if not self.admin(): self._update_todo(); return        # an employee's fixes change their plan, not the builder
-        try: self.profile.save(self.settings.profile_path(self.profile.name))
+        try: self.profile.save(self.settings.profile_path(self.profile.name)); self._profile_mtime = self._profile_file_time()
         except Exception: pass
         self._update_todo()
 

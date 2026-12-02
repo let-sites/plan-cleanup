@@ -316,3 +316,38 @@ def on_board(board, plan_results, option_results, title_h=9.0, project='', plan_
     for name, (_, e) in zip(elevations, cols):
         if name.strip(): _set_label(e, name.strip().upper())
     return out, spill
+
+
+# ----- which elevation a builder's PDF or page is for
+def elevation_name(letter_or_name, known=()):
+    """'A' -> 'Elevation A' (or the plan's own name for it, when it has one)."""
+    n = (letter_or_name or '').strip()
+    if not n: return ''
+    full = f'Elevation {n.upper()}' if re.fullmatch(r'[A-Za-z]', n) else n
+    for k in known:
+        if k.upper() in (n.upper(), full.upper()): return k
+    return full
+
+
+def guess_file_elevation(path, known=()):
+    """From a PDF's name: 'C375-A.pdf' is Elevation A, 'Plan 2 Modern.pdf' is Modern (one of the plan's names)."""
+    stem = Path(path).stem.upper()
+    for n in known:
+        if re.search(r'(?<![A-Z])' + re.escape(n.upper()) + r'(?![A-Z])', stem): return n
+    m = re.search(r'(?:ELEV(?:ATION)?\.?\s*|[-_ ])([A-H])$', stem)
+    return elevation_name(m.group(1), known) if m else ''
+
+
+Q = r"""['"‘’“”]"""
+def guess_page_elevation(text, known=()):
+    """From a sheet's own words, when one PDF has every elevation: "1ST LEVEL FLOOR PLAN - 'A'", "ELEVATION 'B'",
+    or one of the plan's elevation names. A sheet that names several (or none) gives ''."""
+    t = ' '.join((text or '').upper().split())
+    found = set()
+    for m in re.finditer(r'(?:PLAN|ELEVATION|ELEV\.?)\s*[-–:]?\s*' + Q + r'([A-H])' + Q, t): found.add(m.group(1))
+    for m in re.finditer(r'\bELEVATION\s+([A-H])\b(?!\s*-?\s*\d)', t): found.add(m.group(1))
+    names = {n for n in known if not re.fullmatch(r'ELEVATION [A-Z]', n.upper())
+             and re.search(r'(?<![A-Z])' + re.escape(n.upper()) + r'(?![A-Z])', t)}
+    if len(found) == 1 and not names: return elevation_name(found.pop(), known)
+    if len(names) == 1 and not found: return names.pop()
+    return ''

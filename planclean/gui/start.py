@@ -7,7 +7,7 @@ from PySide6.QtCore import Qt, QSize, QTimer
 from PySide6.QtGui import QImage, QPixmap, QIcon, QFont
 from PySide6.QtWidgets import (QStackedWidget, QWidget, QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QComboBox, QListWidget,
                                QListWidgetItem, QFileDialog, QInputDialog, QListView, QFrame, QRadioButton, QCheckBox, QButtonGroup,
-                               QDialogButtonBox, QMessageBox, QLineEdit)
+                               QDialogButtonBox, QMessageBox, QLineEdit, QFormLayout)
 from planclean.profile import Profile, safe_name
 from planclean import oda
 
@@ -372,6 +372,10 @@ class StartDialog(QDialog):
         self.name_lbl = QLabel(); self.name_lbl.setAlignment(Qt.AlignCenter); self.name_lbl.setWordWrap(True)
         self.name_lbl.setStyleSheet('border:none;background:transparent;font-weight:700;font-size:17px'); self.name_lbl.hide()
         dv.addWidget(self.name_lbl)
+        # several PDFs (one per elevation): each one's elevation, right beside it
+        self.elev_box = QWidget(); self.elev_box.setStyleSheet('background:transparent'); self.elev_form = QFormLayout(self.elev_box)
+        self.elev_form.setContentsMargins(0, 0, 0, 6); self.elev_box.hide(); self._elev_cbs = {}
+        dv.addWidget(self.elev_box)
         self.file_btn = _big('Choose files…', primary=True); self.file_btn.clicked.connect(self.choose_file)
         self.file_lbl = QLabel('or drag them here'); self.file_lbl.setAlignment(Qt.AlignCenter); self.file_lbl.setStyleSheet('border:none;background:transparent;color:#6b7a86')
         self.clear_btn = QPushButton('Clear'); self.clear_btn.clicked.connect(self.clear_files); self.clear_btn.hide()
@@ -474,7 +478,7 @@ class StartDialog(QDialog):
         if d.exec() == QDialog.Accepted and d.folder: self.open_folder = d.folder; self.accept()
 
     def clear_files(self):
-        self.paths = []; self.path = None; self.name_lbl.hide(); self.file_lbl.show(); self.clear_btn.hide()
+        self.paths = []; self.path = None; self.name_lbl.hide(); self.file_lbl.show(); self.clear_btn.hide(); self._fill_elev_rows()
         self.file_btn.setText('Choose files…'); self.update_state()
 
     def _drop_style(self, active):
@@ -494,12 +498,34 @@ class StartDialog(QDialog):
         self._drop_style(False)
         for f in _plan_urls(e.mimeData()): self.set_file(f)
 
+    def _fill_elev_rows(self):
+        """With more than one file, each gets an Elevation box (guessed from its name: C375-A is Elevation A)."""
+        from planclean.plan import guess_file_elevation
+        while self.elev_form.rowCount(): self.elev_form.removeRow(0)
+        keep = {f: cb.currentText() for f, cb in self._elev_cbs.items()}; self._elev_cbs = {}
+        many = len(self.paths) > 1
+        self.elev_box.setVisible(many); self.name_lbl.setVisible(bool(self.paths) and not many)
+        if not many: return
+        known = [e.strip() for e in self.elevations.text().split(',') if e.strip()]
+        for f in self.paths:
+            cb = QComboBox(); cb.setEditable(True); cb.addItem('')
+            for n in known: cb.addItem(n)
+            cb.setCurrentText(keep.get(f) or guess_file_elevation(f, known)); cb.setMinimumWidth(180)
+            cb.lineEdit().setPlaceholderText('every elevation')
+            lab = QLabel(Path(f).name); lab.setStyleSheet('border:none;background:transparent;font-weight:600')
+            self.elev_form.addRow(lab, cb); self._elev_cbs[f] = cb
+
+    def file_elevations(self):
+        """{file: elevation} as set beside each file ('' when one PDF has every elevation)."""
+        return {f: cb.currentText().strip() for f, cb in self._elev_cbs.items() if cb.currentText().strip()}
+
     def set_file(self, f):
         if f in self.paths: return
         self.paths.append(f); self.path = self.paths[0]
         if not self._named: self.plan_name.setText(Path(self.paths[0]).stem)
         # the file names take the top spot; the button becomes "Add more files…" underneath
         self.name_lbl.setText('<br>'.join(Path(p).name for p in self.paths)); self.name_lbl.show(); self.file_lbl.hide(); self.clear_btn.show()
+        self._fill_elev_rows()
         self.file_btn.setText('Add more files…'); self.file_btn.setProperty('kind', 'big'); self.file_btn.setMinimumHeight(28)
         self.file_btn.style().unpolish(self.file_btn); self.file_btn.style().polish(self.file_btn)
         self.sheets.clear(); self._timer.stop(); self.doc = None

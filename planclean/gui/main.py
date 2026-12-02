@@ -903,10 +903,15 @@ class MainWindow(QMainWindow):
         if d.open_folder: self.open_plan(d.open_folder); return
         self.plan = Plan.create(d.plan_name.text().strip(), d.builder_name(), d.paths)
         self.plan.project = d.project.text().strip(); self.plan.elevations = [e.strip() for e in d.elevations.text().split(',') if e.strip()]
+        from planclean.plan import elevation_name
+        for f, e in d.file_elevations().items():         # set beside each PDF in the New Plan window
+            e = elevation_name(e, self.plan.elevations)
+            if not e: continue
+            if e not in self.plan.elevations: self.plan.elevations.append(e)
+            self.plan.file_elevations[f] = e
         self.plan.save()
         self.set_builder(d.builder_name())
         self.load(d.paths, d.sheet_index); self.fill_items()
-        if len(self.plan.files) > 1: self.ask_file_elevations()
         if self.profile is not None and not (self.profile.symbols or self.profile.dwg_block_map) and self.admin() and self._can_teach():
             QTimer.singleShot(0, self.open_teach)             # a new builder: straight into teaching its symbols
 
@@ -1157,9 +1162,8 @@ class MainWindow(QMainWindow):
 
     def _label_sheets(self):
         """A sheet from a PDF for one elevation says which ('C375-A · Page 3 · A')."""
-        fe = self.plan.file_elevations if self.plan else {}
         for i, sh in enumerate(self.sheets):
-            e = fe.get(getattr(sh, 'path', None), '')
+            e = self.page_elevation(sh)
             it = self.pages.item(i)
             if it is not None: it.setText(sh.label + (f'  ·  {e}' if e and not sh.label.upper().endswith(e.upper()) else ''))
 
@@ -1171,21 +1175,26 @@ class MainWindow(QMainWindow):
         same = [i for i, sh in enumerate(self.sheets) if getattr(sh, 'path', None) == self.sheets[row].path]
         m.addAction('Rotate All Pages', lambda: self.rotate_pages(same))
         if self.plan:
-            m.addSeparator(); m.addAction('Set Elevation of This PDF…', lambda: self.ask_file_elevations([self.sheets[row].path]))
+            if len(self.plan.files) > 1:
+                m.addSeparator(); m.addAction('Set Elevation of This PDF…', lambda: self.ask_file_elevations([self.sheets[row].path]))
         m.exec(self.pages.mapToGlobal(pos))
 
     def _guess_file_elevation(self, f):
-        """The elevation a builder's PDF is for, from its name: 'C375-A.pdf' is A, 'Plan 2 Modern.pdf' is Modern."""
-        import re
-        stem = Path(f).stem.upper()
-        for n in (self.plan.elevations if self.plan else []):
-            if re.search(r'(?<![A-Z])' + re.escape(n.upper()) + r'(?![A-Z])', stem): return n
-        m = re.search(r'(?:ELEV(?:ATION)?\.?\s*|[-_ ])([A-H])$', stem)
-        if not m: return ''
-        letter = f'Elevation {m.group(1)}'
-        for n in (self.plan.elevations if self.plan else []):      # 'A' typed earlier is the same elevation
-            if n.upper() in (m.group(1), letter.upper()): return n if n.upper() != m.group(1) else letter
-        return letter
+        from planclean.plan import guess_file_elevation
+        return guess_file_elevation(f, self.plan.elevations if self.plan else ())
+
+    def _page_key(self, sh):
+        return f'{getattr(sh, "path", "")}#{getattr(sh, "index", 0)}'
+
+    def page_elevation(self, sh):
+        """The elevation a sheet is for: set on the page, else on its PDF, else read from the sheet's title ('' = none)."""
+        if not self.plan or sh is None: return ''
+        fe = self.plan.file_elevations
+        e = fe.get(self._page_key(sh)) or fe.get(getattr(sh, 'path', ''), '')
+        if e or sh.kind != 'pdf': return e if e != '-' else ''
+        from planclean.plan import guess_page_elevation
+        try: return guess_page_elevation(sh.page.get_text(), self.plan.elevations)
+        except Exception: return ''
 
     def ask_file_elevations(self, files=None):
         """Which elevation each of the plan's PDFs is for: every area cleaned from it (options too) goes with that elevation."""
@@ -1210,7 +1219,8 @@ class MainWindow(QMainWindow):
         import re
         for f, cb in combos.items():
             n = cb.currentText().strip()
-            if re.fullmatch(r'[A-Za-z]', n): n = f'Elevation {n.upper()}'          # 'A' is saved as Elevation A
+            from planclean.plan import elevation_name
+            n = elevation_name(n, self.plan.elevations)            # 'A' is saved as Elevation A
             if n and n.upper() not in [e.upper() for e in self.plan.elevations]: self.plan.elevations.append(n)
             n = next((e for e in self.plan.elevations if e.upper() == n.upper()), n)
             if n: self.plan.file_elevations[f] = n
@@ -1695,7 +1705,10 @@ class MainWindow(QMainWindow):
         for n in (self.plan.elevations if self.plan else []): self.elev_cb.addItem(n if n.upper().startswith('ELEV') else f'Elevation: {n}', n)
         if self.plan and len(self.plan.elevations) > 1: self.elev_cb.addItem('All Elevations (an option for every one)', ALL_ELEVATIONS)
         if self.editing is not None and self.plan: ev = self.plan.items[self.editing].elevation
-        else: ev = (self.plan.file_elevations.get(getattr(self.sheet, 'path', ''), '') if self.plan else '') or self.guess_elevation(res)
+        else:
+            ev = self.guess_elevation(res) or self.page_elevation(self.sheet)
+            if ev and self.plan and ev not in self.plan.elevations:     # read off the sheet: a new elevation for this plan
+                self.plan.elevations.append(ev); self.plan.save(); self.elev_cb.insertItem(self.elev_cb.count() - (1 if len(self.plan.elevations) > 2 else 0), ev, ev)
         i = self.elev_cb.findData(ev); self.elev_cb.setCurrentIndex(max(i, 0))
         lv = self.plan.items[self.editing].level if (self.editing is not None and self.plan) else ''
         self.level_cb.setCurrentIndex(LEVELS.index(lv) if lv in LEVELS else level_rank(res))
@@ -1750,6 +1763,9 @@ class MainWindow(QMainWindow):
     def guess_elevation(self, res):
         """An elevation name written inside the box (e.g. 'ELEVATION B - MODERN') picks the elevation."""
         if not self.plan: return ''
+        from planclean.plan import guess_page_elevation
+        e = guess_page_elevation(' '.join(' '.join(t.lines) for t in res.texts), self.plan.elevations)   # the area's own title: "PLAN - 'A'"
+        if e: return e
         words = ' ' + ' '.join(' '.join(t.lines) for t in res.texts).upper() + ' '
         import re, difflib
         for n in self.plan.elevations:

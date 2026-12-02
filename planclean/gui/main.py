@@ -435,6 +435,7 @@ class MainWindow(QMainWindow):
         grid.addWidget(QLabel('This is'), 0, 0)
         self.mode_cb = QComboBox(); self.mode_cb.addItem('found automatically', 'auto'); self.mode_cb.addItem('a plan or option', 'plan')
         self.mode_cb.addItem('an elevation', 'elevation')
+        self.mode_cb.addItem('a blank plan (no electrical)', 'blank')
         self.mode_cb.setToolTip('An elevation is recognised by its title (FRONT ELEVATION...). Pick it yourself if the title isn\'t in your box.')
         grid.addWidget(self.mode_cb, 0, 1)
         grid.addWidget(QLabel('Scale'), 1, 0)
@@ -1544,7 +1545,7 @@ class MainWindow(QMainWindow):
                 import copy as _copy
                 prof = _copy.copy(prof); prof.inches_per_pt = k / 72
             mode = mode or self.mode_cb.currentData()
-            if not prof.symbols and mode != 'elevation': QMessageBox.information(self, 'Builder setup', 'Teach this builder at least one symbol first (Teach symbols…).'); return
+            if not prof.symbols and mode not in ('elevation', 'blank'): QMessageBox.information(self, 'Builder setup', 'Teach this builder at least one symbol first (Teach symbols…).'); return
             self.run_pdf_job(self.sheet.doc.name, self.sheet.index, self.region, prof, mode); return
         else:
             doc, region = self.sheet.doc, self.region

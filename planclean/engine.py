@@ -124,6 +124,49 @@ def optional_fireplaces(page, full, kept):
     return back
 
 
+def ceiling_note(t):
+    """A ceiling height ('9'-0" CLG.', 'VAULTED CLG.', 'TRAY CLG'), not a note that only mentions the ceiling
+    ('ADD 5/8" GYP. BOARD CLG. PER R302.6')."""
+    t = t.upper()
+    if len(t) > 40 or re.search(r'GYP|BOARD|PER\b|R\d{3}', t): return False
+    return bool((re.search(r"\d+ ?'", t) and re.search(r'C[L1I]G|CE[I1L]L|PLATE', t)) or re.search(r'VAULT|TRAY|COFFER|CATHEDRAL', t))
+
+
+def blank_leaders_of(pl, boxes, role):
+    """The leaders of notes taken off a blank plan: a stroke that starts at a removed note and slants away, or
+    ends at an arrowhead; the arrowheads and dots at their tips; and the short level stub under a note that a
+    slanted leader carries on from. Walls and dashed lines are never leaders."""
+    def near(pt, b, d): return b[0] - d <= pt[0] <= b[2] + d and b[1] - d <= pt[1] <= b[3] + d
+    def ends(p):
+        it = p['items']; return [(it[0][1].x, it[0][1].y), (it[-1][-1].x, it[-1][-1].y)]
+    def slanted(p):                       # a leader runs at an angle (dashes of a hatch or an X are short)
+        for it in p['items']:
+            a, b = it[1], it[2]; dx, dy = abs(b.x - a.x), abs(b.y - a.y)
+            if math.hypot(dx, dy) >= 8 and dx > 1 and dy > 1 and 0.09 < dy / dx < 11: return True
+        return False
+    def head(p):                           # an arrowhead or dot: a small triangle or blob, filled or not (a wall is longer)
+        size = max(p['rect'].width, p['rect'].height)
+        return size < 10 or (is_filled(p) and size < 16 and len(p['items']) <= 4)
+    heads = {k: (p['rect'].x0, p['rect'].y0, p['rect'].x1, p['rect'].y1) for k, p in enumerate(pl) if head(p)}
+    lines_ = {k: p for k, p in enumerate(pl) if role(p) in ('misc', 'opening', 'electrical') and not is_filled(p)
+              and 1 <= len(p['items']) <= 4 and all(i[0] == 'l' for i in p['items'])}
+    out, tips = set(), []
+    for k, p in lines_.items():
+        e = ends(p)
+        at = [pt for pt in e if any(near(pt, b, 8) for b in boxes)]
+        if not at: continue
+        far = [pt for pt in e if pt not in at] or e[1:]
+        if not slanted(p): continue        # (a window's or wall's straight lines pass by notes too)
+        out.add(k); tips += e
+        out.update(h for h, b in heads.items() if any(near(pt, b, 4) for pt in far))      # its arrowhead or dot
+    for k, p in lines_.items():               # the level stub between a note and its slanted leader
+        if k in out or len(p['items']) != 1: continue
+        r = p['rect']
+        if max(r.width, r.height) < 30 and any(near(pt, b, 4) for pt in ends(p) for b in boxes) and \
+           any(abs(pt[0] - q[0]) < 1.5 and abs(pt[1] - q[1]) < 1.5 for pt in ends(p) for q in tips): out.add(k)
+    return out
+
+
 def pymupdf_rect(t):
     return (float(t[0]), float(t[1]), float(t[2]), float(t[3]))
 
@@ -271,7 +314,9 @@ def typed_switches(texts, hits, profile):
     return out
 
 
-def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: None) -> Result:
+def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: None, blank=False) -> Result:
+    """blank: a floor plan with no electrical on it. Only the building, room names and ceiling heights are kept
+    (no symbols or wiring, no other notes or their leaders), ready for electrical to go on later."""
     K = profile.inches_per_pt
     x0, y0 = region[0], region[1]
     def tx(x, y): return ((x - x0) * K, -(y - y0) * K)
@@ -555,6 +600,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
                     for g in group: h.setdefault('note_boxes', []).append(g['bb'])   # wires drawn to the note go to the fan
                     for g in group: used.add(id(g))
 
+    if blank: hits = []                   # nothing on a blank plan is a symbol: whatever matched is drawn as it is
     # 4. words -> room names, kept notes, dropped labels
     drops = profile.compiled_drop()
     rooms, notes = [], []
@@ -637,6 +683,13 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             w['room_c'] = ((min(q['bb'][0] for q in stack) + max(q['bb'][2] for q in stack)) / 2,
                            (stack[0]['bb'][1] + stack[-1]['bb'][3]) / 2)
     notes = ocr.stack_lines(notes)
+    blank_gone = []
+    if blank:                             # a blank plan keeps only its ceiling heights ('9'-0" CLG.', 'VAULTED CLG.')
+        keep = [w for w in notes if ceiling_note(' '.join(w['lines']))]
+        blank_gone = [w['bb'] for w in notes if not any(w is k for k in keep)]
+        for w in notes:
+            if not any(w is k for k in keep): res.dropped_labels.append(' '.join(w['lines']))
+        notes = keep
     # a note about an outlet whose leader points at what reads as a light ('PRE WIRE FOR FUTURE OUTLET' at a J box):
     # the builder's own symbol stays as drawn, with its letter; only its wires are redrawn
     # Same for a note about junction boxes ('INSTALL SEPARATE JUNCTION BOXES...' with leaders to two J's): the J boxes
@@ -764,6 +817,11 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         word_boxes.append((b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad))
         word_boxes_ext.append((b[0] - pad - ex, b[1] - pad - ey, b[2] + pad + ex, b[3] + pad + ey))
     in_hit, in_word, in_word_ext = contained(hit_boxes), contained(word_boxes), contained(word_boxes_ext)
+    if blank:                             # every word that isn't a room name or a ceiling height left: so do its leaders
+        kept_bb = [w['bb'] for w in rooms] + [w['bb'] for w in notes]
+        inside = lambda w, b: b[0] - 1 <= w['cx'] <= b[2] + 1 and b[1] - 1 <= w['cy'] <= b[3] + 1
+        blank_gone = blank_gone + [w['bb'] for w in words if not any(inside(w, b) for b in kept_bb)]
+    blank_leaders = blank_leaders_of(pl, blank_gone, role) if blank_gone else set()
     hxy = np.array([[h['x'], h['y']] for h in hits], float).reshape(-1, 2)
     def near_hit(pt, r):
         if len(hxy) == 0: return -1
@@ -865,6 +923,9 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
     for k, p in enumerate(pl):
         rl = role(p); r = p['rect']
         if rl == 'remove': removed['removed pens'] += 1; continue
+        if k in blank_leaders:
+            removed['note leaders'] = removed.get('note leaders', 0) + 1; continue
+        if blank and rl == 'electrical': rl = 'misc'      # no wiring on a blank plan: the builder's thin pen is just drawing
         if p.get('fill') in (None, (1.0, 1.0, 1.0)) and p.get('color') in (None, (1.0, 1.0, 1.0)):
             removed['removed pens'] += 1; continue           # white on white (a mask behind a label): invisible
         if titles and rl != 'electrical' and (in_title[k] or underline(r)):

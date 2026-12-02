@@ -106,9 +106,8 @@ class BuilderOptions(QWidget):
         self.det = QCheckBox('Smoke and smoke/CO detectors'); self.det.setChecked(profile.detectors); v.addWidget(self.det)
         self.fan = QCheckBox('Exhaust fans (and their wires)'); self.fan.setChecked(profile.exhaust_fans); v.addWidget(self.fan)
         self.opt = QCheckBox('Optional items labeled OPT. (like an OPT. PRE-WIRE fan)'); self.opt.setChecked(getattr(profile, 'optional_items', False)); v.addWidget(self.opt)
-        self.disk = QCheckBox('Disk lights get the Disk Light block (unchecked: they get the Ceiling Light Pre-Wire block)'); self.disk.setChecked(getattr(profile, 'disk_from_label', True)); v.addWidget(self.disk)
-        self.disk.setToolTip('Covers the builder\'s disk light symbol and any ceiling light with DISK written beside it')
-        # notes deleted during review are left off from then on: list them so a mistake can be undone
+        self.disk = QCheckBox('Any disk light symbol and ceiling light with a DISK note get the Disk Light block (unchecked: Ceiling Light Pre-Wire block)'); self.disk.setChecked(getattr(profile, 'disk_from_label', True)); v.addWidget(self.disk)
+            # notes deleted during review are left off from then on: list them so a mistake can be undone
         from planclean.profile import DEFAULT_DROP
         self.learned = [p for p in profile.drop_labels if p not in DEFAULT_DROP]
         # (shown for every builder, so each one's settings look the same)

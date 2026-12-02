@@ -4,7 +4,7 @@ Each cleaned area is one item. Saving the plan writes all of its items into one 
 side by side in the order of the list.
 """
 from __future__ import annotations
-import copy, json, math, pickle, shutil, time
+import copy, re, json, math, pickle, shutil, time
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
@@ -26,6 +26,23 @@ class PlanItem:
     elevation: str = ''          # which elevation's box it goes in on the template ('' = the first free one)
     level: str = ''              # 'Upper' | 'Main' | 'Lower' ('' = read from its title)
     added: float = 0.0
+    title: str = None            # the area's own name from its sheet title ('Opt. Bed4 w/ Bath 3'); '' = none found
+
+
+GENERIC_TITLE = re.compile(r"\b(ELECTRICAL|LIGHTING|POWER|FLOOR|PLAN|PLANS|1ST|2ND|3RD|FIRST|SECOND|THIRD|BASEMENT|FLR\.?|LEVEL|MAIN|UPPER|LOWER|SCALE.*)\b\.?")
+
+
+def title_name(res) -> str:
+    """An option's own name from its title ('ELECTRICAL PLAN' / 'OPT. BED4 W/ BATH 3' -> 'Opt. Bed4 w/ Bath 3'), or ''."""
+    lines = [l.strip() for t in getattr(res, 'texts', []) if t.kind == 'title' for l in t.lines if l.strip()]
+    lines = [l for l in lines if not l.upper().startswith('SCALE')]
+    pick = [l for l in lines if re.match(r'\s*O[PD]T\b|\s*OPTION', l.upper())]
+    if not pick:
+        pick = [l for l in lines if re.sub(r'[\s\-–—.,:]+', ' ', GENERIC_TITLE.sub(' ', l.upper())).strip()]
+    if not pick: return ''
+    t = re.sub(r'\s+', ' ', ' '.join(pick[:2])).strip(' -–—')
+    t = ' '.join(w if re.search(r'\d', w) and not w[0].isalpha() else w.capitalize() for w in t.lower().split())
+    return re.sub(r'\bW/', 'w/', t)[:40]
 
 
 @dataclass
@@ -93,12 +110,12 @@ class Plan:
 
     def add(self, res, file, page, kind, region, label, area_type='Electrical plan', elevation='', level=''):
         it = PlanItem(label=label, file=file, page=page, kind=kind, region=tuple(region), result_file=self._store(res),
-                      area_type=area_type, elevation=elevation, level=level, added=time.time())
+                      area_type=area_type, elevation=elevation, level=level, added=time.time(), title=title_name(res))
         self.items.append(it); self.save(); return it
 
     def replace(self, i, res, region=None):
         it = self.items[i]; old = it.result_file
-        it.result_file = self._store(res)
+        it.result_file = self._store(res); it.title = title_name(res)
         if region is not None: it.region = tuple(region)
         self.save(); (Path(self.folder) / old).unlink(missing_ok=True)
 

@@ -52,6 +52,7 @@ def area_name(it):
     import re
     where = re.sub(r'\bPage (\d+)', r'Pg. \1', it.label or '')
     what = (it.level or 'Electrical plan') if it.area_type == 'Electrical plan' else it.area_type
+    if it.area_type == 'Option' and getattr(it, 'title', None): what = it.title       # its own name from the sheet
     if it.elevation: what += f' ({it.elevation})'
     return f'{where} - {what}' if where else what
 
@@ -911,6 +912,14 @@ class MainWindow(QMainWindow):
     def fill_items(self):
         self.items.clear()
         if not self.plan: self.save_btn.setEnabled(self.result is not None); return
+        named = False
+        for it in self.plan.items:            # areas added before options were named from their titles
+            if it.area_type == 'Option' and getattr(it, 'title', None) is None:
+                from planclean.plan import title_name
+                try: it.title = title_name(self.plan.result(it))
+                except Exception: it.title = ''
+                named = True
+        if named: self.plan.save()
         # grouped: plans, then options, then elevations (each area keeps its place in the plan in UserRole)
         for head, keep in (('Plans', lambda t: t == 'Electrical plan'), ('Options', lambda t: t == 'Option'),
                            ('Elevations', lambda t: t not in ('Electrical plan', 'Option'))):

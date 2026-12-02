@@ -8,7 +8,7 @@ from PySide6.QtGui import QFont, QAction, QColor, QPixmap, QImage, QIcon, QKeySe
 from PySide6.QtWidgets import (QApplication, QMainWindow, QFileDialog, QListWidget, QListWidgetItem, QDockWidget,
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QComboBox, QTabWidget, QTableWidget, QTableWidgetItem,
     QHeaderView, QMessageBox, QInputDialog, QProgressDialog, QCheckBox, QToolBar, QLineEdit, QFormLayout, QDialog,
-    QDialogButtonBox, QDoubleSpinBox, QAbstractItemView, QSplitter, QSizePolicy, QListView, QProgressBar, QToolButton, QToolTip, QMenu, QGridLayout)
+    QDialogButtonBox, QDoubleSpinBox, QAbstractItemView, QSplitter, QSizePolicy, QListView, QProgressBar, QToolButton, QToolTip, QMenu, QGridLayout, QFrame)
 
 from planclean import __version__
 from planclean.profile import Profile, Settings, safe_name
@@ -241,7 +241,7 @@ class MainWindow(QMainWindow):
         QApplication.instance().installEventFilter(self)          # Space to move around works from anywhere in the window
         self.view.regionDrawn.connect(self.on_region); self.view.clicked.connect(self.on_teach_click); self.view.itemPicked.connect(self.on_pick)
         self.view.noteSelected.connect(lambda o: self.on_pick(o, ask=False)); self.view.noteEdit.connect(lambda o: (self.on_pick(o, ask=False), self.edit_note(o)))
-        self.view.emptyClicked.connect(self.on_line_click)
+        self.view.emptyClicked.connect(self.on_line_click); self.view.rotateRequested.connect(lambda: self.rotate_pages([self.pages.currentRow()]))
         self.view.doneClicked.connect(lambda n: self.plan and n < len(self.plan.items) and self.open_item(n))
         self.view.exampleMoved.connect(self.example_moved); self.view.examplePicked.connect(self.example_picked)
         self.view.symbolMoved.connect(self.move_symbol); self.view.arrowKey.connect(self._arrow); self.view.exampleResized.connect(self.example_resized); self.view.exampleSized.connect(self.example_sized)
@@ -377,6 +377,7 @@ class MainWindow(QMainWindow):
 
     def _docks(self):
         self.pages = QListWidget(); self.pages.setObjectName('sheets'); self.pages.setFixedWidth(190)
+        self.pages.setContextMenuPolicy(Qt.CustomContextMenu); self.pages.customContextMenuRequested.connect(self._pages_menu)
         self.pages.currentRowChanged.connect(self.on_page)
         # clicking the sheet you're on (in the review, say) goes back to that sheet, ready for the next box
         self.pages.itemClicked.connect(lambda it: (self.result is not None or self.editing is not None or self.tabs.currentIndex() != 0)
@@ -481,9 +482,18 @@ class MainWindow(QMainWindow):
         rv.addWidget(self.roles, 1)
         self.sym_lbl = QLabel('Symbol examples'); sv.addWidget(self.sym_lbl)
         # a checklist while setting up a builder: every symbol type on the list not taught yet
-        self.todo_lbl = QLabel(''); self.todo_lbl.setWordWrap(True); self.todo_lbl.setProperty('kind', 'muted')
-        self.todo_lbl.setStyleSheet('background:#fff7e6;border:1px solid #f0d9a8;border-radius:6px;padding:6px 8px;color:#6b5320')
-        sv.addWidget(self.todo_lbl)
+        # walks through the symbol list one type at a time: 'Click a Switch on the plan', or Not Used / Skip
+        self.guide = QFrame(); self.guide.setObjectName('guide')
+        self.guide.setStyleSheet('#guide{background:#fff7e6;border:1px solid #f0d9a8;border-radius:8px}QLabel{background:transparent;color:#5c4a12}')
+        gv = QVBoxLayout(self.guide); gv.setContentsMargins(10, 8, 10, 8); gv.setSpacing(6)
+        self.todo_lbl = QLabel(''); self.todo_lbl.setWordWrap(True); gv.addWidget(self.todo_lbl)
+        grow = QHBoxLayout(); grow.setSpacing(6)
+        self.guide_no = QPushButton('Not Used by This Builder'); self.guide_no.setProperty('round', True)
+        self.guide_no.setToolTip('This builder never draws this symbol: don\'t ask again'); self.guide_no.clicked.connect(self.guide_not_used)
+        self.guide_skip = QPushButton('Skip for Now'); self.guide_skip.setProperty('round', True); self.guide_skip.clicked.connect(self.guide_skip_one)
+        for b in (self.guide_no, self.guide_skip): b.setCursor(Qt.PointingHandCursor); grow.addWidget(b)
+        grow.addStretch(); gv.addLayout(grow)
+        sv.addWidget(self.guide)
         self.examples = QTableWidget(0, 3); self.examples.setHorizontalHeaderLabels(['Builder symbol', 'Is a…', ''])
         self.examples.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch); self.examples.verticalHeader().hide()
         self.examples.setSelectionBehavior(QTableWidget.SelectRows)
@@ -868,6 +878,8 @@ class MainWindow(QMainWindow):
         self.plan.save()
         self.set_builder(d.builder_name())
         self.load(d.paths, d.sheet_index); self.fill_items()
+        if self.profile is not None and not (self.profile.symbols or self.profile.dwg_block_map) and self.admin() and self._can_teach():
+            QTimer.singleShot(0, self.open_teach)             # a new builder: straight into teaching its symbols
 
     def open_plan_dialog(self):
         d = OpenPlanDialog(self)
@@ -1082,6 +1094,47 @@ class MainWindow(QMainWindow):
         if self.sheets: self.pages.setCurrentRow(min(index, len(self.sheets) - 1)); self.pages.setFocus()
         else: self.view.clear_overlay(); self.update_info()
 
+    def _pages_menu(self, pos):
+        row = self.pages.indexAt(pos).row()
+        if row < 0 or row >= len(self.sheets) or self.sheets[row].kind != 'pdf': return
+        m = QMenu(self)
+        m.addAction('Rotate This Page', lambda: self.rotate_pages([row]))
+        same = [i for i, sh in enumerate(self.sheets) if getattr(sh, 'path', None) == self.sheets[row].path]
+        m.addAction('Rotate All Pages', lambda: self.rotate_pages(same))
+        m.exec(self.pages.mapToGlobal(pos))
+
+    def rotate_pages(self, rows, quarter=90):
+        """Turn sideways pages the right way up. The builder's own file isn't touched: the plan keeps a turned copy
+        (rotating doesn't move anything on the page, so areas already cleaned stay where they are)."""
+        rows = [r for r in rows if 0 <= r < len(self.sheets) and self.sheets[r].kind == 'pdf']
+        if not rows: return
+        if self.result is not None and self.editing is None and QMessageBox.question(
+                self, 'Rotate', 'The area you\'re reviewing hasn\'t been added to the plan yet. Rotate anyway?') != QMessageBox.Yes: return
+        from planclean.profile import config_dir
+        src = self.sheets[rows[0]].path; keep = self.pages.currentRow()
+        folder = Path(self.plan.folder) if self.plan else config_dir() / 'Rotated'; folder.mkdir(parents=True, exist_ok=True)
+        dest = Path(src) if Path(src).parent == folder else folder / f'{Path(src).stem} (rotated).pdf'
+        try:
+            d = pymupdf.open(src)
+            for r in rows:
+                pg = d[self.sheets[r].index]; pg.set_rotation((pg.rotation + quarter) % 360)
+            data = d.tobytes(garbage=0); d.close()
+            for sh in self.sheets:                       # let go of the open file before it's replaced
+                if getattr(sh, 'path', None) in (src, str(dest)):
+                    try: sh.doc.close()
+                    except Exception: pass
+            tmp = dest.with_suffix('.part'); tmp.write_bytes(data); tmp.replace(dest)
+        except Exception as e:
+            QMessageBox.warning(self, 'Rotate', f'Could not rotate the page:\n{e}'); self.load([sh for sh in dict.fromkeys(s.path for s in self.sheets)], keep); return
+        files = [str(dest) if f == src else f for f in dict.fromkeys(sh.path for sh in self.sheets)]
+        if self.plan:
+            self.plan.files = [str(dest) if f == src else f for f in self.plan.files]
+            for it in self.plan.items:
+                if it.file == src: it.file = str(dest)
+            self.plan.save()
+        self.load(files, keep); self.fill_items()
+        self.statusBar().showMessage('Rotated. The builder\'s original file is unchanged.', 5000)
+
     def on_page(self, i):
         if i < 0 or i >= len(self.sheets): return
         self.sheet = self.sheets[i]; self.region = None; self.result = None; self.teacher = None; self.editing = None
@@ -1263,10 +1316,12 @@ class MainWindow(QMainWindow):
             vx, vy = self.sheet.to_view(cx, cy); self.view.add_marker(vx, vy, CLASS_COLORS.get(ex.cls, '#000'), 'fixed')
             self.view.set_mode('review' if self.result else 'pan')
             self.statusBar().showMessage('Example re-centred and saved.', 5000); return
-        labels = [v[0] for v in SYMBOL_TYPES.values()]
-        choice, ok = QInputDialog.getItem(self, 'What is this symbol?', 'This builder symbol is a:', labels, 0, False)
-        if not ok: return
-        cls = list(SYMBOL_TYPES)[labels.index(choice)]
+        cls = getattr(self, '_guide_cls', None)            # the guide asked for this one: no need to ask again
+        if not cls:
+            labels = [v[0] for v in SYMBOL_TYPES.values()]
+            choice, ok = QInputDialog.getItem(self, 'What is this symbol?', 'This builder symbol is a:', labels, 0, False)
+            if not ok: return
+            cls = list(SYMBOL_TYPES)[labels.index(choice)]
         # the pens under a taught symbol are electrical
         for k in self.teacher.pens_near(x, y, 4):
             if self.profile.pen_roles.get(k) in (None, 'misc') and not k.startswith('fill'): self.profile.pen_roles[k] = 'electrical'
@@ -1276,6 +1331,8 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, 'Teach', 'There\'s no drawing there to learn from. Click right on the centre of the builder\'s symbol.'); return
         self._stamp(ex, cx, cy)
         self.profile.symbols.append(ex); self._example_row(ex); self._save_quietly(); self._ex_marker(ex)
+        if cls in (getattr(self.profile, 'not_used', None) or []): self.profile.not_used.remove(cls)
+        self._update_todo()                                 # on to the next type
 
     def _example_icon(self, ex):
         """The taught picture, bigger, with a red cross on the centre it learned."""
@@ -2277,17 +2334,36 @@ class MainWindow(QMainWindow):
         self._update_todo()
 
     def _update_todo(self):
+        """The guide on the Teach page: the next symbol type to click, until every type is taught or set aside."""
         lbl = getattr(self, 'todo_lbl', None)
         if lbl is None: return
-        if not self.profile or not self.sheet or self.sheet.kind != 'pdf': lbl.hide(); return
+        self._guide_cls = None
+        if not self.profile or not self.sheet or self.sheet.kind != 'pdf' or not self.admin(): self.guide.hide(); return
         from planclean.symbols import label
         from .start import taught_counts
-        left = [label(k) for k, (n, _) in taught_counts(self.profile).items() if not n]
-        if left:
-            lbl.setText(f'<b>Still to teach ({len(left)}):</b> ' + ', '.join(left) +
-                        '<br>Skip any this builder doesn\'t use.')
-        else: lbl.setText('<b>✓ Every symbol type has been taught.</b>')
-        lbl.show()
+        skipped = getattr(self, '_guide_skipped', set())
+        nope = set(getattr(self.profile, 'not_used', []) or [])
+        left = [k for k, (n, _) in taught_counts(self.profile).items() if not n and k not in nope]
+        ask = [k for k in left if k not in skipped]
+        if ask:
+            self._guide_cls = ask[0]
+            lbl.setText(f'<span style="font-size:15px">Click a <b>{label(ask[0])}</b> on the plan.</span>'
+                        f'<br>{len(left)} symbol type{"s" if len(left) != 1 else ""} left to teach.')
+        elif left:
+            lbl.setText(f'<b>Skipped for now:</b> {", ".join(label(k) for k in left)}. Click one on the plan to teach it any time.')
+        else: lbl.setText('<b>✓ Every symbol type is taught.</b> Click any symbol to add another example.')
+        self.guide_no.setVisible(bool(ask)); self.guide_skip.setVisible(bool(ask))
+        self.guide.show()
+
+    def guide_not_used(self):
+        if not getattr(self, '_guide_cls', None): return
+        nu = list(getattr(self.profile, 'not_used', []) or [])
+        if self._guide_cls not in nu: nu.append(self._guide_cls)
+        self.profile.not_used = nu; self._save_quietly(); self._update_todo()
+
+    def guide_skip_one(self):
+        if not getattr(self, '_guide_cls', None): return
+        self._guide_skipped = getattr(self, '_guide_skipped', set()) | {self._guide_cls}; self._update_todo()
 
     def _after_review_change(self):
         """Redraw, then move straight on to the next item on the list."""

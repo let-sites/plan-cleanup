@@ -173,7 +173,8 @@ def fill_taught(lst, profile):
         if n: it = QListWidgetItem(QIcon(ex_pixmap(ex)), f'{label(k)}\n{n} taught')
         else:
             blank = QPixmap(40, 40); blank.fill(Qt.transparent)
-            it = QListWidgetItem(QIcon(blank), f'{label(k)}\n' + ('From their DWG blocks' if k in blocks else 'Not taught yet'))
+            it = QListWidgetItem(QIcon(blank), f'{label(k)}\n' + ('From their DWG blocks' if k in blocks else
+                                 'Not used by this builder' if k in getattr(profile, 'not_used', []) else 'Not taught yet'))
             if k not in blocks: it.setForeground(Qt.gray)
         lst.addItem(it)
 

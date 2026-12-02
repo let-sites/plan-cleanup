@@ -11,6 +11,7 @@ CLASS_COLORS = {
 }
 
 class SheetView(QGraphicsView):
+    rotateRequested = Signal()               # the rotate button by the zoom buttons
     regionDrawn = Signal(QRectF)
     clicked = Signal(QPointF)
     exampleMoved = Signal(str, QPointF)      # a taught symbol's marker dragged to a new centre
@@ -72,7 +73,8 @@ class SheetView(QGraphicsView):
                         'QToolButton{border:none;padding:4px 10px;font-size:16px;font-weight:600;color:#1f2a33}'
                         'QToolButton:hover{background:#edf3f7;border-radius:6px}')
         h = QHBoxLayout(w); h.setContentsMargins(4, 2, 4, 2); h.setSpacing(2)
-        for text, tip, fn in (('−', 'Zoom out', lambda: self.zoom(0.8)), ('+', 'Zoom in', lambda: self.zoom(1.25)),
+        for text, tip, fn in (('⟳', 'Rotate this page a quarter turn (right-click a page in Sheets to rotate them all)', self.rotateRequested.emit),
+                              ('−', 'Zoom out', lambda: self.zoom(0.8)), ('+', 'Zoom in', lambda: self.zoom(1.25)),
                               ('Fit', 'Show the whole sheet', self.fit)):
             b = QToolButton(); b.setText(text); b.setToolTip(tip); b.clicked.connect(fn); h.addWidget(b)
         w.adjustSize(); self._zb = w

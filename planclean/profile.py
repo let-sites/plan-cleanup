@@ -54,6 +54,7 @@ class Profile:
     inches_per_pt: float = 48 / 72          # 1/4" = 1'-0"
     pen_roles: dict = field(default_factory=dict)
     symbols: list = field(default_factory=list)
+    not_used: list = field(default_factory=list)   # symbol types this builder never draws (skipped when teaching)
     room_names: dict = field(default_factory=lambda: dict(DEFAULT_ROOMS))
     drop_labels: list = field(default_factory=lambda: list(DEFAULT_DROP))
     wall_light_max_dist: float = 12.0       # points from a wall line

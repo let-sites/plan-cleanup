@@ -56,6 +56,21 @@ def _version(root: Path) -> str:
     return ''
 
 
+def _vt(v):
+    try: return tuple(int(x) for x in v.split('.'))
+    except Exception: return (0,)
+
+
+def next_version() -> str:
+    """The number the next publish goes out as: one past the last published, never below the code's own."""
+    mine = _version(HERE)
+    last = (latest() or {}).get('version', '')
+    if not last or _vt(last) == (0,): return mine
+    t = list(_vt(last)); t[-1] += 1
+    bumped = '.'.join(map(str, t))
+    return max(mine, bumped, key=_vt)
+
+
 def latest():
     u = updates_dir()
     if not u: return None
@@ -164,8 +179,9 @@ def publish(notes: str, who: str = '') -> dict:
     if not u: raise RuntimeError('No team folder is set (Settings > General > Team folder).')
     u.mkdir(exist_ok=True)
     stamp = time.strftime('%Y%m%d-%H%M%S', time.gmtime())
-    version = _version(HERE)
+    version = next_version()
     name = f'PlanCleanup-{version}-{stamp}.zip'
+    init = (HERE / 'planclean' / '__init__.py').resolve()
     with zipfile.ZipFile(u / (name + '.part'), 'w', zipfile.ZIP_DEFLATED) as zf:
         for p in PARTS:
             src = HERE / p
@@ -173,7 +189,12 @@ def publish(notes: str, who: str = '') -> dict:
             elif src.is_dir():
                 for f in sorted(src.rglob('*')):
                     if f.is_file() and '__pycache__' not in f.parts and not f.name.startswith('_old') and f.suffix != '.pyc':
-                        zf.write(f, f.relative_to(HERE).as_posix())
+                        if f.resolve() == init:   # the published copy carries the new number; the code here is left as it is
+                            text = ''.join(f'__version__ = "{version}"\n' if l.startswith('__version__') else l
+                                           for l in f.read_text().splitlines(True))
+                            zf.writestr(f.relative_to(HERE).as_posix(), text)
+                        else:
+                            zf.write(f, f.relative_to(HERE).as_posix())
     (u / (name + '.part')).replace(u / name)          # whole zip first, then point latest.json at it
     info = {'stamp': stamp, 'version': version, 'file': name, 'notes': notes.strip(), 'by': who,
             'published': time.strftime('%Y-%m-%d %H:%M'),

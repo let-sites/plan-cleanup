@@ -640,7 +640,7 @@ class MainWindow(QMainWindow):
         import pc_update
         if not (self.admin() and self.settings.team_dir()): return
         d = QDialog(self); d.setWindowTitle('Publish Update'); v = QVBoxLayout(d)
-        v.addWidget(QLabel(f'<b>Send Plan Cleanup {__version__} to everyone on the team</b>'))
+        v.addWidget(QLabel(f'<b>Send Plan Cleanup {pc_update.next_version()} to everyone on the team</b>'))
         v.addWidget(QLabel('What\'s new (everyone sees this the next time they open the app):'))
         from PySide6.QtWidgets import QPlainTextEdit
         notes = QPlainTextEdit(); notes.setPlaceholderText('e.g. Wires that run under a room name now reach their light.'); v.addWidget(notes)

@@ -949,6 +949,14 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
                 if j != k and g == f and abs(ux * vy - uy * vx) < 0.17 and off * off2 * (ux * vx + uy * vy) < 0 \
                         and 2.0 < abs(off - off2 * (ux * vx + uy * vy)) < 14 and abs(L - L2) < 0.35 * max(L, L2):
                     blade_sides.add(k); break
+        # and each blade's rounded end, which joins the outer ends of its two sides
+        ends = [(q.x, q.y) for k in blade_sides for q in pl[k]['items'][0][1:3]]
+        def at_end(q): return any(math.hypot(q.x - x, q.y - y) < 1.5 for x, y in ends)
+        for k, p in enumerate(pl):
+            it = p['items']
+            if k in blade_sides or k in dash_keep or not ends or role(p) not in ('electrical', 'misc'): continue
+            if max(p['rect'].width, p['rect'].height) > 20 or not (len(it) >= 2 or it[0][0] == 'c'): continue
+            if at_end(it[0][1]) and at_end(it[-1][-1]): blade_sides.add(k)
     for k, p in enumerate(pl):
         rl = role(p); r = p['rect']
         if k in blade_sides:

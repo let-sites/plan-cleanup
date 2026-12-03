@@ -1387,7 +1387,35 @@ class MainWindow(QMainWindow):
             mode = 'elevation' if e else 'option' if self._title_says_option(reg) else \
                 'blank' if looks_blank(self.sheet.page, reg) else 'plan' if e is False else 'auto'
         except Exception: mode = 'auto'
+        self.mode_cb.setItemText(0, 'Found automatically')
         self.mode_cb.setCurrentIndex(max(0, self.mode_cb.findData(mode)))
+        if mode == 'auto': self._read_drawn_title()
+
+    def _read_drawn_title(self):
+        """No typed title to go by: read the drawn one with OCR beside the window (a second or two), then fill
+        in This is, unless you've picked one yourself by then."""
+        import threading
+        from planclean.jobs import read_title, kind_from_title
+        key = (getattr(self.sheet, 'index', 0), tuple(self.region)); path = self.sheet.doc.name
+        out = {}
+        def work():
+            try: out['t'] = read_title(path, key[0], key[1])
+            except Exception: out['t'] = ''
+        th = threading.Thread(target=work, daemon=True); th.start()
+        self.mode_cb.setItemText(0, 'Reading the title…')
+        timer = QTimer(self)
+        def check():
+            if th.is_alive(): return
+            timer.stop(); timer.deleteLater()
+            here = self.sheet is not None and (getattr(self.sheet, 'index', 0), tuple(self.region or ())) == key
+            self.mode_cb.setItemText(0, 'Found automatically')
+            if here and self.mode_cb.currentIndex() == 0:
+                k = kind_from_title(out.get('t', ''))
+                if k: self.mode_cb.setCurrentIndex(max(0, self.mode_cb.findData(k)))
+            if here and self.scale_area.currentIndex() == 0:          # its drawn SCALE line too (I/4" is 1/4")
+                sk = _scale_k(re.sub(r'(?<![A-Z0-9])[IL|](?=/)', '1', out.get('t', '')))
+                if sk: self._scale_seen = (key, sk); self._show_sheet_scale()
+        timer.timeout.connect(check); timer.start(150)
 
     def _title_region(self):
         """The box and a strip under it: the title (and its SCALE line) often sits just under the drawing, and a

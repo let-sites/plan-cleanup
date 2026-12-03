@@ -23,6 +23,44 @@ def looks_blank(page, region):
         return False
 
 
+def read_title(pdf_path, page_index, region):
+    """The title under a drawing whose letters are drawn as lines (no typed text): the bottom of the box as you see
+    it and a strip under it, read with OCR. Opens its own copy of the PDF, so it can run beside the window."""
+    import pymupdf
+    from planclean import ocr
+    from planclean.vec import in_region
+    page = pymupdf.open(pdf_path)[page_index]
+    M = page.rotation_matrix
+    d = pymupdf.Rect(region) * M; d.normalize()
+    h = d.y1 - d.y0
+    band = pymupdf.Rect(d.x0, d.y0 + 0.7 * h, d.x1, min(d.y1 + max(0.2 * h, 60), page.rect.y1)) * page.derotation_matrix
+    band.normalize(); b = (band.x0, band.y0, band.x1, band.y1)
+    ps = [p for p in page.get_drawings() if in_region(p, b)]
+    if not ps: return ''
+    ws = ocr._read_area(ps, b, page.rotation, 1.5)
+    if not ws: return ''
+    # the title: the biggest letters, on the line nearest the box's bottom edge (others below belong to other drawings)
+    def disp(w):
+        r = pymupdf.Rect(w['bb']) * M; r.normalize(); return r
+    rs = [(w, disp(w)) for w in ws]
+    big = max(r.height for _, r in rs)
+    tall = [(w, r) for w, r in rs if r.height >= 0.7 * big]
+    line = min(tall, key=lambda wr: abs((wr[1].y0 + wr[1].y1) / 2 - d.y1))[1]
+    mid = (line.y0 + line.y1) / 2
+    near = [(w, r) for w, r in rs if abs((r.y0 + r.y1) / 2 - mid) < 1.6 * big]     # its line and the one under it
+    return ' '.join(w['n'].upper() for w, r in sorted(near, key=lambda wr: (round(wr[1].y0 / big), wr[1].x0)))
+
+
+def kind_from_title(t):
+    """What a drawn title says the area is: 'elevation', 'option', 'plan', 'blank', or '' when it can't tell."""
+    import re
+    if re.search(r'ELEVAT|ELEV\b|LEVATI[O0]N', t): return 'elevation'
+    if re.search(r'\bOPT(\.|ION|IONAL)?\b', t): return 'option'
+    if re.search(r'ELECTR|LIGHTING|POWER', t): return 'plan'
+    if re.search(r'FL(OO|O0|0O|00)R\s*PLAN|\bPLAN\b', t): return 'blank'
+    return ''
+
+
 def _clean_pdf_worker(pdf_path, page_index, region, profile, q, mode='auto'):
     """mode: 'auto' (an elevation or a blank floor plan is recognised by its title), 'plan', 'blank' or 'elevation'."""
     try:

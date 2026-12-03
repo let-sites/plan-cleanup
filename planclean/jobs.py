@@ -33,31 +33,46 @@ def read_title(pdf_path, page_index, region):
     M = page.rotation_matrix
     d = pymupdf.Rect(region) * M; d.normalize()
     h = d.y1 - d.y0
-    band = pymupdf.Rect(d.x0, d.y0 + 0.7 * h, d.x1, min(d.y1 + max(0.2 * h, 60), page.rect.y1)) * page.derotation_matrix
-    band.normalize(); b = (band.x0, band.y0, band.x1, band.y1)
-    ps = [p for p in page.get_drawings() if in_region(p, b)]
-    if not ps: return ''
-    ws = ocr._read_area(ps, b, page.rotation, 1.5)
-    if not ws: return ''
-    # the title: the biggest letters, on the line nearest the box's bottom edge (others below belong to other drawings)
-    def disp(w):
-        r = pymupdf.Rect(w['bb']) * M; r.normalize(); return r
-    rs = [(w, disp(w)) for w in ws]
-    big = max(r.height for _, r in rs)
-    tall = [(w, r) for w, r in rs if r.height >= 0.7 * big]
-    line = min(tall, key=lambda wr: abs((wr[1].y0 + wr[1].y1) / 2 - d.y1))[1]
-    mid = (line.y0 + line.y1) / 2
-    near = [(w, r) for w, r in rs if abs((r.y0 + r.y1) / 2 - mid) < 1.6 * big]     # its line and the one under it
-    title = ' '.join(w['n'].upper() for w, r in sorted(near, key=lambda wr: (round(wr[1].y0 / big), wr[1].x0)))
-    # its SCALE line can be smaller and a little further off: taken from anywhere in the strip
-    sc = [w['n'].upper() for w, r in sorted(rs, key=lambda wr: abs((wr[1].y0 + wr[1].y1) / 2 - mid)) if 'SCALE' in w['n'].upper()]
-    return title + (' ' + sc[0] if sc and sc[0] not in title else '')
+    # titles sit at the top of the box or under the drawing: the top third, and the bottom third with a strip under it
+    rs = []; drawings = page.get_drawings()
+    for band in (pymupdf.Rect(d.x0, d.y0, d.x1, d.y0 + 0.33 * h),
+                 pymupdf.Rect(d.x0, d.y0 + 0.67 * h, d.x1, min(d.y1 + max(0.2 * h, 60), page.rect.y1))):
+        # read in pieces about 600 pt wide (one wide strip reads as nothing), overlapping so no word is cut
+        x = band.x0
+        while x < band.x1:
+            piece = pymupdf.Rect(x, band.y0, min(x + 600, band.x1), band.y1) * page.derotation_matrix; piece.normalize()
+            b = (piece.x0, piece.y0, piece.x1, piece.y1)
+            ps = [p for p in drawings if in_region(p, b)]
+            for w in (ocr._read_area(ps, b, page.rotation, 1.5) if ps else []):
+                r = pymupdf.Rect(w['bb']) * M; r.normalize()
+                if not any(abs(r.x0 - q.x0) < 4 and abs(r.y0 - q.y0) < 4 for _, q in rs): rs.append((w, r))
+            x += 520
+    if not rs: return ''
+    import re
+    # its lines of words, top to bottom
+    rs.sort(key=lambda wr: (wr[1].y0 + wr[1].y1) / 2)
+    lines = []
+    for w, r in rs:
+        c = (r.y0 + r.y1) / 2
+        if lines and abs(c - lines[-1]['c']) < 0.6 * max(r.height, lines[-1]['h']):
+            L = lines[-1]; L['w'].append((w, r)); L['h'] = max(L['h'], r.height)
+        else: lines.append({'c': c, 'h': r.height, 'w': [(w, r)]})
+    for L in lines: L['t'] = ' '.join(w['n'].upper() for w, r in sorted(L['w'], key=lambda wr: wr[1].x0))
+    # the title: a line naming a drawing (ELEVATION, PLAN...), nearest the box's top or bottom edge
+    named = [L for L in lines if re.search(r'EL[EA]?[VY]AT|\bPLAN\b|ELECTR|LIGHTING', L['t'])] or lines
+    L = min(named, key=lambda L: min(abs(L['c'] - d.y0), abs(L['c'] - d.y1)))
+    i = lines.index(L)
+    title = L['t'] + (' ' + lines[i + 1]['t'] if i + 1 < len(lines) and lines[i + 1]['c'] - L['c'] < 1.8 * L['h']
+                      and lines[i + 1]['h'] >= 0.6 * L['h'] else '')
+    # its SCALE line: the one nearest it
+    sc = sorted((x for x in lines if 'SCALE' in x['t']), key=lambda x: abs(x['c'] - L['c']))
+    return title + (' ' + sc[0]['t'] if sc and sc[0]['t'] not in title else '')
 
 
 def kind_from_title(t):
     """What a drawn title says the area is: 'elevation', 'option', 'plan', 'blank', or '' when it can't tell."""
     import re
-    if re.search(r'ELEVAT|ELEV\b|LEVATI[O0]N', t): return 'elevation'
+    if re.search(r'EL[EA]?[VY]AT|ELEV\b|LEVATI[O0]N', t): return 'elevation'
     if re.search(r'\bOPT(\.|ION|IONAL)?\b', t): return 'option'
     if re.search(r'ELECTR|LIGHTING|POWER', t): return 'plan'
     if re.search(r'FL(OO|O0|0O|00)R\s*PLAN|\bPLAN\b', t): return 'blank'

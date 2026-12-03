@@ -1175,11 +1175,10 @@ class MainWindow(QMainWindow):
         else: self.view.clear_overlay(); self.update_info()
 
     def _label_sheets(self):
-        """A sheet from a PDF for one elevation says which ('C375-A · Page 3 · A')."""
+        """Each sheet by its own name only (the elevation shows in step 2, not on every page)."""
         for i, sh in enumerate(self.sheets):
-            e = self.page_elevation(sh)
             it = self.pages.item(i)
-            if it is not None: it.setText(sh.label + (f'  ·  {e}' if e and not sh.label.upper().endswith(e.upper()) else ''))
+            if it is not None: it.setText(sh.label)
 
     def _pages_menu(self, pos):
         row = self.pages.indexAt(pos).row()

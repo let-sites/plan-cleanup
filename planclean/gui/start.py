@@ -523,32 +523,39 @@ class StartDialog(QDialog):
         return '', '', pages
 
     def _fill_elev_rows(self):
-        """Each file shows its elevation and where it was found; the Elevation names box fills itself."""
-        keep = {f: cb.currentText() for f, cb in self._elev_cbs.items()}; self._elev_cbs = {}   # (before the rows go)
+        """Each file: does it hold all the elevations, or just one (and which)? It starts on All the
+        elevations (the usual), unless its sheet titles clearly name just one. Never from the file name."""
+        keep = {f: (w['one'].isChecked(), w['cb'].currentText()) for f, w in self._elev_cbs.items()}; self._elev_cbs = {}
         while self.elev_form.rowCount(): self.elev_form.removeRow(0)
         self.elev_box.setVisible(bool(self.paths)); self.name_lbl.setVisible(False)
         known = [e.strip() for e in self.elevations.text().split(',') if e.strip()]
-        found = {}
+        found = {f: self._elev_found(f, known) for f in self.paths}
         for f in self.paths:
-            found[f] = self._elev_found(f, known)
             for e in [found[f][0]] + found[f][2]:
                 if e and e not in known: known.append(e)
         if known and not self.elevations.hasFocus(): self.elevations.setText(', '.join(known))
+        names = list(known) + [f'Elevation {c}' for c in 'ABCDEFGH' if f'Elevation {c}' not in known]
         for f in self.paths:
             g, why, pages = found[f]
-            cb = QComboBox(); cb.setEditable(True); cb.addItem('')
-            for n in known: cb.addItem(n)
-            cb.setCurrentText(keep.get(f) if f in keep else g); cb.setMinimumWidth(220)
-            cb.lineEdit().setPlaceholderText('Every elevation' if pages else 'Not found: pick one')
-            note = QLabel(f'({why})' if why else ('' if pages or g else '(not found in the sheet titles: pick it here, or in step 2)'))
-            note.setStyleSheet('border:none;background:transparent;color:' + ('#b06a00' if 'guess' in why else '#6b7a86'))
-            lab = QLabel(Path(f).name); lab.setStyleSheet('border:none;background:transparent;font-weight:600')
-            row = QHBoxLayout(); row.addWidget(cb); row.addWidget(note, 1)
-            self.elev_form.addRow(lab, row); self._elev_cbs[f] = cb
+            one_now, txt = keep.get(f, (bool(g), g))
+            allb, one = QRadioButton('All the elevations'), QRadioButton('Just one:')
+            grp = QButtonGroup(self); grp.addButton(allb); grp.addButton(one)
+            cb = QComboBox(); cb.setEditable(True); cb.addItems(names); cb.setMinimumWidth(170)
+            cb.setCurrentText(txt or ''); cb.lineEdit().setPlaceholderText('pick one')
+            (one if one_now else allb).setChecked(True); cb.setEnabled(one_now)
+            one.toggled.connect(cb.setEnabled)
+            one.toggled.connect(lambda on, cb=cb: on and not cb.currentText() and cb.lineEdit().setFocus())
+            note = QLabel(f'({why})' if why else '')
+            note.setStyleSheet('border:none;background:transparent;color:#6b7a86')
+            for w in (allb, one): w.setStyleSheet('background:transparent')
+            lab = QLabel(f'{Path(f).name} holds:'); lab.setStyleSheet('border:none;background:transparent;font-weight:600')
+            row = QHBoxLayout(); row.addWidget(allb); row.addSpacing(12); row.addWidget(one); row.addWidget(cb); row.addWidget(note, 1)
+            self.elev_form.addRow(lab, row); self._elev_cbs[f] = {'one': one, 'cb': cb, 'grp': grp}
 
     def file_elevations(self):
-        """{file: elevation} as set beside each file (none when one PDF has every elevation)."""
-        return {f: cb.currentText().strip() for f, cb in self._elev_cbs.items() if cb.currentText().strip()}
+        """{file: elevation} for each file that holds just one elevation (a file with all of them isn't listed)."""
+        return {f: w['cb'].currentText().strip() for f, w in self._elev_cbs.items()
+                if w['one'].isChecked() and w['cb'].currentText().strip()}
 
     def set_file(self, f):
         if f in self.paths: return

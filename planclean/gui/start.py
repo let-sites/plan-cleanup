@@ -555,7 +555,7 @@ class StartDialog(QDialog):
             allb, one = QRadioButton('All the elevations'), QRadioButton('Just one:')
             grp = QButtonGroup(self); grp.addButton(allb); grp.addButton(one)
             cb = QComboBox(); cb.setEditable(True); cb.addItems(names); cb.setMinimumWidth(230)
-            cb.setCurrentText(txt or ''); cb.lineEdit().setPlaceholderText('its name, e.g. B, 2 or Modern')
+            cb.setCurrentText(txt or ''); cb.lineEdit().setPlaceholderText('Elevation name, e.g. B, Modern…')
             (one if one_now else allb).setChecked(True); cb.setEnabled(one_now)
             one.toggled.connect(cb.setEnabled); cb.lineEdit().editingFinished.connect(self._share_names)
             one.toggled.connect(lambda on, cb=cb: on and not cb.currentText() and cb.lineEdit().setFocus())

@@ -50,6 +50,7 @@ def area_name(it):
     """How an area is named in the In this plan list and on its green box: Pg. 46 - Main, Pg. 46 - Option,
     Pg. 12 - Exterior elevation (Modern)."""
     import re
+    if getattr(it, 'name', ''): return it.name          # renamed by the user
     where = re.sub(r'\bPage (\d+)', r'Pg. \1', it.label or '')
     what = (it.level or 'Electrical plan') if it.area_type == 'Electrical plan' else it.area_type
     if it.area_type == 'Option' and getattr(it, 'title', None): what = it.title       # its own name from the sheet
@@ -420,6 +421,8 @@ class MainWindow(QMainWindow):
         self.items = QListWidget(); self.items.setObjectName('planitems')
         self.items.itemClicked.connect(lambda it: it.data(Qt.UserRole) is not None and it.data(Qt.UserRole) != self.editing
                                        and self.open_item(it.data(Qt.UserRole)))
+        self.items.setContextMenuPolicy(Qt.CustomContextMenu); self.items.customContextMenuRequested.connect(self._items_menu)
+        self.items.itemDoubleClicked.connect(lambda it: it.data(Qt.UserRole) is not None and self.rename_item(it.data(Qt.UserRole)))
         sv.addWidget(self.items, 2)
         from PySide6.QtWidgets import QAbstractItemView
         self.items.setDragDropMode(QAbstractItemView.InternalMove)        # drag an area up or down to reorder
@@ -1179,6 +1182,28 @@ class MainWindow(QMainWindow):
         for i, sh in enumerate(self.sheets):
             it = self.pages.item(i)
             if it is not None: it.setText(sh.label)
+
+    def _items_menu(self, pos):
+        w = self.items.itemAt(pos)
+        if not w or w.data(Qt.UserRole) is None or not self.plan: return
+        i = w.data(Qt.UserRole); m = QMenu(self)
+        m.addAction('Rename…', lambda: self.rename_item(i))
+        if getattr(self.plan.items[i], 'name', ''):
+            m.addAction('Use Original Name', lambda: self._set_item_name(i, ''))
+        m.exec(self.items.mapToGlobal(pos))
+
+    def rename_item(self, i):
+        """Give an area your own name in the Cleaned Up Plans list (just for organizing; exports are unchanged)."""
+        from PySide6.QtWidgets import QInputDialog
+        it = self.plan.items[i]
+        txt, ok = QInputDialog.getText(self, 'Rename', 'Name in the list (leave empty for the original name):', text=area_name(it))
+        if ok: self._set_item_name(i, txt.strip())
+
+    def _set_item_name(self, i, txt):
+        it = self.plan.items[i]
+        it.name = ''
+        it.name = '' if txt == area_name(it) else txt
+        self.plan.save(); self.fill_items()
 
     def _pages_menu(self, pos):
         row = self.pages.indexAt(pos).row()

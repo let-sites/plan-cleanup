@@ -27,6 +27,7 @@ class PlanItem:
     level: str = ''              # 'Upper' | 'Main' | 'Lower' ('' = read from its title)
     added: float = 0.0
     title: str = None            # the area's own name from its sheet title ('Opt. Bed4 w/ Bath 3'); '' = none found
+    name: str = ''               # the user's own name for it in the Cleaned Up Plans list ('' = the usual one)
 
 
 GENERIC_TITLE = re.compile(r"\b(ELECTRICAL|LIGHTING|POWER|FLOOR|PLAN|PLANS|1ST|2ND|3RD|FIRST|SECOND|THIRD|BASEMENT|FLR\.?|LEVEL|MAIN|UPPER|LOWER|SCALE.*)\b\.?")

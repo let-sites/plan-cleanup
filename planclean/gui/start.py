@@ -498,34 +498,55 @@ class StartDialog(QDialog):
         self._drop_style(False)
         for f in _plan_urls(e.mimeData()): self.set_file(f)
 
+    def _elev_found(self, f, known):
+        """What a file says about its elevation: (elevation, where from, every elevation its pages name).
+        From its name (C405-A.pdf), else from its sheet titles ("FLOOR PLAN - 'B'"); a file whose pages
+        name several is one PDF with every elevation (each area then takes its own page's)."""
+        from planclean.plan import guess_file_elevation, guess_page_elevation
+        g = guess_file_elevation(f, known)
+        cache = self.__dict__.setdefault('_page_elevs', {})
+        if f not in cache:
+            found = []
+            try:
+                import pymupdf
+                with pymupdf.open(f) as d:
+                    for pg in d:
+                        e = guess_page_elevation(pg.get_text(), known)
+                        if e and e not in found: found.append(e)
+            except Exception: pass
+            cache[f] = found
+        pages = cache[f]
+        if g: return g, 'from the file name', pages
+        if len(pages) == 1: return pages[0], 'from the sheet titles', pages
+        if len(pages) > 1: return '', 'every elevation: ' + ', '.join(pages), pages
+        return '', '', pages
+
     def _fill_elev_rows(self):
-        """With more than one file, each gets an Elevation box (guessed from its name: C375-A is Elevation A)."""
-        from planclean.plan import guess_file_elevation
+        """Each file shows its elevation and where it was found; the Elevation names box fills itself."""
+        keep = {f: cb.currentText() for f, cb in self._elev_cbs.items()}; self._elev_cbs = {}   # (before the rows go)
         while self.elev_form.rowCount(): self.elev_form.removeRow(0)
-        keep = {f: cb.currentText() for f, cb in self._elev_cbs.items()}; self._elev_cbs = {}
-        many = len(self.paths) > 1
-        self.elev_box.setVisible(many); self.name_lbl.setVisible(bool(self.paths) and not many)
-        # the Elevation names box fills itself from the file names (C405-A.pdf: Elevation A)
+        self.elev_box.setVisible(bool(self.paths)); self.name_lbl.setVisible(False)
         known = [e.strip() for e in self.elevations.text().split(',') if e.strip()]
+        found = {}
         for f in self.paths:
-            g = keep.get(f) or guess_file_elevation(f, known)
-            if g and g not in known: known.append(g)
+            found[f] = self._elev_found(f, known)
+            for e in [found[f][0]] + found[f][2]:
+                if e and e not in known: known.append(e)
         if known and not self.elevations.hasFocus(): self.elevations.setText(', '.join(known))
-        if not many: return
         for f in self.paths:
+            g, why, pages = found[f]
             cb = QComboBox(); cb.setEditable(True); cb.addItem('')
             for n in known: cb.addItem(n)
-            cb.setCurrentText(keep.get(f) or guess_file_elevation(f, known)); cb.setMinimumWidth(180)
-            cb.lineEdit().setPlaceholderText('every elevation')
+            cb.setCurrentText(keep.get(f) if f in keep else g); cb.setMinimumWidth(220)
+            cb.lineEdit().setPlaceholderText('Every elevation' if pages else 'Not found: pick one')
+            note = QLabel(f'({why})' if why else ('' if pages or g else '(not in the name or the sheet titles: pick it, or set it in step 2)'))
+            note.setStyleSheet('border:none;background:transparent;color:#6b7a86')
             lab = QLabel(Path(f).name); lab.setStyleSheet('border:none;background:transparent;font-weight:600')
-            self.elev_form.addRow(lab, cb); self._elev_cbs[f] = cb
+            row = QHBoxLayout(); row.addWidget(cb); row.addWidget(note, 1)
+            self.elev_form.addRow(lab, row); self._elev_cbs[f] = cb
 
     def file_elevations(self):
-        """{file: elevation} as set beside each file ('' when one PDF has every elevation).
-        One file: its elevation is the one named in the Elevation names box, when there is just one."""
-        if len(self.paths) == 1:
-            known = [e.strip() for e in self.elevations.text().split(',') if e.strip()]
-            return {self.paths[0]: known[0]} if len(known) == 1 else {}
+        """{file: elevation} as set beside each file (none when one PDF has every elevation)."""
         return {f: cb.currentText().strip() for f, cb in self._elev_cbs.items() if cb.currentText().strip()}
 
     def set_file(self, f):

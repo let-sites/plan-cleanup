@@ -386,7 +386,7 @@ class StartDialog(QDialog):
         self.elev_box = QWidget(); self.elev_box.setStyleSheet('background:transparent'); self.elev_form = QGridLayout(self.elev_box)
         self.elev_form.setContentsMargins(0, 0, 0, 6); self.elev_form.setHorizontalSpacing(14); self.elev_form.setVerticalSpacing(8)
         self.elev_box.hide(); self._elev_cbs = {}
-        dv.addWidget(self.elev_box)
+        dv.addWidget(self.elev_box, 0, Qt.AlignHCenter)       # centred, like the buttons under it
         self.file_btn = _big('Choose files…', primary=True); self.file_btn.clicked.connect(self.choose_file)
         self.file_lbl = QLabel('or drag them here'); self.file_lbl.setAlignment(Qt.AlignCenter); self.file_lbl.setStyleSheet('border:none;background:transparent;color:#6b7a86')
         self.clear_btn = QPushButton('Clear'); self.clear_btn.clicked.connect(self.clear_files); self.clear_btn.hide()
@@ -566,7 +566,6 @@ class StartDialog(QDialog):
             for c, w in enumerate((lab, allb, one, cb, note)):
                 self.elev_form.addWidget(w, r, c, Qt.AlignVCenter | Qt.AlignLeft)
             self._elev_cbs[f] = {'one': one, 'cb': cb, 'grp': grp}
-        self.elev_form.setColumnStretch(4, 1)
 
     def _sync_names(self):
         """The plan's elevation list: what the sheet titles named, plus what's set beside each PDF."""

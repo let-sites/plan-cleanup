@@ -505,8 +505,13 @@ class StartDialog(QDialog):
         keep = {f: cb.currentText() for f, cb in self._elev_cbs.items()}; self._elev_cbs = {}
         many = len(self.paths) > 1
         self.elev_box.setVisible(many); self.name_lbl.setVisible(bool(self.paths) and not many)
-        if not many: return
+        # the Elevation names box fills itself from the file names (C405-A.pdf: Elevation A)
         known = [e.strip() for e in self.elevations.text().split(',') if e.strip()]
+        for f in self.paths:
+            g = keep.get(f) or guess_file_elevation(f, known)
+            if g and g not in known: known.append(g)
+        if known and not self.elevations.hasFocus(): self.elevations.setText(', '.join(known))
+        if not many: return
         for f in self.paths:
             cb = QComboBox(); cb.setEditable(True); cb.addItem('')
             for n in known: cb.addItem(n)
@@ -516,7 +521,11 @@ class StartDialog(QDialog):
             self.elev_form.addRow(lab, cb); self._elev_cbs[f] = cb
 
     def file_elevations(self):
-        """{file: elevation} as set beside each file ('' when one PDF has every elevation)."""
+        """{file: elevation} as set beside each file ('' when one PDF has every elevation).
+        One file: its elevation is the one named in the Elevation names box, when there is just one."""
+        if len(self.paths) == 1:
+            known = [e.strip() for e in self.elevations.text().split(',') if e.strip()]
+            return {self.paths[0]: known[0]} if len(known) == 1 else {}
         return {f: cb.currentText().strip() for f, cb in self._elev_cbs.items() if cb.currentText().strip()}
 
     def set_file(self, f):

@@ -506,9 +506,9 @@ class MainWindow(QMainWindow):
         self.area_lbl = QLabel(''); self.area_lbl.setWordWrap(True); v.addWidget(self.area_lbl)
         grid = QGridLayout(); grid.setColumnStretch(1, 1); grid.setHorizontalSpacing(8)     # both dropdowns the same width
         grid.addWidget(QLabel('This is'), 0, 0)
-        self.mode_cb = QComboBox(); self.mode_cb.addItem('found automatically', 'auto'); self.mode_cb.addItem('a plan or option', 'plan')
-        self.mode_cb.addItem('an elevation', 'elevation')
-        self.mode_cb.addItem('a blank plan (no electrical)', 'blank')
+        self.mode_cb = QComboBox(); self.mode_cb.addItem('Found automatically', 'auto')
+        self.mode_cb.addItem('An electrical plan', 'plan'); self.mode_cb.addItem('An option', 'option')
+        self.mode_cb.addItem('A blank plan (no electrical)', 'blank'); self.mode_cb.addItem('An elevation', 'elevation')
         self.mode_cb.setToolTip('An elevation is recognised by its title (FRONT ELEVATION...). Pick it yourself if the title isn\'t in your box.')
         grid.addWidget(self.mode_cb, 0, 1)
         grid.addWidget(QLabel('Scale'), 1, 0)
@@ -517,6 +517,7 @@ class MainWindow(QMainWindow):
         self.scale_area.setToolTip('Read from the SCALE note inside your box. With no note there, the builder\'s usual scale is used. '
                                    'Pick one to set it for this area yourself.')
         grid.addWidget(self.scale_area, 1, 1); v.addLayout(grid)
+        for cb in (self.mode_cb, self.scale_area): cb.setStyleSheet('QComboBox{font-size:12px;padding:5px 22px 5px 8px}')
         self.clean_btn = _big('Clean up this area', primary=True); self.clean_btn.setEnabled(False)
         self.clean_btn.clicked.connect(self.clean_clicked); v.addWidget(self.clean_btn)
         self.prog = QWidget(); pv = QVBoxLayout(self.prog); pv.setContentsMargins(0, 8, 0, 0)
@@ -842,7 +843,7 @@ class MainWindow(QMainWindow):
                                'To get rid of an extra line or arrow, click it on the plan and press Delete.'))
         # what the area is, on one line: Electrical plan · Main (· which elevation, when the plan has more than one)
         row = QHBoxLayout()
-        self.area_type = QComboBox(); self.area_type.addItems(AREA_TYPES); self.area_type.setToolTip('What this area is on the master template'); row.addWidget(self.area_type, 3)
+        self.area_type = QComboBox(); self.area_type.addItems(AREA_TYPES[:1] + ['Blank plan'] + AREA_TYPES[1:]); self.area_type.setToolTip('What this area is on the master template'); row.addWidget(self.area_type, 3)
         for cb in (self.area_type,):
             cb.setStyleSheet('QComboBox{font-size:12px;padding:5px 22px 5px 8px}')
         self.area_type.activated.connect(self.area_type_changed)
@@ -859,7 +860,7 @@ class MainWindow(QMainWindow):
                      'Not set: a plan goes in the first empty elevation box.')
         v.addLayout(row); v.addWidget(self.elev_cb)
         self.elev_cb.setStyleSheet('QComboBox{font-size:12px;padding:5px 22px 5px 8px}')
-        self.area_type.currentTextChanged.connect(lambda t: self.level_cb.setVisible(t == 'Electrical plan'))
+        self.area_type.currentTextChanged.connect(lambda t: self.level_cb.setVisible(t in ('Electrical plan', 'Blank plan')))
         self.summary = QLabel(''); self.summary.setWordWrap(True); v.addWidget(self.summary)
         self.summary.setProperty('kind', 'muted')
         self.show_removed = QCheckBox('Show what was removed (faded red)'); self.show_removed.toggled.connect(self.draw_result); self.show_removed.hide()   # state only: View ▸ Show what was removed (X)
@@ -1090,14 +1091,14 @@ class MainWindow(QMainWindow):
                                     sorted({sh.path for sh in self.sheets}))
         if self.editing is not None and self.editing < len(self.plan.items):
             self.plan.replace(self.editing, self.result, self.region); n = self.editing
-            self.plan.items[n].area_type = self.area_type.currentText(); self.plan.items[n].elevation = self.elev_cb.currentData() or ''
+            self.plan.items[n].area_type = self._area_type(); self.plan.items[n].elevation = self.elev_cb.currentData() or ''
             self.plan.items[n].level = self.level_cb.currentData() or ''; self.plan.save()
             msg = f'Updated area {n + 1} in the plan.'
         else:
             if self.profile and self.result.stats.get('kind') != 'elevation':
                 self.profile.learn_turns(self.result.symbols); self._save_quietly()   # the turns you fixed: next time it knows
             lab = getattr(self.sheet, 'label', self.sheet.title)
-            self.plan.add(self.result, self.sheet.path, getattr(self.sheet, 'index', 0), self.sheet.kind, self.region, lab, self.area_type.currentText(),
+            self.plan.add(self.result, self.sheet.path, getattr(self.sheet, 'index', 0), self.sheet.kind, self.region, lab, self._area_type(),
                           self.elev_cb.currentData() or '', self.level_cb.currentData() if not is_elev(self.area_type.currentText()) else '')
             msg = f'Added to the plan ({len(self.plan.items)} area{"s" if len(self.plan.items) != 1 else ""}). Box the next area, or Export DWGs when you\'re done.'
         self.editing = None; self.fill_items(); self.redraw_box(); self.statusBar().showMessage(msg, 8000)
@@ -1752,6 +1753,8 @@ class MainWindow(QMainWindow):
                 import copy as _copy
                 prof = _copy.copy(prof); prof.inches_per_pt = k / 72
             mode = mode or self.mode_cb.currentData()
+            self._want_option = mode == 'option'
+            if mode == 'option': mode = 'plan'          # cleaned like a plan, then placed as an option
             if not prof.symbols and mode not in ('elevation', 'blank'): QMessageBox.information(self, 'Builder setup', 'Teach this builder at least one symbol first (Teach symbols…).'); return
             self.run_pdf_job(self.sheet.doc.name, self.sheet.index, self.region, prof, mode); return
         else:
@@ -1805,7 +1808,8 @@ class MainWindow(QMainWindow):
         elev = res.stats.get('kind') == 'elevation'
         if self.editing is not None and self.plan and is_elev(self.plan.items[self.editing].area_type) == elev: guess = self.plan.items[self.editing].area_type
         elif elev: guess = 'Interior elevation' if is_elev(self.area_type.currentText()) and 'Interior' in self.area_type.currentText() else 'Exterior elevation'
-        else: guess = 'Option' if is_option(res) else 'Electrical plan'
+        else: guess = 'Option' if (getattr(self, '_want_option', False) or is_option(res)) else 'Electrical plan'
+        if guess == 'Electrical plan' and res.stats.get('blank'): guess = 'Blank plan'     # same place on the template
         if self.area_type.findText(guess) >= 0: self.area_type.setCurrentText(guess)
         self.elev_cb.setVisible(not elev and bool(self.plan and len(self.plan.elevations) > 1))
         if elev:
@@ -1821,7 +1825,7 @@ class MainWindow(QMainWindow):
         i = self.elev_cb.findData(ev); self.elev_cb.setCurrentIndex(max(i, 0))
         lv = self.plan.items[self.editing].level if (self.editing is not None and self.plan) else ''
         self.level_cb.setCurrentIndex(LEVELS.index(lv) if lv in LEVELS else level_rank(res))
-        show = self.area_type.currentText() == 'Electrical plan'; self.level_cb.setVisible(show)
+        show = self.area_type.currentText() in ('Electrical plan', 'Blank plan'); self.level_cb.setVisible(show)
 
     def _K(self):
         """Building inches per page point for the area on screen (the scale it was cleaned at)."""
@@ -1877,12 +1881,18 @@ class MainWindow(QMainWindow):
                 self.run_clean(); return
             return
 
+    def _area_type(self):
+        """What the area is on the template: a blank plan takes an electrical plan's place (its electrical goes on later)."""
+        t = self.area_type.currentText()
+        return 'Electrical plan' if t == 'Blank plan' else t
+
     def area_type_changed(self, _=None):
-        """Switching between a plan and an elevation cleans the box again the other way."""
-        if not self.result: return
-        want = is_elev(self.area_type.currentText())
-        if want != (self.result.stats.get('kind') == 'elevation') and self.sheet and self.sheet.kind == 'pdf':
-            self.run_clean('elevation' if want else 'plan')
+        """Switching between a plan, a blank plan and an elevation cleans the box again that way."""
+        if not self.result or not (self.sheet and self.sheet.kind == 'pdf'): return
+        t = self.area_type.currentText()
+        want = 'elevation' if is_elev(t) else 'blank' if t == 'Blank plan' else 'option' if t == 'Option' else 'plan'
+        was = 'elevation' if self.result.stats.get('kind') == 'elevation' else 'blank' if self.result.stats.get('blank') else 'plan'
+        if want != was and not (want == 'option' and was == 'plan'): self.run_clean(want)
 
     def guess_elevation(self, res):
         """An elevation name written inside the box (e.g. 'ELEVATION B - MODERN') picks the elevation."""

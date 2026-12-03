@@ -172,7 +172,8 @@ SHEET_REF = re.compile(r'^[A-Z]{1,2}-?\d{1,2}(\.\d{1,2})?[A-Z]?$')
 
 def section_marks(pl, words):
     """The builder's section and elevation callouts: a circle holding a sheet number ('3' over 'A5.0B'), with its
-    arrow head (outline and filled half) around it and its dashed cut line running off it. They point at other
+    arrow head (outline and filled half) around it. The dashed line running off it stays: a patio's or
+    porch's edge can run right through a callout. They point at other
     sheets, so they never belong on our plan."""
     refs = [(w['cx'], w['cy']) for w in words if SHEET_REF.match(re.sub(r'\s', '', w['n']))]
     if not refs: return set(), []
@@ -189,31 +190,6 @@ def section_marks(pl, words):
         z = (cx - 1.7 * rad, cy - 1.7 * rad, cx + 1.7 * rad, cy + 1.7 * rad)
         mine = [j for j, q in enumerate(pl) if z[0] <= q['rect'].x0 and q['rect'].x1 <= z[2] and z[1] <= q['rect'].y0 and q['rect'].y1 <= z[3]]
         out.update(mine)
-        # its cut line: thin dashes on the circle's centre line, one after another, starting at the arrow head
-        for horiz in (True, False):
-            for sgn in (1, -1):
-                at = (z[2] if sgn > 0 else z[0]) if horiz else (z[3] if sgn > 0 else z[1])
-                fill = None
-                while True:
-                    nxt = None
-                    for j, q in enumerate(pl):
-                        if j in out: continue
-                        b = q['rect']
-                        if horiz:
-                            if b.height > 4 or b.width > 80 or abs((b.y0 + b.y1) / 2 - cy) > 1.5: continue
-                            gap = b.x0 - at if sgn > 0 else at - b.x1
-                        else:
-                            if b.width > 4 or b.height > 80 or abs((b.x0 + b.x1) / 2 - cx) > 1.5: continue
-                            gap = b.y0 - at if sgn > 0 else at - b.y1
-                        far = (b.x1 - at if sgn > 0 else at - b.x0) if horiz else (b.y1 - at if sgn > 0 else at - b.y0)
-                        near_c = ((b.x0 - cx) * sgn if horiz else (b.y0 - cy) * sgn) if sgn > 0 else ((cx - b.x1) if horiz else (cy - b.y1))
-                        if gap < -2 and not (far > 0 and near_c >= 0): continue          # one reaching out from under the arrow head
-                        gap = max(gap, 0.0)
-                        if gap < 14 and (fill is None or q.get('fill') == fill) and (nxt is None or gap < nxt[0]):
-                            nxt = (gap, j)
-                    if nxt is None: break
-                    q = pl[nxt[1]]; out.add(nxt[1]); fill = q.get('fill') if fill is None else fill
-                    b = q['rect']; at = (b.x1 if sgn > 0 else b.x0) if horiz else (b.y1 if sgn > 0 else b.y0)
     return out, rings
 
 

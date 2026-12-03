@@ -4,10 +4,10 @@
   "Flipping through sheets is much faster."
  ],
  "everything": [
-  "Step 1's This is box fills in its guess (plan, blank plan or elevation) as soon as you draw a box, so you can change it before cleaning. A blank plan says so in step 2.",
+  "Step 1's This is box guesses as soon as you draw a box (electrical plan, option, blank plan or elevation), and step 2 shows Blank plan for a blank one. Change either and it cleans again that way.",
   "Step 1's Scale box shows the scale it found on the sheet (or the builder's usual one) as soon as you draw a box, so you can change it before cleaning.",
   "Flipping through sheets is much faster.",
-  "Blank and electrical plans: the builder's section and elevation callouts (circle, arrow, dashed cut line) are taken off.",
+  "Blank and electrical plans: the builder's section and elevation callouts (circle and arrow) are taken off.",
   "Cleaned Up Plans: double-click or right-click a line to rename it, just for your own organizing.",
   "New Plan: each PDF holds All the elevations or Just one, named freely (B, Modern, 2...). Nothing is guessed from the file name.",
   "Quit works even with the New Plan window open.",

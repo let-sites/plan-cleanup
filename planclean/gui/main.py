@@ -1382,17 +1382,24 @@ class MainWindow(QMainWindow):
         from planclean import elevation
         from planclean.jobs import looks_blank
         try:
-            e = elevation.looks_like_elevation(self.sheet.page, self.region, quick=True)
-            mode = 'elevation' if e else 'option' if self._title_says_option() else \
-                'blank' if looks_blank(self.sheet.page, self.region) else 'plan' if e is False else 'auto'
+            reg = self._title_region()
+            e = elevation.looks_like_elevation(self.sheet.page, reg, quick=True)
+            mode = 'elevation' if e else 'option' if self._title_says_option(reg) else \
+                'blank' if looks_blank(self.sheet.page, reg) else 'plan' if e is False else 'auto'
         except Exception: mode = 'auto'
         self.mode_cb.setCurrentIndex(max(0, self.mode_cb.findData(mode)))
 
-    def _title_says_option(self):
+    def _title_region(self):
+        """The box and a strip under it: the title (and its SCALE line) often sits just under the drawing, and a
+        box drawn tight around the plan leaves it out."""
+        x0, y0, x1, y1 = self.region; h = y1 - y0
+        return (x0, y0, x1, min(y1 + max(0.2 * h, 60), self.sheet.page.rect.y1))
+
+    def _title_says_option(self, reg=None):
         """The biggest typed words in the box (its title) call it an option: OPT. CHEF'S KITCHEN. A room named
         OPT. DEN inside a plan isn't its title."""
         from planclean.vec import page_text
-        ls = page_text(self.sheet.page, self.region)
+        ls = page_text(self.sheet.page, reg or self.region)
         if not ls: return False
         big = max(l.get('size', 0) for l in ls)
         title = ' '.join(l['text'] for l in ls if l.get('size', 0) >= 0.8 * big and big >= 16).upper()
@@ -1867,7 +1874,7 @@ class MainWindow(QMainWindow):
             return self._scale_seen[1]
         try:
             from planclean.vec import page_text
-            x0, y0, x1, y1 = self.region
+            x0, y0, x1, y1 = self._title_region()
             for l in page_text(self.sheet.page):
                 b = l['bbox']
                 if x0 <= (b[0] + b[2]) / 2 <= x1 and y0 <= (b[1] + b[3]) / 2 <= y1:

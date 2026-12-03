@@ -861,6 +861,7 @@ class MainWindow(QMainWindow):
         v.addLayout(row); v.addWidget(self.elev_cb)
         self.elev_cb.setStyleSheet('QComboBox{font-size:12px;padding:5px 22px 5px 8px}')
         self.area_type.currentTextChanged.connect(lambda t: self.level_cb.setVisible(t in ('Electrical plan', 'Blank plan')))
+        self.area_type.currentTextChanged.connect(lambda t: hasattr(self, 'copy_btn') and self.copy_btn.setVisible(t == 'Blank plan'))
         self.summary = QLabel(''); self.summary.setWordWrap(True); v.addWidget(self.summary)
         self.summary.setProperty('kind', 'muted')
         self.show_removed = QCheckBox('Show what was removed (faded red)'); self.show_removed.toggled.connect(self.draw_result); self.show_removed.hide()   # state only: View ▸ Show what was removed (X)
@@ -892,7 +893,7 @@ class MainWindow(QMainWindow):
         self.heights_btn = QPushButton('Ceiling Heights'); self.heights_btn.clicked.connect(self.heights_from_sheet)
         self.heights_btn.setToolTip('Finds the floor plan sheet that matches this area and copies its ceiling heights across')
         grid.addWidget(self.heights_btn, 1, 0)
-        self.copy_btn = QPushButton('Copy Electrical From…'); self.copy_btn.clicked.connect(self.copy_electrical_from)
+        self.copy_btn = QPushButton('Copy Electrical From…'); self.copy_btn.clicked.connect(self.copy_electrical_from); self.copy_btn.hide()
         self.copy_btn.setToolTip('For a blank plan: copies the symbols, wires and notes from a cleaned plan of the same house and level '
                                  '(another elevation), lined up by the walls')
         grid.addWidget(self.copy_btn, 2, 0, 1, 2)
@@ -1875,6 +1876,7 @@ class MainWindow(QMainWindow):
         lv = self.plan.items[self.editing].level if (self.editing is not None and self.plan) else ''
         self.level_cb.setCurrentIndex(LEVELS.index(lv) if lv in LEVELS else level_rank(res))
         show = self.area_type.currentText() in ('Electrical plan', 'Blank plan'); self.level_cb.setVisible(show)
+        self.copy_btn.setVisible(self.area_type.currentText() == 'Blank plan')     # only a blank plan gets its electrical copied
 
     def _K(self):
         """Building inches per page point for the area on screen (the scale it was cleaned at)."""

@@ -975,6 +975,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             d = np.hypot(hxy[:, 0] - pt[0], hxy[:, 1] - pt[1]); d[~wire_ok] = 1e9
             for j, h in enumerate(hits):          # a fan's blades were erased: its wires end where the blades began
                 if h.get('blades') and d[j] <= h['hw'] + 14: d[j] = min(d[j], ATTACH)
+                elif h['cls'] == 'fan' and h.get('hw', 0) > 16 and d[j] <= h['hw'] + 4: d[j] = min(d[j], ATTACH)   # a taught fan's blades too
             i = int(d.argmin())
             if d[i] <= ATTACH:
                 # lights are wired to switches: a switch just beside an outlet takes the wire
@@ -1130,6 +1131,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             # to drawing units (y is flipped, so the arc runs the other way round)
             X, Y = tx(cx, cy); res.arcs.append(('wiring', float(X), float(Y), float(r * K), float((-a1) % 360), float((-a0) % 360)))
         else: res.lines.append(('wiring', [tx(*f[1]), tx(*f[2])], False))
+    wired = set()                    # symbols a wire was drawn to
     _ch = join_free_ends(split_at_symbols(wiring.chain(wire_pieces, gap=16.0)))
     for seq in _ch:
         P = np.vstack([seq[0]] + [q[1:] if np.hypot(*(q[0] - seq[0][-1])) < 0.05 else q for q in seq[1:]])
@@ -1234,6 +1236,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
                     f = ('line', tuple(hA), tuple(hB))
         if f is None:                                        # nothing fits: keep the builder's wire, joined up
             res.lines.append(('wiring', [tx(*v) for v in P], False)); continue
+        wired.update(x for x in (ia, ib) if x >= 0)
         if f[0] == 'arc' and hA is not None and hB is not None:
             sym_wires.append((ia, ib, f)); continue          # drawn below, once wires that run together are matched up
         # the wire kept its own end by a symbol (its spoke or tail went with the builder's symbol): join it on
@@ -1241,6 +1244,37 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             if h is not None and used_ is None and 0.5 < float(np.hypot(*(pt - h))) <= 24:
                 emit(('line', tuple(h), tuple(pt)))
         emit(f)
+    # A switch right beside its light or fan (a toilet room): the builder's wire is a dash or two between them,
+    # too short to read as a wire. The builder's pen between the two, clear of both symbols, is that wire.
+    SWITCHED = ('ceiling_light', 'wall_light', 'disk_light', 'recessed_can', 'pendant', 'fan', 'exhaust_fan')
+    elec = [k for k, p in enumerate(pl) if role(p) == 'electrical' and not in_word[k] and k not in blade_sides and id(p) not in fan_parts]
+    def inside(pt, b): return b[0] <= pt[0] <= b[2] and b[1] <= pt[1] <= b[3]
+    pairs = []                       # (switch, fixture, A, B, L, unit) close enough for a wire too short to read
+    for i, h in enumerate(hits):
+        if h['cls'] not in ('switch', 'dimmer') or i in wired: continue
+        for j, g in enumerate(hits):
+            if g['cls'] not in SWITCHED: continue
+            A, B = np.array([h['x'], h['y']]), np.array([g['x'], g['y']]); L = float(np.hypot(*(B - A)))
+            if 10.0 < L < 32.0: pairs.append((i, j, A, B, L, (B - A) / L))
+    if pairs:
+        pens = [np.array(v[:2], float) for k in elec for q in polylines(pl[k]) for v in q]
+        pens = [v for v in pens if not any(inside(v, b) for b in hit_boxes)]       # clear of every symbol
+        votes = {}
+        for v in pens:
+            # each bit of pen belongs to the one switch-to-fixture run it lies closest along
+            best = None
+            for n, (i, j, A, B, L, u) in enumerate(pairs):
+                t = float((v - A) @ u) / L; off = float(u[0] * (v - A)[1] - u[1] * (v - A)[0])
+                if 0.2 <= t <= 0.8 and abs(off) < 7.0 and (best is None or abs(off) < best[0]): best = (abs(off), n, off)
+            if best: votes.setdefault(best[1], []).append(best[2])
+        for i in sorted({p_[0] for p_ in pairs}):
+            mine = [n for n in votes if pairs[n][0] == i]
+            if not mine: continue
+            n = max(mine, key=lambda n: (len(votes[n]), -pairs[n][4]))
+            _, j, A, B, L, u = pairs[n]
+            nrm = np.array([-u[1], u[0]])
+            sag = (1 if np.mean(votes[n]) >= 0 else -1) * 0.25 * L       # a small bow, to the side the builder drew it
+            sym_wires.append((i, j, wiring.arc_through(tuple(A), tuple((A + B) / 2 + nrm * sag), tuple(B)))); wired.add(i)
     # Wires from side-by-side symbols (a double switch) to one symbol bow the same way, as parallel arcs.
     groups = {}
     for k, (a, b, f) in enumerate(sym_wires):

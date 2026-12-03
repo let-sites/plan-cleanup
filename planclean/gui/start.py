@@ -516,8 +516,9 @@ class StartDialog(QDialog):
             except Exception: pass
             cache[f] = found
         pages = cache[f]
-        if g: return g, 'from the file name', pages
+        # the sheet titles are what the builder wrote; a letter at the end of a file name is only a guess
         if len(pages) == 1: return pages[0], 'from the sheet titles', pages
+        if g and not pages: return g, 'guessed from the file name: check it', pages
         if len(pages) > 1: return '', 'every elevation: ' + ', '.join(pages), pages
         return '', '', pages
 
@@ -540,7 +541,7 @@ class StartDialog(QDialog):
             cb.setCurrentText(keep.get(f) if f in keep else g); cb.setMinimumWidth(220)
             cb.lineEdit().setPlaceholderText('Every elevation' if pages else 'Not found: pick one')
             note = QLabel(f'({why})' if why else ('' if pages or g else '(not in the name or the sheet titles: pick it, or set it in step 2)'))
-            note.setStyleSheet('border:none;background:transparent;color:#6b7a86')
+            note.setStyleSheet('border:none;background:transparent;color:' + ('#b06a00' if 'guess' in why else '#6b7a86'))
             lab = QLabel(Path(f).name); lab.setStyleSheet('border:none;background:transparent;font-weight:600')
             row = QHBoxLayout(); row.addWidget(cb); row.addWidget(note, 1)
             self.elev_form.addRow(lab, row); self._elev_cbs[f] = cb

@@ -334,6 +334,7 @@ def guess_file_elevation(path, known=()):
     stem = Path(path).stem.upper()
     for n in known:
         if re.search(r'(?<![A-Z])' + re.escape(n.upper()) + r'(?![A-Z])', stem): return n
+    if re.search(r'(?:REV(?:ISION)?|PART|SHEET|SET|PG|PAGE|VOL)\.?\s*[-_ ]?\s*[A-H]$', stem): return ''   # 'Rev B', 'Part A': not an elevation
     m = re.search(r'(?:ELEV(?:ATION)?\.?\s*|[-_ ])([A-H])$', stem)
     return elevation_name(m.group(1), known) if m else ''
 

@@ -48,7 +48,10 @@ def read_title(pdf_path, page_index, region):
     line = min(tall, key=lambda wr: abs((wr[1].y0 + wr[1].y1) / 2 - d.y1))[1]
     mid = (line.y0 + line.y1) / 2
     near = [(w, r) for w, r in rs if abs((r.y0 + r.y1) / 2 - mid) < 1.6 * big]     # its line and the one under it
-    return ' '.join(w['n'].upper() for w, r in sorted(near, key=lambda wr: (round(wr[1].y0 / big), wr[1].x0)))
+    title = ' '.join(w['n'].upper() for w, r in sorted(near, key=lambda wr: (round(wr[1].y0 / big), wr[1].x0)))
+    # its SCALE line can be smaller and a little further off: taken from anywhere in the strip
+    sc = [w['n'].upper() for w, r in sorted(rs, key=lambda wr: abs((wr[1].y0 + wr[1].y1) / 2 - mid)) if 'SCALE' in w['n'].upper()]
+    return title + (' ' + sc[0] if sc and sc[0] not in title else '')
 
 
 def kind_from_title(t):

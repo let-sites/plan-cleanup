@@ -1413,7 +1413,8 @@ class MainWindow(QMainWindow):
                 k = kind_from_title(out.get('t', ''))
                 if k: self.mode_cb.setCurrentIndex(max(0, self.mode_cb.findData(k)))
             if here and self.scale_area.currentIndex() == 0:          # its drawn SCALE line too (I/4" is 1/4")
-                sk = _scale_k(re.sub(r'(?<![A-Z0-9])[IL|](?=/)', '1', out.get('t', '')))
+                t = re.sub(r'(SCALE:?\s*)[IL|](?=/)', r'\g<1>1', out.get('t', ''))
+                sk = _scale_k(re.sub(r'(?<![A-Z0-9])[IL|](?=/)', '1', t))
                 if sk: self._scale_seen = (key, sk); self._show_sheet_scale()
         timer.timeout.connect(check); timer.start(150)
 

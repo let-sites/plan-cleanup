@@ -1257,7 +1257,16 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             A, B = np.array([h['x'], h['y']]), np.array([g['x'], g['y']]); L = float(np.hypot(*(B - A)))
             if 10.0 < L < 32.0: pairs.append((i, j, A, B, L, (B - A) / L))
     if pairs:
-        pens = [np.array(v[:2], float) for k in elec for q in polylines(pl[k]) for v in q]
+        def spoke(q):
+            """A straight stroke that points at a symbol's centre beside it: that symbol's stem or crosshair, not a wire."""
+            Q = np.array([v[:2] for v in q], float); C = Q[-1] - Q[0]; Lc = float(np.hypot(*C))
+            if Lc < 1 or float(np.abs((Q - Q[0]) @ (np.array([-C[1], C[0]]) / Lc)).max()) > 0.3: return False
+            u = C / Lc
+            for h in hits:
+                c = np.array([h['x'], h['y']]) - Q[0]
+                if abs(float(u[0] * c[1] - u[1] * c[0])) < 1.5 and float(np.hypot(*(Q - c - Q[0]).T).min()) < h.get('hw', 8) + 6: return True
+            return False
+        pens = [np.array(v[:2], float) for k in elec for q in polylines(pl[k]) if not spoke(q) for v in q]
         pens = [v for v in pens if not any(inside(v, b) for b in hit_boxes)]       # clear of every symbol
         votes = {}
         for v in pens:

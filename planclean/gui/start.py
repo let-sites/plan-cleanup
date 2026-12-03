@@ -389,7 +389,7 @@ class StartDialog(QDialog):
         dv.addWidget(self.elev_box, 0, Qt.AlignHCenter)       # centred, like the buttons under it
         self.file_btn = _big('Choose files…', primary=True); self.file_btn.clicked.connect(self.choose_file)
         self.file_lbl = QLabel('or drag them here'); self.file_lbl.setAlignment(Qt.AlignCenter); self.file_lbl.setStyleSheet('border:none;background:transparent;color:#6b7a86')
-        self.clear_btn = QPushButton('Clear'); self.clear_btn.clicked.connect(self.clear_files); self.clear_btn.hide()
+        self.clear_btn = QPushButton('Clear'); self.clear_btn.setProperty('round', True); self.clear_btn.clicked.connect(self.clear_files); self.clear_btn.hide()
         row = QHBoxLayout(); row.addStretch(); row.addWidget(self.file_btn); row.addWidget(self.clear_btn); row.addStretch(); dv.addLayout(row); dv.addWidget(self.file_lbl)
         v.addWidget(drop)
         v.addWidget(_heading('3', 'Builder'))
@@ -489,7 +489,8 @@ class StartDialog(QDialog):
 
     def clear_files(self):
         self.paths = []; self.path = None; self.name_lbl.hide(); self.file_lbl.show(); self.clear_btn.hide(); self._fill_elev_rows()
-        self.file_btn.setText('Choose files…'); self.update_state()
+        self.file_btn.setText('Choose files…'); self.file_btn.setProperty('kind', 'primary'); self.file_btn.setProperty('round', False)
+        self.file_btn.setMinimumHeight(38); self.file_btn.style().unpolish(self.file_btn); self.file_btn.style().polish(self.file_btn); self.update_state()
 
     def _drop_style(self, active):
         """The dotted drop box turns blue while a plan is dragged over the window."""
@@ -559,9 +560,10 @@ class StartDialog(QDialog):
             one.toggled.connect(cb.setEnabled); cb.lineEdit().editingFinished.connect(self._share_names)
             one.toggled.connect(lambda on, cb=cb: on and not cb.currentText() and cb.lineEdit().setFocus())
             note = QLabel(f'({why})' if why else '')
-            note.setStyleSheet('border:none;background:transparent;color:#6b7a86')
-            for w in (allb, one): w.setStyleSheet('background:transparent')
-            lab = QLabel(f'{Path(f).name} holds:'); lab.setStyleSheet('border:none;background:transparent;font-weight:600')
+            note.setStyleSheet('border:none;background:transparent;color:#6b7a86;font-size:14px')
+            for w in (allb, one): w.setStyleSheet('background:transparent;font-size:15px')
+            cb.setStyleSheet('font-size:15px')
+            lab = QLabel(f'{Path(f).name} holds:'); lab.setStyleSheet('border:none;background:transparent;font-weight:600;font-size:15px')
             r = len(self._elev_cbs)
             for c, w in enumerate((lab, allb, one, cb, note)):
                 self.elev_form.addWidget(w, r, c, Qt.AlignVCenter | Qt.AlignLeft)
@@ -601,7 +603,7 @@ class StartDialog(QDialog):
         # the file names take the top spot; the button becomes "Add more files…" underneath
         self.name_lbl.setText('<br>'.join(Path(p).name for p in self.paths)); self.name_lbl.show(); self.file_lbl.hide(); self.clear_btn.show()
         self._fill_elev_rows()
-        self.file_btn.setText('Add more files…'); self.file_btn.setProperty('kind', 'big'); self.file_btn.setMinimumHeight(28)
+        self.file_btn.setText('Add more files…'); self.file_btn.setProperty('kind', ''); self.file_btn.setProperty('round', True); self.file_btn.setMinimumHeight(28)
         self.file_btn.style().unpolish(self.file_btn); self.file_btn.style().polish(self.file_btn)
         self.sheets.clear(); self._timer.stop(); self.doc = None
         try:

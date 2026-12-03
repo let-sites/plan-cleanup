@@ -3,7 +3,7 @@ from __future__ import annotations
 import os, re, sys, math, traceback, tempfile
 from pathlib import Path
 import pymupdf
-from PySide6.QtCore import Qt, QThread, Signal, QObject, QPointF, QRectF, QTimer, QSize
+from PySide6.QtCore import Qt, QThread, Signal, QObject, QPointF, QRectF, QTimer, QSize, QEvent
 from PySide6.QtGui import QFont, QAction, QColor, QPixmap, QImage, QIcon, QKeySequence, QTransform
 from PySide6.QtWidgets import (QApplication, QMainWindow, QFileDialog, QListWidget, QListWidgetItem, QDockWidget,
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QComboBox, QTabWidget, QTableWidget, QTableWidgetItem,
@@ -374,7 +374,9 @@ class MainWindow(QMainWindow):
         from PySide6.QtCore import QTimer
         for w in QApplication.topLevelWidgets():
             if isinstance(w, QDialog) and w.isVisible(): w.reject()
-        QTimer.singleShot(0, self.close)
+        def _close():
+            if self.close(): QApplication.instance().quit()     # (a window's own wait loop could hold the app open)
+        QTimer.singleShot(0, _close)
 
     def manage_builders(self):
         self._settings_tab = 2
@@ -2764,6 +2766,13 @@ def main():
     app = QApplication(sys.argv); app.setApplicationName('Plan Cleanup')
     from . import style; style.apply(app)
     w = MainWindow(); w.showMaximized()          # fill the screen (not macOS full-screen mode)
+    class _QuitWatch(QObject):
+        """Quit from the Dock (or the Mac logging out) with a window like New plan open: close it, then quit."""
+        def eventFilter(self, obj, ev):
+            if obj is app and ev.type() == QEvent.Quit and any(isinstance(d, QDialog) and d.isVisible() for d in app.topLevelWidgets()):
+                w.quit_app(); return True       # (the quit it ends with comes back here too, with nothing open: let it through)
+            return False
+    _qw = _QuitWatch(app); app.installEventFilter(_qw)
     if len(sys.argv) > 1: w.load(sys.argv[1:])
     else:
         from planclean.profile import config_dir

@@ -1,0 +1,16 @@
+{
+ "_about": "Claude's running list of what's new, one line each, for File > Publish Update. The app adds any line here that isn't in the box yet; your edits in the box are kept on your Mac.",
+ "stable": [
+  "Flipping through sheets is much faster."
+ ],
+ "everything": [
+  "Flipping through sheets is much faster.",
+  "Blank and electrical plans: the builder's section and elevation callouts (circle, arrow, dashed cut line) are taken off.",
+  "Cleaned Up Plans: double-click or right-click a line to rename it, just for your own organizing.",
+  "New Plan: each PDF holds All the elevations or Just one, named freely (B, Modern, 2...). Nothing is guessed from the file name.",
+  "Quit works even with the New Plan window open.",
+  "Sheets list: no elevation name after each page.",
+  "Ceiling fans come out as full blocks, and fan notes are no longer read as wiring notes.",
+  "Fan switch wires end at the fan's centre, and short switch wires (toilet rooms) are drawn."
+ ]
+}

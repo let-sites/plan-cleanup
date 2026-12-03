@@ -1,6 +1,6 @@
 """Plan Cleanup main window."""
 from __future__ import annotations
-import os, re, sys, math, traceback, tempfile
+import os, re, sys, json, math, traceback, tempfile
 from pathlib import Path
 import pymupdf
 from PySide6.QtCore import Qt, QThread, Signal, QObject, QPointF, QRectF, QTimer, QSize, QEvent
@@ -145,6 +145,44 @@ def run_in_thread(parent, fn, on_done, title):
     w.failed.connect(lambda msg: QTimer.singleShot(0, dlg, lambda: err(msg)))
     parent._threads = getattr(parent, '_threads', []) + [(th, w)]
     th.start()
+
+class UpdateNotes:
+    """The What's new box of Publish Update, one draft for Stable and one for Everything. Claude keeps a running
+    list in update_notes.json (in the code); the admin's edits are kept on this Mac, and once a line is published
+    it isn't offered again. Every publish is kept in the history too."""
+    def __init__(self):
+        from planclean.profile import config_dir
+        self.f = config_dir() / 'update_notes.json'
+        try: self.d = json.loads(self.f.read_text())
+        except Exception: self.d = {}
+        try: self.repo = json.loads((Path(__file__).resolve().parents[2] / 'update_notes.json').read_text())
+        except Exception: self.repo = {}
+
+    def text(self, track):
+        mine = self.d.get('drafts', {}).get(track, '')
+        have = {l.strip().lstrip('-•* ').strip() for l in mine.splitlines()}
+        done = set(self.d.get('published', {}).get(track, [])) | set(self.d.get('offered', {}).get(track, []))
+        new = [l for l in self.repo.get(track, []) if l not in have and l not in done]
+        if new:          # offered once: deleting a line from the box keeps it gone
+            self.d.setdefault('offered', {}).setdefault(track, []).extend(new)
+            mine = (mine.rstrip() + '\n' if mine.strip() else '') + '\n'.join(f'- {l}' for l in new)
+            self.keep(track, mine)
+        return mine
+
+    def keep(self, track, txt):
+        self.d.setdefault('drafts', {})[track] = txt; self._save()
+
+    def published(self, track, txt, version):
+        import time
+        lines = [l.strip().lstrip('-•* ').strip() for l in txt.splitlines() if l.strip()]
+        self.d.setdefault('published', {}).setdefault(track, []).extend(lines)
+        self.d.setdefault('history', []).append({'version': version, 'track': track, 'when': time.strftime('%Y-%m-%d %H:%M'), 'notes': txt})
+        self.d['drafts'][track] = ''; self._save()
+
+    def _save(self):
+        try: self.f.parent.mkdir(parents=True, exist_ok=True); self.f.write_text(json.dumps(self.d, indent=1))
+        except Exception: pass
+
 
 class SettingsDialog(QDialog):
     def __init__(self, settings: Settings, parent=None):
@@ -681,15 +719,23 @@ class MainWindow(QMainWindow):
         stable_rb = QRadioButton('Stable: what everyone has now, plus fixes only'); stable_rb.setChecked(True)
         all_rb = QRadioButton('Everything on this Mac, new features included')
         for b in (stable_rb, all_rb): v.addWidget(b)
-        v.addWidget(QLabel('What\'s new (everyone sees this the next time they open the app):'))
+        v.addWidget(QLabel('What\'s new (everyone sees this the next time they open the app). Kept for next time as you edit it:'))
         from PySide6.QtWidgets import QPlainTextEdit
         notes = QPlainTextEdit(); notes.setPlaceholderText('e.g. Wires that run under a room name now reach their light.'); v.addWidget(notes)
+        drafts = UpdateNotes()
+        track = lambda: 'stable' if stable_rb.isChecked() else 'everything'
+        shown = {'t': track()}; notes.setPlainText(drafts.text(shown['t']))
+        def swap():
+            drafts.keep(shown['t'], notes.toPlainText()); shown['t'] = track(); notes.setPlainText(drafts.text(shown['t']))
+        stable_rb.toggled.connect(lambda _on: swap())
+        notes.textChanged.connect(lambda: drafts.keep(shown['t'], notes.toPlainText()))
         bb = QDialogButtonBox(); go = bb.addButton('Publish', QDialogButtonBox.AcceptRole); go.setProperty('kind', 'primary')
         bb.addButton(QDialogButtonBox.Cancel); bb.accepted.connect(d.accept); bb.rejected.connect(d.reject); v.addWidget(bb)
         d.resize(520, 300)
         if d.exec() != QDialog.Accepted: return
         try: info = pc_update.publish(notes.toPlainText(), stable=stable_rb.isChecked())
         except Exception as e: QMessageBox.critical(self, 'Publish Update', f'Could not publish:\n{e}'); return
+        drafts.published(track(), notes.toPlainText(), info.get('version', ''))
         QMessageBox.information(self, 'Publish Update', f'Published {info["version"]} ({"stable: fixes only" if stable_rb.isChecked() else "everything on this Mac"}).\n\n'
                                 'Once OneDrive has synced, anyone with Plan Cleanup open sees a bar saying an update is ready, and everyone else gets it the next time they open it.')
 

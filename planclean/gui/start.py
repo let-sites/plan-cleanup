@@ -365,7 +365,8 @@ class StartDialog(QDialog):
         row = QHBoxLayout()
         self.project = QLineEdit(); self.project.setPlaceholderText('Community'); self.project.setMinimumHeight(30)
         self.elevations = QLineEdit(); self.elevations.setPlaceholderText('Elevation names, e.g. Modern, Traditional, Farmhouse'); self.elevations.setMinimumHeight(30)
-        row.addWidget(self.project, 1); row.addWidget(self.elevations, 2); v.addLayout(row)
+        row.addWidget(self.project, 1); v.addLayout(row)
+        self.elevations.hide()      # (kept for the plan's list: filled from what's set beside each PDF)
         v.addWidget(_heading('2', 'Builder\'s files (PDF or DWG, one or several)'))
         self.drop = drop = QFrame(); self._drop_style(False)
         dv = QVBoxLayout(drop); dv.setContentsMargins(20, 22, 20, 22)
@@ -534,7 +535,8 @@ class StartDialog(QDialog):
             for e in [found[f][0]] + found[f][2]:
                 if e and e not in known: known.append(e)
         if known and not self.elevations.hasFocus(): self.elevations.setText(', '.join(known))
-        names = list(known)          # the plan's own names (letters, numbers, names: whatever this builder uses)
+        # the names already used beside the other PDFs (letters, numbers, names: whatever this builder uses)
+        names = list(known) + [t for _, t in keep.values() if t.strip() and t.strip() not in known]
         for f in self.paths:
             g, why, pages = found[f]
             one_now, txt = keep.get(f, (bool(g), g))
@@ -543,7 +545,7 @@ class StartDialog(QDialog):
             cb = QComboBox(); cb.setEditable(True); cb.addItems(names); cb.setMinimumWidth(230)
             cb.setCurrentText(txt or ''); cb.lineEdit().setPlaceholderText('its name, e.g. B, 2 or Modern')
             (one if one_now else allb).setChecked(True); cb.setEnabled(one_now)
-            one.toggled.connect(cb.setEnabled)
+            one.toggled.connect(cb.setEnabled); cb.lineEdit().editingFinished.connect(self._share_names)
             one.toggled.connect(lambda on, cb=cb: on and not cb.currentText() and cb.lineEdit().setFocus())
             note = QLabel(f'({why})' if why else '')
             note.setStyleSheet('border:none;background:transparent;color:#6b7a86')
@@ -552,9 +554,29 @@ class StartDialog(QDialog):
             row = QHBoxLayout(); row.addWidget(allb); row.addSpacing(12); row.addWidget(one); row.addWidget(cb); row.addWidget(note, 1)
             self.elev_form.addRow(lab, row); self._elev_cbs[f] = {'one': one, 'cb': cb, 'grp': grp}
 
+    def _sync_names(self):
+        """The plan's elevation list: what the sheet titles named, plus what's set beside each PDF."""
+        from planclean.plan import elevation_name
+        have = [e.strip() for e in self.elevations.text().split(',') if e.strip()]
+        for w in self._elev_cbs.values():
+            t = w['cb'].currentText().strip()
+            if w['one'].isChecked() and t:
+                t = elevation_name(t, have)
+                if t not in have: have.append(t)
+        self.elevations.setText(', '.join(have))
+
+    def _share_names(self):
+        """A name typed beside one PDF is offered beside the others."""
+        names = [w['cb'].currentText().strip() for w in self._elev_cbs.values() if w['cb'].currentText().strip()]
+        for w in self._elev_cbs.values():
+            cb = w['cb']
+            for n in names:
+                if cb.findText(n) < 0: cb.addItem(n)
+
     def file_elevations(self):
         """{file: elevation} for each file that holds just one elevation (a file with all of them isn't listed)."""
         from planclean.plan import elevation_name
+        self._sync_names()
         known = [e.strip() for e in self.elevations.text().split(',') if e.strip()]
         return {f: elevation_name(w['cb'].currentText().strip(), known) for f, w in self._elev_cbs.items()
                 if w['one'].isChecked() and w['cb'].currentText().strip()}

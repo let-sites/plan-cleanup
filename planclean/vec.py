@@ -1,5 +1,6 @@
 """Vector paths from PDF pages: geometry helpers, pens and rasterising."""
 from __future__ import annotations
+import re
 import numpy as np, cv2
 
 def _bez(p0, p1, p2, p3, n=10):
@@ -68,7 +69,9 @@ def option_wire_layers(paths):
         return any(abs(x - v[0]) < 3 and abs(y - v[1]) < 3 for i in (-1, 0, 1) for j in (-1, 0, 1) for x, y in cell.get((cx + i, cy + j), ()))
     out = set()
     for k, ps in by.items():
-        if not k or layer_default(k) == 'remove' or k.upper().split('|')[-1].startswith('E-'): continue
+        n_ = k.upper().split('|')[-1]
+        if not k or layer_default(k) == 'remove' or n_.startswith('E-'): continue
+        if re.search(r'WALL|DOOR|WIN|WDW|STAIR', n_): continue     # the building itself, never wiring (a blank plan's curves)
         pieces = [np.array(q, float) for p in ps for q in polylines(p) if len(q) >= 2]
         if not any(touches(q[0]) or touches(q[-1]) for q in pieces): continue
         n = c = 0

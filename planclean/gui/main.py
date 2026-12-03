@@ -343,7 +343,7 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         act(m, 'Settings…', self.open_settings, QKeySequence.Preferences, QAction.NoRole)     # stays in File, also on a Mac
         act(m, 'Settings…', self.open_settings, None, QAction.PreferencesRole)                # the Mac's app menu (moved there, so not shown twice)
-        act(m, 'Quit', self.close, QKeySequence.Quit, QAction.QuitRole)
+        act(m, 'Quit', self.quit_app, QKeySequence.Quit, QAction.QuitRole)
         m = mb.addMenu('Edit')
         act(m, 'Undo', self.undo, QKeySequence.Undo, tip='Undo the last change in the review (Looks right, a symbol type, a delete)')
         m = mb.addMenu('View')
@@ -367,6 +367,14 @@ class MainWindow(QMainWindow):
         if not saved: a = self.recent_menu.addAction('(no saved plans yet)'); a.setEnabled(False); return
         for name, folder, _, builder in saved:
             a = self.recent_menu.addAction(f'{name}  ({builder})' if builder else name); a.triggered.connect(lambda *_, f=folder: self.open_plan(f))
+
+    def quit_app(self):
+        """Quit, even with a window like New plan open: close it first, then the app."""
+        from PySide6.QtWidgets import QApplication
+        from PySide6.QtCore import QTimer
+        for w in QApplication.topLevelWidgets():
+            if isinstance(w, QDialog) and w.isVisible(): w.reject()
+        QTimer.singleShot(0, self.close)
 
     def manage_builders(self):
         self._settings_tab = 2

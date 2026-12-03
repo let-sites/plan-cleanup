@@ -332,6 +332,15 @@ class StartDialog(QDialog):
         self.setWindowTitle('New plan'); self.settings = settings; self.open_settings = open_settings
         self.path = None; self.paths = []; self.doc = None; self.sheet_index = 0; self.open_folder = None; self._named = False
         self.setAcceptDrops(True)
+        # ⌘Q quits from here too (this window would otherwise hold the app open)
+        from PySide6.QtGui import QShortcut, QKeySequence
+        def _quit():
+            p = self.parent()
+            if p is not None and hasattr(p, 'quit_app'): p.quit_app()
+            else:
+                from PySide6.QtWidgets import QApplication
+                self.reject(); QApplication.instance().quit()
+        QShortcut(QKeySequence.Quit, self, activated=_quit)
         outer = QVBoxLayout(self); outer.setContentsMargins(0, 0, 0, 0)
         self.stack = QStackedWidget(); outer.addWidget(self.stack)
 

@@ -1357,7 +1357,7 @@ class MainWindow(QMainWindow):
         teaching = self.tabs.currentIndex() == 1
         self.area_lbl.setText(''); self.clean_btn.setEnabled(False)
         if not teaching: self.tabs.setCurrentIndex(0)
-        self.fill_setup(); self.update_info()
+        self.fill_setup(); self.update_info(); self._show_sheet_scale()
         self.show_done_boxes(); self._mark_where()
         if teaching and self._can_teach():          # flipping sheets while teaching: stay on the Teach page, ready to click
             self.view.set_mode('teach'); self.show_ex_markers()
@@ -1389,6 +1389,7 @@ class MainWindow(QMainWindow):
     def on_region(self, rect: QRectF):
         self.region = self.sheet.region_from_view(rect); self.view.set_mode('pan'); self.teacher = None
         if hasattr(self, 'scale_area'): self.scale_area.setCurrentIndex(0)      # a new box: its scale from the sheet again
+        self._show_sheet_scale()
 
         if self.profile and self.sheet.kind == 'pdf' and not self.profile.pen_roles:
             paths = [p for p in self.sheet.page.get_drawings() if in_region(p, self.region)]
@@ -1826,6 +1827,20 @@ class MainWindow(QMainWindow):
         """Building inches per page point for the area on screen (the scale it was cleaned at)."""
         return (self.result.stats.get('inches_per_pt') if self.result is not None else None) or self.profile.inches_per_pt
 
+    def _show_sheet_scale(self):
+        """Step 1's Scale, filled in as soon as a box is drawn: the SCALE note found in it, or the builder's usual
+        scale when there's none, so a wrong one can be picked over before cleaning."""
+        if not hasattr(self, 'scale_area'): return
+        k = 0
+        if self.sheet is not None and self.sheet.kind == 'pdf' and self.region:
+            try: k = self._area_scale()
+            except Exception: k = 0
+        name = lambda v: next((n for n, x in SCALES if x == v), f'{v}')
+        if k: txt = f'{name(k)} (from the sheet)'
+        elif self.profile and self.region: txt = f'{name(round(self.profile.inches_per_pt * 72))} (builder\'s usual)'
+        else: txt = 'From the sheet'
+        self.scale_area.setItemText(0, txt)
+
     def _area_scale(self):
         """The scale to clean this area at (building inches per paper inch, 48 for 1/4"), or 0 for the builder's own.
         From the sheet: the SCALE note in the box when it's typed text (a note drawn as lines is read during the clean)."""
@@ -1856,6 +1871,7 @@ class MainWindow(QMainWindow):
             key = (getattr(self.sheet, 'index', 0), tuple(self.region or ()))
             if k != used and getattr(self, '_scale_seen', None) != (key, k):
                 self._scale_seen = (key, k)
+                self._show_sheet_scale()
                 name = next(n for n, v in SCALES if v == k)
                 self.statusBar().showMessage(f'This sheet says {name}: cleaning it again at that scale…', 8000)
                 self.run_clean(); return

@@ -5,6 +5,7 @@
  ],
  "everything": [
   "Step 1's This is box fills in its guess (plan, blank plan or elevation) as soon as you draw a box, so you can change it before cleaning. A blank plan says so in step 2.",
+  "Step 1's Scale box shows the scale it found on the sheet (or the builder's usual one) as soon as you draw a box, so you can change it before cleaning.",
   "Flipping through sheets is much faster.",
   "Blank and electrical plans: the builder's section and elevation callouts (circle, arrow, dashed cut line) are taken off.",
   "Cleaned Up Plans: double-click or right-click a line to rename it, just for your own organizing.",

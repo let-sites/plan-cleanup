@@ -408,6 +408,7 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self._tab_setup(), 'Builder setup')
         self.tabs.addTab(self._tab_review(), 'Review')
         self.tabs.currentChanged.connect(self._fit_panel)
+        self.tabs.currentChanged.connect(lambda i: i == 1 and getattr(self, '_setup_stale', False) and self._fill_setup_now())
         self.tabs.currentChanged.connect(lambda i: i == 1 and self._can_teach() and self.view.mode != 'teach' and (self.view.set_mode('teach'), self.show_ex_markers()))
         d = QDockWidget('', self); d.setTitleBarWidget(QWidget()); d.setWidget(self.tabs); d.setFeatures(QDockWidget.NoDockWidgetFeatures)
         self.addDockWidget(Qt.RightDockWidgetArea, d); self.right_dock = d; self._fit_panel(self.tabs.currentIndex())
@@ -716,7 +717,8 @@ class MainWindow(QMainWindow):
                                     'If a symbol keeps coming out wrong, send it with Help ▸ Report a Problem.'); return
         if not self.profile: QMessageBox.information(self, 'Teach symbols', 'Start or open a plan first.'); return
         self._teach_from = self.tabs.currentIndex() if self.tabs.currentIndex() != 1 else 0
-        self.tabs.setCurrentIndex(1); self.fill_setup()            # the builder's whole list, fresh
+        self._setup_stale = True; self.tabs.setCurrentIndex(1)
+        if self._setup_stale: self._fill_setup_now()                # the builder's whole list, fresh
         # from the review: Done goes back to it, your fixes kept (Redo clean cleans again with what you taught)
         # no box needed: teaching reads the drawing around each click
         if self._can_teach(): self.view.clear_overlay(); self.view.page_item and self.view.page_item.setOpacity(1.0); self.view.set_mode('teach')
@@ -1176,6 +1178,13 @@ class MainWindow(QMainWindow):
 
     # ---------- setup tab
     def fill_setup(self):
+        """The Teach page's lists. Building them reads every line on the sheet, so it waits until the Teach page
+        is shown: flipping through sheets stays quick."""
+        self._setup_stale = True
+        if self.tabs.currentIndex() == 1: self._fill_setup_now()
+
+    def _fill_setup_now(self):
+        self._setup_stale = False
         self.roles.setRowCount(0); self.examples.setRowCount(0)
         if not self.profile or not self.sheet: return
         if self.sheet.kind == 'pdf':

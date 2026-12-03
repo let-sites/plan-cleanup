@@ -1602,13 +1602,13 @@ class MainWindow(QMainWindow):
 
     def example_moved(self, eid, pos):
         old = self._example(eid)
-        if old is None or not self.region: return
+        if old is None: return
         x, y = self.sheet.from_view(pos.x(), pos.y())
         self._replace_example(old, x, y); self.statusBar().showMessage('Centred and saved.', 4000)
 
     def example_resized(self, eid, step):
         old = self._example(eid)
-        if old is None or not self.region or len(getattr(old, 'where', []) or []) < 4: return
+        if old is None or len(getattr(old, 'where', []) or []) < 4: return
         half = min(MAX_HALF, max(3.0, old.half + 0.75 * step)); hy = getattr(old, 'half_y', 0.0)
         if hy: hy = min(MAX_HALF, max(3.0, hy * half / old.half))         # a skinny box keeps its shape
         self._replace_example(old, old.where[2], old.where[3], half, hy)
@@ -1616,7 +1616,7 @@ class MainWindow(QMainWindow):
 
     def example_sized(self, eid, hw_view, hh_view):
         old = self._example(eid)
-        if old is None or not self.region or len(getattr(old, 'where', []) or []) < 4: return
+        if old is None or len(getattr(old, 'where', []) or []) < 4: return
         x, y = old.where[2], old.where[3]
         per, swap = self._view_axes(x, y)
         if swap: hw_view, hh_view = hh_view, hw_view

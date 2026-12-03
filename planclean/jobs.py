@@ -37,7 +37,7 @@ def _clean_pdf_worker(pdf_path, page_index, region, profile, q, mode='auto'):
         if mode == 'elevation':
             res = elevation.clean_elevation(page, region, profile.inches_per_pt, progress=prog)
         else:
-            res = clean_pdf(page, region, profile, progress=prog, blank=(mode == 'blank')); res.stats['kind'] = 'plan'
+            res = clean_pdf(page, region, profile, progress=prog, blank=(mode == 'blank')); res.stats['kind'] = 'plan'; res.stats['blank'] = mode == 'blank'
         res.to_page = None                      # functions can't cross processes
         q.put(('done', res))
     except Exception:

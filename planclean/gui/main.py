@@ -1374,6 +1374,18 @@ class MainWindow(QMainWindow):
             boxes.append((QRectF(min(ax, bx), min(ay, by), abs(bx - ax), abs(by - ay)), area_name(it), n))
         self.view.show_done(boxes)
 
+    def _guess_mode(self):
+        """Step 1's This is, filled in as soon as a box is drawn (from the typed sheet title), so a wrong guess
+        can be put right before cleaning. With no typed title to go by it stays on found automatically."""
+        if not (self.sheet and self.sheet.kind == 'pdf' and self.region): return
+        from planclean import elevation
+        from planclean.jobs import looks_blank
+        try:
+            e = elevation.looks_like_elevation(self.sheet.page, self.region, quick=True)
+            mode = 'elevation' if e else 'blank' if looks_blank(self.sheet.page, self.region) else 'plan' if e is False else 'auto'
+        except Exception: mode = 'auto'
+        self.mode_cb.setCurrentIndex(max(0, self.mode_cb.findData(mode)))
+
     def on_region(self, rect: QRectF):
         self.region = self.sheet.region_from_view(rect); self.view.set_mode('pan'); self.teacher = None
         if hasattr(self, 'scale_area'): self.scale_area.setCurrentIndex(0)      # a new box: its scale from the sheet again
@@ -1385,6 +1397,7 @@ class MainWindow(QMainWindow):
         if self.profile is None:
             QMessageBox.information(self, 'Builder', 'Choose a builder with New cleanup first.'); return
         self.view.set_mode('box')              # dragging again replaces the box
+        self._guess_mode()
         self.clean_btn.setEnabled(True)
         self.area_lbl.setText('Box drawn. Click <b>Clean up this plan</b>, or drag a new box if it\'s not right.')
         self.statusBar().showMessage('Box drawn. Click Clean up this plan.')
@@ -1778,6 +1791,9 @@ class MainWindow(QMainWindow):
         parts = ', '.join(f'{n} {sym_label(k).split(" (")[0].lower()}' for k, n in c.most_common())
         self.summary.setText(f'{len(res.symbols)} symbols, {sum(1 for t in res.texts if t.kind == "room")} room names, '
                              f'{sum(1 for t in res.texts if t.kind == "note")} notes')
+        if res.stats.get('blank'):
+            self.summary.setText(f'Cleaned as a blank plan: {sum(1 for t in res.texts if t.kind == "room")} room names, '
+                                 f'{sum(1 for t in res.texts if t.kind == "note")} ceiling heights')
         self.summary.setToolTip(f'{parts}.\n{len(res.dropped_labels)} builder labels removed.')
         self.draw_result(); self.fill_review(); self._show_corner(True)
         self.save_btn.setEnabled(True)

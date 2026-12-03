@@ -389,10 +389,12 @@ def _untx(v, K, x0, y0):
     return (v[0] / K + x0, -v[1] / K + y0)
 
 
-def looks_like_elevation(page, region):
-    """A quick read of the box's lower part: an elevation's title says ELEVATION (and plans don't)."""
-    pl = [p for p in page.get_drawings() if in_region(p, region)]
-    if not pl: return False
+def looks_like_elevation(page, region, quick=False):
+    """A quick read of the box's lower part: an elevation's title says ELEVATION (and plans don't).
+    quick: typed titles only, no reading of drawn letters; None when there is no typed title to go by."""
+    if not quick:
+        pl = [p for p in page.get_drawings() if in_region(p, region)]
+        if not pl: return False
     M = page.rotation_matrix
     d = _drect({'rect': pymupdf.Rect(region)}, M)
     # the bottom third of the box as you see it, back in page points
@@ -401,6 +403,7 @@ def looks_like_elevation(page, region):
     from .vec import page_text
     typed = ' '.join(t['text'].upper() for t in page_text(page, b))      # typed titles (Pulte): no reading needed
     if re.search(r'\bELEVATION\b|\bELEV\b', typed) and not re.search(r'\b(ELECTRICAL|LIGHTING|FLOOR) PLAN\b', typed): return True
+    if quick: return False if typed.strip() else None
     ps = [p for p in pl if in_region(p, b)]
     if not ps: return False
     for sc in (1.5, 2.5):

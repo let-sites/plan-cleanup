@@ -1184,8 +1184,7 @@ class MainWindow(QMainWindow):
         m.exec(self.pages.mapToGlobal(pos))
 
     def _guess_file_elevation(self, f):
-        from planclean.plan import guess_file_elevation
-        return guess_file_elevation(f, self.plan.elevations if self.plan else ())
+        return ''          # never guessed from the file name
 
     def _page_key(self, sh):
         return f'{getattr(sh, "path", "")}#{getattr(sh, "index", 0)}'

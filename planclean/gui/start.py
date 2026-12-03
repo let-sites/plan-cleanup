@@ -500,10 +500,10 @@ class StartDialog(QDialog):
 
     def _elev_found(self, f, known):
         """What a file says about its elevation: (elevation, where from, every elevation its pages name).
-        From its name (C405-A.pdf), else from its sheet titles ("FLOOR PLAN - 'B'"); a file whose pages
+        From its sheet titles ("FLOOR PLAN - 'B'"); a file whose pages
         name several is one PDF with every elevation (each area then takes its own page's)."""
-        from planclean.plan import guess_file_elevation, guess_page_elevation
-        g = guess_file_elevation(f, known)
+        from planclean.plan import guess_page_elevation
+        g = ''                                   # never from the file name: only what the sheets say, or your pick
         cache = self.__dict__.setdefault('_page_elevs', {})
         if f not in cache:
             found = []
@@ -540,7 +540,7 @@ class StartDialog(QDialog):
             for n in known: cb.addItem(n)
             cb.setCurrentText(keep.get(f) if f in keep else g); cb.setMinimumWidth(220)
             cb.lineEdit().setPlaceholderText('Every elevation' if pages else 'Not found: pick one')
-            note = QLabel(f'({why})' if why else ('' if pages or g else '(not in the name or the sheet titles: pick it, or set it in step 2)'))
+            note = QLabel(f'({why})' if why else ('' if pages or g else '(not found in the sheet titles: pick it here, or in step 2)'))
             note.setStyleSheet('border:none;background:transparent;color:' + ('#b06a00' if 'guess' in why else '#6b7a86'))
             lab = QLabel(Path(f).name); lab.setStyleSheet('border:none;background:transparent;font-weight:600')
             row = QHBoxLayout(); row.addWidget(cb); row.addWidget(note, 1)

@@ -924,8 +924,35 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
     for k, p in enumerate(pl):
         n = (p.get('layer') or '').upper().split('|')[-1]
         if n.startswith('A-') and any(t in n for t in ('WALL', 'DOOR', 'WINDOW', 'WDW', 'DASH')): dash_keep.add(k)
+    # a taught fan's blades: each blade's two long straight sides point at the fan's centre, side by side.
+    # (one long stroke by a symbol reads as a wire; these are the builder's fan, out to its taught size)
+    blade_sides = set()
+    taught_fans = [h for h in hits if h['cls'] == 'fan' and not h.get('blades') and not h.get('as_drawn') and h.get('hw', 0) > 16]
+    if taught_fans:
+        def radial(k):
+            it = pl[k]['items']
+            if len(it) != 1 or it[0][0] != 'l' or role(pl[k]) not in ('electrical', 'misc'): return None
+            a, b = it[0][1], it[0][2]; L = math.hypot(b.x - a.x, b.y - a.y)
+            if L < 6: return None
+            for f in taught_fans:
+                R = max(f['hw'], f.get('hh', 0)) + 2
+                da, db = math.hypot(a.x - f['x'], a.y - f['y']), math.hypot(b.x - f['x'], b.y - f['y'])
+                if max(da, db) > R or min(da, db) < 6: continue
+                ux, uy = (b.x - a.x) / L, (b.y - a.y) / L
+                off = (f['x'] - a.x) * uy - (f['y'] - a.y) * ux          # how far the stroke's line passes from the centre
+                if abs(off) < 8: return (id(f), ux, uy, off, L)
+            return None
+        rad = {k: v for k in range(len(pl)) if k not in dash_keep for v in [radial(k)] if v}
+        for k, (f, ux, uy, off, L) in rad.items():
+            for j, (g, vx, vy, off2, L2) in rad.items():
+                # its partner: the blade's other side, parallel, on the other side of the centre line, about as long
+                if j != k and g == f and abs(ux * vy - uy * vx) < 0.17 and off * off2 * (ux * vx + uy * vy) < 0 \
+                        and 2.0 < abs(off - off2 * (ux * vx + uy * vy)) < 14 and abs(L - L2) < 0.35 * max(L, L2):
+                    blade_sides.add(k); break
     for k, p in enumerate(pl):
         rl = role(p); r = p['rect']
+        if k in blade_sides:
+            removed['symbol parts'] += 1; continue
         if rl == 'remove': removed['removed pens'] += 1; continue
         if k in blank_leaders:
             removed['note leaders'] = removed.get('note leaders', 0) + 1; continue

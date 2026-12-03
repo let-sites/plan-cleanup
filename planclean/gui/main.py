@@ -1383,9 +1383,20 @@ class MainWindow(QMainWindow):
         from planclean.jobs import looks_blank
         try:
             e = elevation.looks_like_elevation(self.sheet.page, self.region, quick=True)
-            mode = 'elevation' if e else 'blank' if looks_blank(self.sheet.page, self.region) else 'plan' if e is False else 'auto'
+            mode = 'elevation' if e else 'option' if self._title_says_option() else \
+                'blank' if looks_blank(self.sheet.page, self.region) else 'plan' if e is False else 'auto'
         except Exception: mode = 'auto'
         self.mode_cb.setCurrentIndex(max(0, self.mode_cb.findData(mode)))
+
+    def _title_says_option(self):
+        """The biggest typed words in the box (its title) call it an option: OPT. CHEF'S KITCHEN. A room named
+        OPT. DEN inside a plan isn't its title."""
+        from planclean.vec import page_text
+        ls = page_text(self.sheet.page, self.region)
+        if not ls: return False
+        big = max(l.get('size', 0) for l in ls)
+        title = ' '.join(l['text'] for l in ls if l.get('size', 0) >= 0.8 * big and big >= 16).upper()
+        return bool(re.search(r"\bOPT(\.|ION|IONAL)?\b", title))
 
     def on_region(self, rect: QRectF):
         self.region = self.sheet.region_from_view(rect); self.view.set_mode('pan'); self.teacher = None
@@ -1754,7 +1765,9 @@ class MainWindow(QMainWindow):
                 prof = _copy.copy(prof); prof.inches_per_pt = k / 72
             mode = mode or self.mode_cb.currentData()
             self._want_option = mode == 'option'
-            if mode == 'option': mode = 'plan'          # cleaned like a plan, then placed as an option
+            if mode == 'option':            # cleaned like a plan (a blank one on a floor plan sheet), then placed as an option
+                from planclean.jobs import looks_blank
+                mode = 'blank' if looks_blank(self.sheet.page, self.region) else 'plan'
             if not prof.symbols and mode not in ('elevation', 'blank'): QMessageBox.information(self, 'Builder setup', 'Teach this builder at least one symbol first (Teach symbols…).'); return
             self.run_pdf_job(self.sheet.doc.name, self.sheet.index, self.region, prof, mode); return
         else:
@@ -1892,7 +1905,7 @@ class MainWindow(QMainWindow):
         t = self.area_type.currentText()
         want = 'elevation' if is_elev(t) else 'blank' if t == 'Blank plan' else 'option' if t == 'Option' else 'plan'
         was = 'elevation' if self.result.stats.get('kind') == 'elevation' else 'blank' if self.result.stats.get('blank') else 'plan'
-        if want != was and not (want == 'option' and was == 'plan'): self.run_clean(want)
+        if want != was and not (want == 'option' and was in ('plan', 'blank')): self.run_clean(want)
 
     def guess_elevation(self, res):
         """An elevation name written inside the box (e.g. 'ELEVATION B - MODERN') picks the elevation."""

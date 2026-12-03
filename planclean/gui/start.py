@@ -356,8 +356,6 @@ class StartDialog(QDialog):
                 b.setMinimumSize(bl.sizeHint()); b.setMinimumHeight(bl.sizeHint().height() + 4)
                 b.clicked.connect(lambda *_, f=folder: self._open_recent(f)); row.addWidget(b)
             row.addStretch(); v.addLayout(row)
-        sub = QLabel('Name it, add the builder\'s files, and choose the builder. Everything you clean goes into one drawing, '
-                     'and the plan is saved so you can come back to it.'); sub.setProperty('kind', 'muted'); sub.setWordWrap(True); v.addWidget(sub)
         v.addWidget(_heading('1', 'Plan name'))
         self.plan_name = QLineEdit(); self.plan_name.setPlaceholderText('e.g. C405 Electrical'); self.plan_name.setMinimumHeight(34)
         self.plan_name.textEdited.connect(lambda _: setattr(self, '_named', True)); self.plan_name.textChanged.connect(self.update_state)
@@ -390,9 +388,8 @@ class StartDialog(QDialog):
         self.builder.currentIndexChanged.connect(self.update_state)
         nb = _big('New builder…'); nb.clicked.connect(self.new_builder)
         self.bset = _big('Builder settings…'); self.bset.clicked.connect(self.builder_settings)
-        mb = _big('Builders…'); mb.setToolTip('See every builder; archive or delete ones you no longer need')
-        mb.clicked.connect(self.manage_builders)
-        row.addWidget(self.builder); row.addWidget(nb); row.addWidget(self.bset); row.addWidget(mb); row.addStretch(); v.addLayout(row)
+        # (every builder, archive and delete: Builders ▸ Builder Settings… in the menu bar)
+        row.addWidget(self.builder); row.addWidget(nb); row.addWidget(self.bset); row.addStretch(); v.addLayout(row)
         if not self.settings.is_admin(): nb.hide(); self.bset.hide()     # builders are set up by the admin
         self.fill_builders()
         self.template = ''          # the master template is a setting (Settings), read at every save

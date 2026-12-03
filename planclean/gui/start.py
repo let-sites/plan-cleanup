@@ -374,8 +374,11 @@ class StartDialog(QDialog):
         self.name_lbl.setStyleSheet('border:none;background:transparent;font-weight:700;font-size:17px'); self.name_lbl.hide()
         dv.addWidget(self.name_lbl)
         # several PDFs (one per elevation): each one's elevation, right beside it
-        self.elev_box = QWidget(); self.elev_box.setStyleSheet('background:transparent'); self.elev_form = QFormLayout(self.elev_box)
-        self.elev_form.setContentsMargins(0, 0, 0, 6); self.elev_box.hide(); self._elev_cbs = {}
+        # one row per file, in columns that line up: name | All the elevations | Just one: [name] | where it came from
+        from PySide6.QtWidgets import QGridLayout
+        self.elev_box = QWidget(); self.elev_box.setStyleSheet('background:transparent'); self.elev_form = QGridLayout(self.elev_box)
+        self.elev_form.setContentsMargins(0, 0, 0, 6); self.elev_form.setHorizontalSpacing(14); self.elev_form.setVerticalSpacing(8)
+        self.elev_box.hide(); self._elev_cbs = {}
         dv.addWidget(self.elev_box)
         self.file_btn = _big('Choose files…', primary=True); self.file_btn.clicked.connect(self.choose_file)
         self.file_lbl = QLabel('or drag them here'); self.file_lbl.setAlignment(Qt.AlignCenter); self.file_lbl.setStyleSheet('border:none;background:transparent;color:#6b7a86')
@@ -527,7 +530,9 @@ class StartDialog(QDialog):
         """Each file: does it hold all the elevations, or just one (and which)? It starts on All the
         elevations (the usual), unless its sheet titles clearly name just one. Never from the file name."""
         keep = {f: (w['one'].isChecked(), w['cb'].currentText()) for f, w in self._elev_cbs.items()}; self._elev_cbs = {}
-        while self.elev_form.rowCount(): self.elev_form.removeRow(0)
+        while self.elev_form.count():
+            w = self.elev_form.takeAt(0).widget()
+            if w: w.hide(); w.deleteLater()
         self.elev_box.setVisible(bool(self.paths)); self.name_lbl.setVisible(False)
         known = [e.strip() for e in self.elevations.text().split(',') if e.strip()]
         found = {f: self._elev_found(f, known) for f in self.paths}
@@ -551,8 +556,11 @@ class StartDialog(QDialog):
             note.setStyleSheet('border:none;background:transparent;color:#6b7a86')
             for w in (allb, one): w.setStyleSheet('background:transparent')
             lab = QLabel(f'{Path(f).name} holds:'); lab.setStyleSheet('border:none;background:transparent;font-weight:600')
-            row = QHBoxLayout(); row.addWidget(allb); row.addSpacing(12); row.addWidget(one); row.addWidget(cb); row.addWidget(note, 1)
-            self.elev_form.addRow(lab, row); self._elev_cbs[f] = {'one': one, 'cb': cb, 'grp': grp}
+            r = len(self._elev_cbs)
+            for c, w in enumerate((lab, allb, one, cb, note)):
+                self.elev_form.addWidget(w, r, c, Qt.AlignVCenter | Qt.AlignLeft)
+            self._elev_cbs[f] = {'one': one, 'cb': cb, 'grp': grp}
+        self.elev_form.setColumnStretch(4, 1)
 
     def _sync_names(self):
         """The plan's elevation list: what the sheet titles named, plus what's set beside each PDF."""

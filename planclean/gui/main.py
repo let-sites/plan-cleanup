@@ -663,6 +663,10 @@ class MainWindow(QMainWindow):
         if not (self.admin() and self.settings.team_dir()): return
         d = QDialog(self); d.setWindowTitle('Publish Update'); v = QVBoxLayout(d)
         v.addWidget(QLabel(f'<b>Send Plan Cleanup {pc_update.next_version()} to everyone on the team</b>'))
+        from PySide6.QtWidgets import QRadioButton
+        stable_rb = QRadioButton('Stable: what everyone has now, plus fixes only'); stable_rb.setChecked(True)
+        all_rb = QRadioButton('Everything on this Mac, new features included')
+        for b in (stable_rb, all_rb): v.addWidget(b)
         v.addWidget(QLabel('What\'s new (everyone sees this the next time they open the app):'))
         from PySide6.QtWidgets import QPlainTextEdit
         notes = QPlainTextEdit(); notes.setPlaceholderText('e.g. Wires that run under a room name now reach their light.'); v.addWidget(notes)
@@ -670,9 +674,9 @@ class MainWindow(QMainWindow):
         bb.addButton(QDialogButtonBox.Cancel); bb.accepted.connect(d.accept); bb.rejected.connect(d.reject); v.addWidget(bb)
         d.resize(520, 300)
         if d.exec() != QDialog.Accepted: return
-        try: info = pc_update.publish(notes.toPlainText())
+        try: info = pc_update.publish(notes.toPlainText(), stable=stable_rb.isChecked())
         except Exception as e: QMessageBox.critical(self, 'Publish Update', f'Could not publish:\n{e}'); return
-        QMessageBox.information(self, 'Publish Update', f'Published {info["version"]} ({info["stamp"]}).\n\n'
+        QMessageBox.information(self, 'Publish Update', f'Published {info["version"]} ({"stable: fixes only" if stable_rb.isChecked() else "everything on this Mac"}).\n\n'
                                 'Once OneDrive has synced, anyone with Plan Cleanup open sees a bar saying an update is ready, and everyone else gets it the next time they open it.')
 
     def watch_updates(self):

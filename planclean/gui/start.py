@@ -534,14 +534,14 @@ class StartDialog(QDialog):
             for e in [found[f][0]] + found[f][2]:
                 if e and e not in known: known.append(e)
         if known and not self.elevations.hasFocus(): self.elevations.setText(', '.join(known))
-        names = list(known) + [f'Elevation {c}' for c in 'ABCDEFGH' if f'Elevation {c}' not in known]
+        names = list(known)          # the plan's own names (letters, numbers, names: whatever this builder uses)
         for f in self.paths:
             g, why, pages = found[f]
             one_now, txt = keep.get(f, (bool(g), g))
             allb, one = QRadioButton('All the elevations'), QRadioButton('Just one:')
             grp = QButtonGroup(self); grp.addButton(allb); grp.addButton(one)
-            cb = QComboBox(); cb.setEditable(True); cb.addItems(names); cb.setMinimumWidth(170)
-            cb.setCurrentText(txt or ''); cb.lineEdit().setPlaceholderText('pick one')
+            cb = QComboBox(); cb.setEditable(True); cb.addItems(names); cb.setMinimumWidth(230)
+            cb.setCurrentText(txt or ''); cb.lineEdit().setPlaceholderText('its name, e.g. B, 2 or Modern')
             (one if one_now else allb).setChecked(True); cb.setEnabled(one_now)
             one.toggled.connect(cb.setEnabled)
             one.toggled.connect(lambda on, cb=cb: on and not cb.currentText() and cb.lineEdit().setFocus())
@@ -554,7 +554,9 @@ class StartDialog(QDialog):
 
     def file_elevations(self):
         """{file: elevation} for each file that holds just one elevation (a file with all of them isn't listed)."""
-        return {f: w['cb'].currentText().strip() for f, w in self._elev_cbs.items()
+        from planclean.plan import elevation_name
+        known = [e.strip() for e in self.elevations.text().split(',') if e.strip()]
+        return {f: elevation_name(w['cb'].currentText().strip(), known) for f, w in self._elev_cbs.items()
                 if w['one'].isChecked() and w['cb'].currentText().strip()}
 
     def set_file(self, f):

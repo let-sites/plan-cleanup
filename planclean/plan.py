@@ -323,7 +323,7 @@ def elevation_name(letter_or_name, known=()):
     """'A' -> 'Elevation A' (or the plan's own name for it, when it has one)."""
     n = (letter_or_name or '').strip()
     if not n: return ''
-    full = f'Elevation {n.upper()}' if re.fullmatch(r'[A-Za-z]', n) else n
+    full = f'Elevation {n.upper()}' if re.fullmatch(r'[A-Za-z]|\d{1,2}', n) else n   # 'B' or '2' alone: Elevation B / Elevation 2
     for k in known:
         if k.upper() in (n.upper(), full.upper()): return k
     return full

@@ -225,3 +225,15 @@ def sample_lines_dir(paths, step=0.5):
                 pts.append(np.linspace(a, b, n)); dirs.append(np.repeat([(b - a) / L], n, axis=0))
     if not pts: return np.zeros((0, 2)), np.zeros((0, 2))
     return np.vstack(pts), np.vstack(dirs)
+
+
+def enlarged_page(path, index, f):
+    """Page index of the PDF at path drawn f times bigger, on a page of its own (same turn): a sheet printed smaller
+    than full size, read at full size. Returns (page, keep): hold on to keep while using page."""
+    import pymupdf
+    src = pymupdf.open(path); p = src[index]; rot = p.rotation
+    if rot: p.set_rotation(0)
+    out = pymupdf.open(); n = out.new_page(width=p.rect.width * f, height=p.rect.height * f)
+    n.show_pdf_page(n.rect, src, index)
+    if rot: n.set_rotation(rot)
+    return n, (src, out)

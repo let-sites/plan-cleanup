@@ -26,6 +26,7 @@
   "A new builder's lines are sorted (walls, etc.) even when teaching symbols starts before any box is drawn.",
   "Taught symbols in the Teach list are shown sharp, drawn from the sheet they were taught on.",
   "Zooming far in redraws the sheet sharp, like a PDF reader.",
-  "Measure the Scale walks you through it: a red crosshair with a bubble saying which end to click, and a line to the mouse after the first click."
+  "Measure the Scale walks you through it: a red crosshair with a bubble saying which end to click, and a line to the mouse after the first click.",
+  "Sheets printed smaller than full size (Koelbel) are read at full size: Measure the Scale records how much smaller, teaching and cleaning then work like any builder's. Re-teach such a builder's symbols once."
  ]
 }

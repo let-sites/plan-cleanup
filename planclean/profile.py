@@ -43,6 +43,7 @@ class SymbolExample:
     learned: bool = False    # saved from the review (Change type / Looks right), not taught
     where: list = field(default_factory=list)   # [file, page, x, y] where it was taught (page points), to show it again
     context: str = ''        # base64 PNG of the sheet around it when taught: to see what it was from any plan
+    shrink: float = 1.0      # its sheet was printed this many times smaller than full size (read enlarged: half is in full-size points)
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
 
     def image(self):
@@ -68,6 +69,7 @@ class Profile:
     exhaust_fans: bool = True
     disk_from_label: bool = True            # a ceiling light marked DISK becomes a disk light (False: ceiling light pre-wire)
     optional_items: bool = False            # True keeps symbols labelled OPT. right at them ('OPT. PRE-WIRE'); LET leaves options off
+    print_factor: float = 1.0               # sheets printed this many times smaller than full size (Koelbel's 24x36 on letter: about 3.3)
     turns: dict = field(default_factory=dict)   # symbol type -> {'90': count, ...}: how far people turned it in review (learned)
     TEMPLATE_SCALE = 6
 

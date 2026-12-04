@@ -20,6 +20,8 @@ def symbol_paths(paths, role):
     for p in paths:
         r = p['rect']
         if is_filled(p) and (pen_key(p) == 'fill #ffffff' or max(r.width, r.height) > 20): continue   # a room's background or a wall's fill, never a symbol
+        it = p['items']
+        if len(it) == 1 and it[0][0] == 'l' and not is_filled(p) and not 1.5 <= abs(it[0][1] - it[0][2]) <= 24: continue   # a speck of a concrete or sand hatch, or a long line (a wall's edge): never a symbol
         if role(p) in ('electrical', 'misc', 'opening'): out.append(p); continue
         if is_filled(p) and pen_key(p) != 'fill #ffffff' and 1.5 < r.width < 10 and abs(r.width - r.height) < 0.25 * r.width:
             out.append(p)

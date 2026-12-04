@@ -86,6 +86,13 @@ def _clean_pdf_worker(pdf_path, page_index, region, profile, q, mode='auto'):
         from planclean.engine import clean_pdf
         from planclean import elevation
         page = pymupdf.open(pdf_path)[page_index]
+        f = float(getattr(profile, 'print_factor', 1.0) or 1.0)
+        if abs(f - 1.0) > 0.05:                  # a sheet printed small: read it at full size (the drawing comes out the same)
+            from planclean.vec import enlarged_page
+            import copy as _copy
+            page, keep = enlarged_page(pdf_path, page_index, f)
+            region = tuple(v * f for v in region)
+            profile = _copy.copy(profile); profile.inches_per_pt = profile.inches_per_pt / f
         prog = lambda m: q.put(('progress', m))
         if mode == 'auto':
             prog('Is it a plan or an elevation?')

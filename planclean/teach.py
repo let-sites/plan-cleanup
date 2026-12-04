@@ -14,21 +14,32 @@ def _wire_like(p):
 
 class Teacher:
     """Keeps the rendered symbol image for one sheet so clicks can be turned into examples."""
-    def __init__(self, page, region, profile: Profile):
-        self.page, self.region, self.profile = page, region, profile
+    def __init__(self, page, region, profile: Profile, f=1.0, big=None):
+        """f: a sheet printed smaller than full size is read enlarged f times (big: that enlarged page), so its symbols
+        come out the size every builder's do. Clicks and results stay in the sheet's own points; sizes (half) are
+        in the enlarged one's."""
+        self.page, self.region, self.profile, self.f = page, region, profile, f
+        P = big if big is not None and f != 1.0 else page
+        self.R = tuple(v * self.f for v in region) if P is not page else tuple(region)
+        if P is page: self.f = 1.0
         from .vec import drop_layers
-        self.paths = [p for p in drop_layers(page.get_drawings(), profile) if in_region(p, region)]
-        self.texts = page_text(page, region)
+        self.paths = [p for p in drop_layers(P.get_drawings(), profile) if in_region(p, self.R)]
+        self.texts = page_text(P, self.R)
         self.refresh()
 
     def refresh(self):
         role = lambda p: self.profile.pen_roles.get(pen_key(p), 'misc')
         sym = detect.symbol_paths(self.paths, role)
-        self.img = detect.symbol_image(sym, self.region, self.texts)
+        self.img = detect.symbol_image(sym, self.R, self.texts)
         self.anchors = detect.anchors(sym) + text_anchors(self.texts)
 
     def example_at(self, x, y, cls, half=None, snap=True, half_y=0.0):
         """Make an example from a click at page point (x, y). Snaps to the nearest symbol centre (snap=False: exactly there)."""
+        ex, (cx, cy) = self._example_at(x * self.f, y * self.f, cls, half, snap, half_y)
+        ex.shrink = self.f
+        return ex, (cx / self.f, cy / self.f)
+
+    def _example_at(self, x, y, cls, half=None, snap=True, half_y=0.0):
         a = detect.nearest_anchor(self.anchors, x, y) if snap else None
         if a:
             _, kind, cx, cy = a
@@ -39,13 +50,14 @@ class Teacher:
             if near: kind = near[1]                 # same kind of symbol, just centred where you put it
         if half is None:
             half = max(5.0 if kind == 'glyph' else 8.0, self.symbol_half(cx, cy))   # the whole symbol, not just its middle
-        t = detect.cut_template(self.img, self.region, cx, cy, half, half_y or None)
+        t = detect.cut_template(self.img, self.R, cx, cy, half, half_y or None)
         rots = [0, 1, 2, 3] if (cls in ORIENTED or kind == 'glyph') else [0]
         ex = SymbolExample(cls=cls, kind=kind, half=half, half_y=half_y or 0.0, rotations=rots, template=img_to_b64(t),
                            threshold=0.7 if kind == 'glyph' else 0.6)
         return ex, (cx, cy)
 
     def pens_near(self, x, y, r=6):
+        x, y, r = x * self.f, y * self.f, r * self.f
         return {pen_key(p) for p in self.paths
                 if abs((p['rect'].x0 + p['rect'].x1) / 2 - x) < r and abs((p['rect'].y0 + p['rect'].y1) / 2 - y) < r}
 

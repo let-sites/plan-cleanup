@@ -1506,7 +1506,7 @@ class MainWindow(QMainWindow):
         self.region = self.sheet.region_from_view(rect); self.view.set_mode('pan'); self.teacher = None
         if hasattr(self, 'scale_area'): self.scale_area.setCurrentIndex(0)      # a new box: its scale from the sheet again
         mk = getattr(self, '_measured', {}).get(getattr(self.sheet, 'path', None))
-        if mk: self._set_measured(mk, quiet=True)                                  # ... or the one measured on this PDF
+        if mk: self._set_measured(mk[0], quiet=True)                               # ... or the one measured on this PDF
         self._show_sheet_scale()
 
         if self.profile and self.sheet.kind == 'pdf': self._guess_pens([p for p in self.sheet.page.get_drawings() if in_region(p, self.region)])
@@ -1723,7 +1723,7 @@ class MainWindow(QMainWindow):
             d = docs[w[0]]
             if d is None or int(w[1]) >= len(d): return None
             page = d[int(w[1])]; x, y = float(w[2]), float(w[3])
-            h = max(ex.half, getattr(ex, 'half_y', 0) or 0) * 1.15
+            h = max(ex.half, getattr(ex, 'half_y', 0) or 0) / (getattr(ex, 'shrink', 1.0) or 1.0) * 1.15
             clip = pymupdf.Rect(x - h, y - h, x + h, y + h) * page.rotation_matrix; clip.normalize()
             z = n / clip.width
             pix = page.get_pixmap(clip=clip, matrix=pymupdf.Matrix(z, z), colorspace=pymupdf.csGRAY, alpha=False)
@@ -1740,7 +1740,7 @@ class MainWindow(QMainWindow):
     def _stamp(self, ex, x, y):
         """Remember where an example came from, and a picture of the sheet around it."""
         ex.where = [self.sheet.path, getattr(self.sheet, 'index', 0), x, y]
-        try: ex.context = _context_png(self.sheet.page, x, y, max(ex.half, getattr(ex, 'half_y', 0) or 0))
+        try: ex.context = _context_png(self.sheet.page, x, y, max(ex.half, getattr(ex, 'half_y', 0) or 0) / (getattr(ex, 'shrink', 1.0) or 1.0))
         except Exception: ex.context = ''
 
     def _example_ref(self, ex):
@@ -1811,6 +1811,7 @@ class MainWindow(QMainWindow):
         w = getattr(ex, 'where', None) or []
         if len(w) < 4 or not self.sheet or w[0] != self.sheet.path or w[1] != getattr(self.sheet, 'index', 0): return
         per, swap = self._view_axes(w[2], w[3])
+        per = per / (getattr(ex, 'shrink', 1.0) or 1.0)           # its size is at full size (a sheet printed small)
         hx, hy = ex.half * per, (getattr(ex, 'half_y', 0.0) or ex.half) * per
         if swap: hx, hy = hy, hx
         vx, vy = self.sheet.to_view(w[2], w[3])
@@ -1836,13 +1837,24 @@ class MainWindow(QMainWindow):
         """What teaching reads the builder's drawing from: the boxed area when the click is well inside it,
         else the drawing around the click (teaching with no box, or outside it, used to learn a blank picture)."""
         r = self.region; M = 30.0
+        f = self._print_factor() if self.sheet.kind == 'pdf' else 1.0
+        if self.teacher is not None and (getattr(self.teacher, 'f', 1.0) != f or self.teacher.page is not self.sheet.page): self.teacher = None
         if r and r[0] + M <= x <= r[2] - M and r[1] + M <= y <= r[3] - M:
-            if self.teacher is None or tuple(self.teacher.region) != tuple(r): self.teacher = Teacher(self.sheet.page, r, self.profile)
+            if self.teacher is None or tuple(self.teacher.region) != tuple(r): self.teacher = Teacher(self.sheet.page, r, self.profile, f, self._big_page(f))
             return self.teacher
         t = self.teacher
         if t is not None and t.region[0] + M <= x <= t.region[2] - M and t.region[1] + M <= y <= t.region[3] - M: return t
-        self.teacher = Teacher(self.sheet.page, (x - 150.0, y - 150.0, x + 150.0, y + 150.0), self.profile)
+        self.teacher = Teacher(self.sheet.page, (x - 150.0, y - 150.0, x + 150.0, y + 150.0), self.profile, f, self._big_page(f))
         return self.teacher
+
+    def _big_page(self, f):
+        """This sheet drawn f times bigger (printed small, read at full size), or None at full size already."""
+        if f == 1.0 or self.sheet is None or self.sheet.kind != 'pdf': return None
+        key = (self.sheet.path, self.sheet.index, f)
+        if getattr(self, '_big', (None,))[0] != key:
+            from planclean.vec import enlarged_page
+            page, keep = enlarged_page(self.sheet.path, self.sheet.index, f); self._big = (key, page, keep)
+        return self._big[1]
 
     def _replace_example(self, old, x, y, half=None, half_y=None):
         self._teacher_at(x, y)
@@ -1878,7 +1890,7 @@ class MainWindow(QMainWindow):
         old = self._example(eid)
         if old is None or len(getattr(old, 'where', []) or []) < 4: return
         x, y = old.where[2], old.where[3]
-        per, swap = self._view_axes(x, y)
+        per, swap = self._view_axes(x, y); per = per / (getattr(old, 'shrink', 1.0) or 1.0)
         if swap: hw_view, hh_view = hh_view, hw_view
         half = min(MAX_HALF, max(3.0, hw_view / per)); hy = min(MAX_HALF, max(3.0, hh_view / per))
         self._replace_example(old, x, y, half, 0.0 if abs(hy - half) < 0.3 else hy); self.view.select_ex_marker(eid); self._picked_ex = eid
@@ -1905,10 +1917,13 @@ class MainWindow(QMainWindow):
         prof = self.profile
         self.view.focus_region(True)
         if self.sheet.kind == 'pdf':
-            k = self._area_scale()
-            if k and round(prof.inches_per_pt * 72) != k:      # this area's own scale: the builder's setting stays as it is
-                import copy as _copy
+            k = self._area_scale(); f = self._print_factor()
+            if not k and f != 1.0: k = prof.inches_per_pt * 72 * f            # printed small: the true scale
+            import copy as _copy
+            if k and round(prof.inches_per_pt * 72) != round(k):      # this area's own scale: the builder's setting stays as it is
                 prof = _copy.copy(prof); prof.inches_per_pt = k / 72
+            if f != getattr(prof, 'print_factor', 1.0):                    # read at full size (measured on this PDF)
+                prof = _copy.copy(prof) if prof is self.profile else prof; prof.print_factor = f
             mode = mode or self.mode_cb.currentData()
             self._want_option = mode == 'option'
             if mode == 'option':            # cleaned like a plan (a blank one on a floor plan sheet), then placed as an option
@@ -2000,7 +2015,10 @@ class MainWindow(QMainWindow):
             try: k = self._area_scale()
             except Exception: k = 0
         name = _scale_name
-        if k: txt = f'{name(k)} (from the sheet)'
+        f = self._print_factor() if self.profile else 1.0
+        if k and f != 1.0: txt = f'{name(round(k, 1))} (printed at {100 / f:.0f}%)'
+        elif k: txt = f'{name(k)} (from the sheet)'
+        elif self.profile and self.region and f != 1.0: txt = f'{name(round(self.profile.inches_per_pt * 72 * f, 1))} (printed at {100 / f:.0f}%)'
         elif self.profile and self.region: txt = f'{name(round(self.profile.inches_per_pt * 72))} (builder\'s usual)'
         else: txt = 'From the sheet'
         self.scale_area.setItemText(0, txt)
@@ -2014,7 +2032,7 @@ class MainWindow(QMainWindow):
         why = ''
         try:
             if (self.sheet is not None and self.sheet.kind == 'pdf' and self.region and self.profile
-                    and not self.scale_area.currentData()):                       # a scale you picked or measured: trusted
+                    and not self.scale_area.currentData() and self._print_factor() == 1.0):                       # a scale you picked or measured: trusted
                 k = self._area_scale() or self.profile.inches_per_pt * 72
                 r = self.sheet.page.rect
                 page_ft = max(r.width, r.height) / 72 * k / 12
@@ -2118,10 +2136,17 @@ class MainWindow(QMainWindow):
         k = got['k']
         near = next((x for _, x in SCALES if abs(k - x) / x < 0.03), None)     # a printed-to-scale sheet: its usual scale
         k = near or round(k, 1)
-        self._measured = getattr(self, '_measured', {}); self._measured[self.sheet.path] = k
-        self._set_measured(k)
+        # the scale the sheet says it's at: measured bigger means it was printed that many times smaller than full size
+        cur = self.scale_area.currentData()
+        said = cur if cur and not self.scale_area.currentText().startswith('Measured') else (self._sheet_scale() or round(self.profile.inches_per_pt * 72))
+        f = k / said if said else 1.0
+        if abs(f - 1) < 0.05: f = 1.0
+        self._measured = getattr(self, '_measured', {}); self._measured[self.sheet.path] = (k, f)
+        self._set_measured(k); self.teacher = None; self._check_shrunk()
         if keep.isChecked() and self.profile:
-            self.profile.inches_per_pt = k / 72; self.save_profile()
+            if f != 1.0: self.profile.print_factor = round(f, 3)
+            else: self.profile.inches_per_pt = k / 72
+            self.save_profile()
             self.statusBar().showMessage(f'Scale set to {_scale_name(k)} for this PDF and for {self.profile.name} from now on.', 8000)
 
     def _set_measured(self, k, quiet=False):
@@ -2139,6 +2164,17 @@ class MainWindow(QMainWindow):
         From the sheet: the SCALE note in the box when it's typed text (a note drawn as lines is read during the clean)."""
         k = self.scale_area.currentData() if hasattr(self, 'scale_area') else 0
         if k: return k
+        return self._sheet_scale() * (self._print_factor() if self.profile else 1.0)
+
+    def _print_factor(self):
+        """How many times smaller than full size this sheet is printed: measured on this PDF, else the builder's."""
+        m = getattr(self, '_measured', {}).get(getattr(self.sheet, 'path', None))
+        if m: return m[1]
+        return float(getattr(self.profile, 'print_factor', 1.0) or 1.0) if self.profile else 1.0
+
+    def _sheet_scale(self):
+        """The SCALE note in the box (as printed), or 0."""
+        k = 0
         if getattr(self, '_scale_seen', None) and self._scale_seen[0] == (getattr(self.sheet, 'index', 0), tuple(self.region or ())):
             return self._scale_seen[1]
         try:
@@ -2157,6 +2193,7 @@ class MainWindow(QMainWindow):
         cleans it again at the sheet's scale (once). The builder's own setting isn't changed."""
         if not (self.profile and res is self.result) or self.sheet is None or self.sheet.kind != 'pdf': return
         if hasattr(self, 'scale_area') and self.scale_area.currentData(): return          # you picked the scale
+        if self._print_factor() != 1.0: return                                             # printed small: the note's scale isn't the true one
         used = round(res.stats.get('inches_per_pt', self.profile.inches_per_pt) * 72)
         for t in res.texts:
             k = _scale_k(' '.join(t.lines))

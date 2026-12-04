@@ -64,6 +64,23 @@ def _scale_k(text):
     k = round(12 * int(m.group(2)) / int(m.group(1)))
     return k if k in [v for _, v in SCALES] else 0
 
+def _parse_length(text):
+    """'12\'-0"', "12' 6", '150"', '12.5\'', '12' (feet) -> inches, or 0."""
+    t = text.strip().replace('’', "'").replace('”', '"').replace("''", '"')
+    m = re.fullmatch(r"(?:(\d+(?:\.\d+)?)\s*'\s*-?\s*)?(?:(\d+(?:\.\d+)?)\s*(?:(\d+)/(\d+))?\s*\"?)?", t)
+    if not t or not m: return 0
+    ft, inch, a, b = m.groups()
+    if ft is None and inch is not None and not t.endswith('"'): return float(inch) * 12      # a bare number: feet
+    v = float(ft or 0) * 12 + float(inch or 0) + (int(a) / int(b) if a and int(b) else 0)
+    return v
+
+def _scale_name(k):
+    """48 -> '1/4" = 1'-0"'; 157 -> '1" = 13'-1"'."""
+    n = next((n for n, x in SCALES if x == k), None)
+    if n: return n
+    ft, inch = divmod(round(k), 12)
+    return f'1" = {ft}\'-{inch}"'
+
 SCALES = [('1/4" = 1\'-0"', 48), ('1/8" = 1\'-0"', 96), ('3/16" = 1\'-0"', 64), ('3/8" = 1\'-0"', 32), ('1/2" = 1\'-0"', 24)]
 
 
@@ -516,7 +533,11 @@ class MainWindow(QMainWindow):
         for n, k in SCALES: self.scale_area.addItem(n, k)
         self.scale_area.setToolTip('Read from the SCALE note inside your box. With no note there, the builder\'s usual scale is used. '
                                    'Pick one to set it for this area yourself.')
-        grid.addWidget(self.scale_area, 1, 1); v.addLayout(grid)
+        grid.addWidget(self.scale_area, 1, 1)
+        self.measure_btn = QPushButton('Measure the Scale…'); self.measure_btn.setStyleSheet('font-size:12px')
+        self.measure_btn.setToolTip('For sheets printed smaller than their scale says: click both ends of a dimension '
+                                    'on the plan and type its length, and the true scale is worked out.')
+        self.measure_btn.clicked.connect(self.start_measure); grid.addWidget(self.measure_btn, 2, 1, Qt.AlignLeft); v.addLayout(grid)
         for cb in (self.mode_cb, self.scale_area): cb.setStyleSheet('QComboBox{font-size:12px;padding:5px 22px 5px 8px}')
         self.clean_btn = _big('Clean up this area', primary=True); self.clean_btn.setEnabled(False)
         self.clean_btn.clicked.connect(self.clean_clicked); v.addWidget(self.clean_btn)
@@ -1477,6 +1498,8 @@ class MainWindow(QMainWindow):
     def on_region(self, rect: QRectF):
         self.region = self.sheet.region_from_view(rect); self.view.set_mode('pan'); self.teacher = None
         if hasattr(self, 'scale_area'): self.scale_area.setCurrentIndex(0)      # a new box: its scale from the sheet again
+        mk = getattr(self, '_measured', {}).get(getattr(self.sheet, 'path', None))
+        if mk: self._set_measured(mk, quiet=True)                                  # ... or the one measured on this PDF
         self._show_sheet_scale()
 
         if self.profile and self.sheet.kind == 'pdf' and not self.profile.pen_roles:
@@ -1632,7 +1655,7 @@ class MainWindow(QMainWindow):
 
     def on_teach_click(self, p: QPointF):
         if self.view.mode == 'place':
-            {'symbol': self.place_symbol, 'flag': self.place_flag}.get(getattr(self, '_placing', 'note'), self.place_note)(p); return
+            {'symbol': self.place_symbol, 'flag': self.place_flag, 'measure': self.measure_click}.get(getattr(self, '_placing', 'note'), self.place_note)(p); return
         x, y = self.sheet.from_view(p.x(), p.y())
         self._teacher_at(x, y)
         old = getattr(self, '_recentre', None)
@@ -1938,11 +1961,90 @@ class MainWindow(QMainWindow):
         if self.sheet is not None and self.sheet.kind == 'pdf' and self.region:
             try: k = self._area_scale()
             except Exception: k = 0
-        name = lambda v: next((n for n, x in SCALES if x == v), f'{v}')
+        name = _scale_name
         if k: txt = f'{name(k)} (from the sheet)'
         elif self.profile and self.region: txt = f'{name(round(self.profile.inches_per_pt * 72))} (builder\'s usual)'
         else: txt = 'From the sheet'
         self.scale_area.setItemText(0, txt)
+
+    def start_measure(self):
+        """Step 1's Measure: two clicks on the ends of a dimension, then its length, give the sheet's true scale
+        (for builders whose sheets are printed shrunk, so the SCALE note on them is wrong)."""
+        if self.sheet is None or self.sheet.kind != 'pdf': return
+        if self.view.mode == 'place' and getattr(self, '_placing', '') == 'measure':     # clicked again: cancel
+            self._end_measure(); return
+        self._measure_back = self.view.mode if self.view.mode != 'place' else 'box'
+        self._measure_pts = []; self._placing = 'measure'; self.view.set_mode('place', Qt.CrossCursor)
+        if not getattr(self, '_measure_hooked', False):
+            self._measure_hooked = True
+            self.view.modeChanged.connect(lambda m: m != 'place' and self._clear_measure_marks())
+        self.statusBar().showMessage('Measure: click one end of a dimension on the plan (the longer the better). Esc to cancel.')
+
+    def _clear_measure_marks(self):
+        for it in getattr(self, '_measure_marks', []):
+            try: self.view.scene_.removeItem(it)
+            except Exception: pass
+        self._measure_marks = []
+
+    def _end_measure(self):
+        self.view.set_mode(getattr(self, '_measure_back', 'box')); self.statusBar().clearMessage()
+
+    def measure_click(self, p):
+        from PySide6.QtGui import QPen
+        pen = QPen(QColor('#e0457b')); pen.setCosmetic(True); pen.setWidth(2)
+        self._measure_marks = getattr(self, '_measure_marks', [])
+        r = 4 / max(self.view.transform().m11(), 1e-6)
+        for a, b in (((-r, 0), (r, 0)), ((0, -r), (0, r))):
+            self._measure_marks.append(self.view.scene_.addLine(p.x() + a[0], p.y() + a[1], p.x() + b[0], p.y() + b[1], pen))
+        self._measure_pts.append(self.sheet.from_view(p.x(), p.y()))
+        if len(self._measure_pts) < 2:
+            self._measure_first = p
+            self.statusBar().showMessage('Measure: now click the other end. Esc to cancel.'); return
+        q = self._measure_first
+        self._measure_marks.append(self.view.scene_.addLine(q.x(), q.y(), p.x(), p.y(), pen))
+        (x0, y0), (x1, y1) = self._measure_pts
+        dist = ((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5
+        if dist < 5:
+            self._measure_pts = []; self._clear_measure_marks()
+            self.statusBar().showMessage('Those were the same spot. Click one end of a dimension. Esc to cancel.'); return
+        self._ask_measured(dist)
+
+    def _ask_measured(self, dist):
+        d = QDialog(self); d.setWindowTitle('Measure'); v = QVBoxLayout(d)
+        v.addWidget(QLabel('<b>How long is that dimension?</b>'))
+        v.addWidget(QLabel('As written on the plan, e.g. 12\'-0", 12\' 6" or 150"'))
+        ed = QLineEdit(getattr(self, '_last_measure', '')); v.addWidget(ed)
+        keep = QCheckBox(f'Use this scale for all {self.profile.name} plans from now on' if self.profile else '')
+        keep.setVisible(bool(self.profile) and self.admin()); v.addWidget(keep)
+        msg = QLabel(''); msg.setStyleSheet('color:#c0392b'); v.addWidget(msg)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel); v.addWidget(bb); bb.rejected.connect(d.reject)
+        got = {}
+        def ok():
+            inches = _parse_length(ed.text())
+            if not inches: msg.setText('Type a length like 12\'-0"'); return
+            got['k'] = inches / (dist / 72); d.accept()
+        bb.accepted.connect(ok)
+        res = d.exec(); self._end_measure()
+        if res != QDialog.Accepted or 'k' not in got: return
+        self._last_measure = ed.text().strip()
+        k = got['k']
+        near = next((x for _, x in SCALES if abs(k - x) / x < 0.03), None)     # a printed-to-scale sheet: its usual scale
+        k = near or round(k, 1)
+        self._measured = getattr(self, '_measured', {}); self._measured[self.sheet.path] = k
+        self._set_measured(k)
+        if keep.isChecked() and self.profile:
+            self.profile.inches_per_pt = k / 72; self.save_profile()
+            self.statusBar().showMessage(f'Scale set to {_scale_name(k)} for this PDF and for {self.profile.name} from now on.', 8000)
+
+    def _set_measured(self, k, quiet=False):
+        """Pick the measured scale in Step 1's Scale (a standard one when it's that, else a Measured item)."""
+        i = self.scale_area.findData(k)
+        if i <= 0:
+            for j in range(self.scale_area.count()):
+                if self.scale_area.itemText(j).startswith('Measured'): self.scale_area.removeItem(j); break
+            self.scale_area.addItem(f'Measured: {_scale_name(k)}', k); i = self.scale_area.count() - 1
+        self.scale_area.setCurrentIndex(i)
+        if not quiet: self.statusBar().showMessage(f'Scale set to {_scale_name(k)} for this PDF (measured).', 8000)
 
     def _area_scale(self):
         """The scale to clean this area at (building inches per paper inch, 48 for 1/4"), or 0 for the builder's own.

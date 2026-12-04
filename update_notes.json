@@ -19,6 +19,7 @@
   "Quit works even with the New Plan window open.",
   "Sheets list: no elevation name after each page.",
   "Ceiling fans come out as full blocks, and fan notes are no longer read as wiring notes.",
-  "Fan switch wires end at the fan's centre, and short switch wires (toilet rooms) are drawn."
+  "Fan switch wires end at the fan's centre, and short switch wires (toilet rooms) are drawn.",
+  "Step 1 has Measure the Scale…: click both ends of a dimension and type its length, for sheets printed smaller than their scale (like Koelbel's)."
  ]
 }

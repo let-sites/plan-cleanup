@@ -2,7 +2,7 @@
 from __future__ import annotations
 from PySide6.QtCore import Qt, QRectF, Signal, QPointF
 from PySide6.QtGui import QPen, QColor, QBrush, QPainterPath, QPainter, QFont
-from PySide6.QtWidgets import QGraphicsView, QGraphicsScene, QGraphicsRectItem
+from PySide6.QtWidgets import QGraphicsView, QGraphicsScene, QGraphicsRectItem, QGraphicsPixmapItem
 
 CLASS_COLORS = {
     'outlet': '#d62728', 'outlet_240': '#8c1c13', 'switch': '#1f77b4', 'dimmer': '#1f77b4', 'ceiling_light': '#9467bd', 'wall_light': '#ff7f0e',
@@ -47,8 +47,9 @@ class SheetView(QGraphicsView):
         self.overlay = []; self.region_item = None; self._band = None; self.page_item = None; self.done_items = []
         self.ex_markers = {}; self._drag = None; self._mask = None; self.focused = False
         self.page_item = self.scene_.addPixmap(pixmap)
+        self.page_item.setShapeMode(QGraphicsPixmapItem.BoundingRectShape)   # Qt's own shape ignores a finer image's pixel ratio (Fit came out tiny)
         self.scene_.setSceneRect(QRectF(QPointF(0, 0), pixmap.deviceIndependentSize()))    # a finer image (small page) keeps the same size
-        self.fitInView(self.page_item, Qt.KeepAspectRatio)
+        self.fitInView(self.page_item.sceneBoundingRect(), Qt.KeepAspectRatio)
 
     def set_mode(self, mode, cursor=None):
         """cursor: for 'place' (one click to drop a symbol, note or flag), shown everywhere straight away,
@@ -132,7 +133,7 @@ class SheetView(QGraphicsView):
 
     def fit(self):
         target = self.region_item if (self.region_item is not None and (self.mode == 'review' or getattr(self, 'focused', False))) else self.page_item
-        if target is not None: self.fitInView(target, Qt.KeepAspectRatio)
+        if target is not None: self.fitInView(target.sceneBoundingRect(), Qt.KeepAspectRatio)
 
     def _obj_at(self, pos):
         """What's under the mouse that stands for something (a symbol or a note), skipping the selection outline."""

@@ -40,7 +40,7 @@ def _trash_icon():
     p.drawLine(10, 10, 12, 30); p.drawLine(12, 30, 24, 30); p.drawLine(24, 30, 26, 10)
     p.drawLine(15, 14, 15.5, 26); p.drawLine(21, 14, 20.5, 26); p.end()
     return QIcon(pm)
-from .sources import PdfSheet, DwgSheet
+from .sources import PdfSheet, DwgSheet, PX_PER_PT
 from .start import StartDialog, _big, DropOverlay, _plan_url, _plan_urls, BuilderSettingsDialog, OpenPlanDialog, BuildersPage, edit_builder_settings
 THUMB_W = 200
 AREA_TYPES = ['Electrical plan', 'Option', 'Exterior elevation', 'Interior elevation']
@@ -2006,7 +2006,7 @@ class MainWindow(QMainWindow):
         if not getattr(self, '_measure_hooked', False):
             self._measure_hooked = True
             self.view.modeChanged.connect(lambda m: m != 'place' and self._clear_measure_marks())
-        self.statusBar().showMessage('Measure: click one end of a dimension on the plan (the longer the better). Esc to cancel.')
+        self.statusBar().showMessage('Measure: zoom in and click one end of a dimension (the longer the better). Clicks snap to the nearest line end. Esc to cancel.')
 
     def _clear_measure_marks(self):
         for it in getattr(self, '_measure_marks', []):
@@ -2021,21 +2021,45 @@ class MainWindow(QMainWindow):
         from PySide6.QtGui import QPen
         pen = QPen(QColor('#e0457b')); pen.setCosmetic(True); pen.setWidth(2)
         self._measure_marks = getattr(self, '_measure_marks', [])
+        x, y = self._snap_end(*self.sheet.from_view(p.x(), p.y()))        # onto the nearest line end (a dimension's tick)
+        p = QPointF(*self.sheet.to_view(x, y))
+        self._measure_pts.append((x, y))
         r = 4 / max(self.view.transform().m11(), 1e-6)
         for a, b in (((-r, 0), (r, 0)), ((0, -r), (0, r))):
             self._measure_marks.append(self.view.scene_.addLine(p.x() + a[0], p.y() + a[1], p.x() + b[0], p.y() + b[1], pen))
-        self._measure_pts.append(self.sheet.from_view(p.x(), p.y()))
         if len(self._measure_pts) < 2:
             self._measure_first = p
             self.statusBar().showMessage('Measure: now click the other end. Esc to cancel.'); return
         q = self._measure_first
         self._measure_marks.append(self.view.scene_.addLine(q.x(), q.y(), p.x(), p.y(), pen))
         (x0, y0), (x1, y1) = self._measure_pts
-        dist = ((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5
+        dx, dy = abs(x1 - x0), abs(y1 - y0)
+        if min(dx, dy) < 0.05 * max(dx, dy): dist = max(dx, dy)       # a level or plumb dimension: just its length that way
+        else: dist = (dx ** 2 + dy ** 2) ** 0.5
         if dist < 5:
             self._measure_pts = []; self._clear_measure_marks()
             self.statusBar().showMessage('Those were the same spot. Click one end of a dimension. Esc to cancel.'); return
         self._ask_measured(dist)
+
+    def _snap_end(self, x, y):
+        """The line end on the sheet nearest (x, y), within a few screen pixels, else (x, y) itself."""
+        import numpy as np
+        sh = self.sheet
+        if getattr(sh, '_ends', None) is None:
+            pts = []
+            try:
+                for d in sh.page.get_cdrawings():
+                    for it in d.get('items', ()):
+                        if it[0] == 'l': pts += [tuple(it[1]), tuple(it[2])]
+                        elif it[0] == 'c': pts += [tuple(it[1]), tuple(it[4])]
+                        elif it[0] == 're': r = it[1]; pts += [(r[0], r[1]), (r[2], r[1]), (r[0], r[3]), (r[2], r[3])]
+            except Exception: pts = []
+            sh._ends = np.array(pts, float).reshape(-1, 2)
+        e = sh._ends
+        if not len(e): return x, y
+        reach = 10 / max(self.view.transform().m11() * PX_PER_PT, 1e-6)       # 10 screen pixels, in page points
+        d = np.hypot(e[:, 0] - x, e[:, 1] - y); i = int(d.argmin())
+        return (float(e[i, 0]), float(e[i, 1])) if d[i] <= reach else (x, y)
 
     def _ask_measured(self, dist):
         d = QDialog(self); d.setWindowTitle('Measure'); v = QVBoxLayout(d)

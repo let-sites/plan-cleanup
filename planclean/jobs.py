@@ -87,11 +87,14 @@ def _clean_pdf_worker(pdf_path, page_index, region, profile, q, mode='auto'):
         from planclean import elevation
         page = pymupdf.open(pdf_path)[page_index]
         f = float(getattr(profile, 'print_factor', 1.0) or 1.0)
-        if abs(f - 1.0) > 0.05:                  # a sheet printed small: read it at full size (the drawing comes out the same)
-            from planclean.vec import enlarged_page
+        if abs(f - 1.0) <= 0.05: f = 1.0
+        from planclean.vec import working_page
+        w = working_page(pdf_path, page_index, f)
+        Minv = None
+        if w is not None:                        # turned upright and/or read at full size (a sheet printed small): same true-size drawing
             import copy as _copy
-            page, keep = enlarged_page(pdf_path, page_index, f)
-            region = tuple(v * f for v in region)
+            page, M, keep = w; Minv = ~M
+            r = pymupdf.Rect(region) * M; r.normalize(); region = tuple(r)
             profile = _copy.copy(profile); profile.inches_per_pt = profile.inches_per_pt / f
         prog = lambda m: q.put(('progress', m))
         if mode == 'auto':
@@ -101,6 +104,10 @@ def _clean_pdf_worker(pdf_path, page_index, region, profile, q, mode='auto'):
             res = elevation.clean_elevation(page, region, profile.inches_per_pt, progress=prog)
         else:
             res = clean_pdf(page, region, profile, progress=prog, blank=(mode == 'blank')); res.stats['kind'] = 'plan'; res.stats['blank'] = mode == 'blank'
+        if Minv is not None:                     # where things came from, back in the sheet's own points
+            for s in res.symbols:
+                if getattr(s, "src", None): o = pymupdf.Point(*s.src[:2]) * Minv; s.src = (o.x, o.y)
+            res.stats['sheet_map'] = (Minv.a, Minv.b, Minv.c, Minv.d, Minv.e, Minv.f, region[0], region[1], profile.inches_per_pt)
         res.to_page = None                      # functions can't cross processes
         q.put(('done', res))
     except Exception:
@@ -108,6 +115,9 @@ def _clean_pdf_worker(pdf_path, page_index, region, profile, q, mode='auto'):
 
 
 def attach_to_page(res, profile, region):
+    if res.stats.get('sheet_map'):
+        from planclean.result import sheet_mapper
+        res.to_page = sheet_mapper(res.stats['sheet_map']); return res
     K, x0, y0 = profile.inches_per_pt, region[0], region[1]
     res.to_page = lambda X, Y: (X / K + x0, -Y / K + y0)
     return res

@@ -37,14 +37,14 @@ def _disp(x, y, rot):
     """Page point -> display orientation (up to a shift, which nothing here depends on)."""
     return {90: (-y, x), 180: (-x, -y), 270: (y, -x)}.get(rot % 360, (x, y))
 
-def read_words(paths, region, page_rotation=0, scale=4):
+def read_words(paths, region, page_rotation=0, scale=4, holes=False):
     """Read the text in region. The text finder is sensitive to the image's edges and size, so the
     same word could read differently (or not at all) depending on how the plan box was drawn. So the
     sheet is read in fixed tiles measured from the page origin: away from the box's edges a word's
     reading doesn't depend on the box."""
-    return merge_same_line(_read_tiles(paths, region, page_rotation, scale, 0))
+    return merge_same_line(_read_tiles(paths, region, page_rotation, scale, 0, holes))
 
-def _read_tiles(paths, region, page_rotation, scale, shift):
+def _read_tiles(paths, region, page_rotation, scale, shift, holes=False):
     words = []
     for tx in range(int(math.floor((region[0] - shift) / TILE) * TILE + shift), int(math.ceil(region[2])), TILE):
         for ty in range(int(math.floor((region[1] - shift) / TILE) * TILE + shift), int(math.ceil(region[3])), TILE):
@@ -52,7 +52,7 @@ def _read_tiles(paths, region, page_rotation, scale, shift):
             tp = [p for p in paths if p['rect'].x1 >= rect[0] and p['rect'].x0 <= rect[2]
                   and p['rect'].y1 >= rect[1] and p['rect'].y0 <= rect[3]]
             if not tp: continue
-            for w in _read_area(tp, rect, page_rotation, scale):
+            for w in _read_area(tp, rect, page_rotation, scale, holes):
                 if tx <= w['cx'] < tx + TILE and ty <= w['cy'] < ty + TILE \
                         and region[0] <= w['cx'] <= region[2] and region[1] <= w['cy'] <= region[3]:
                     words.append(w)
@@ -64,9 +64,9 @@ def _overlap(a, b):
     if iw <= 0 or ih <= 0: return 0.0
     return iw * ih / max(1e-6, min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1])))
 
-def _read_area(paths, region, page_rotation, scale):
+def _read_area(paths, region, page_rotation, scale, holes=False):
     W, H = round((region[2] - region[0]) * scale), round((region[3] - region[1]) * scale)
-    native = 255 - raster(paths, region, scale)[:H, :W]
+    native = 255 - raster(paths, region, scale, holes=holes)[:H, :W]
     r0 = _ROT.get(page_rotation % 360)
     disp = cv2.rotate(native, r0) if r0 is not None else native
     words = []

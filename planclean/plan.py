@@ -139,7 +139,10 @@ class Plan:
 
 def reattach(res: Result, kind, profile, region):
     """Give a stored result back its link to the source sheet (for the preview)."""
-    if kind == 'pdf':
+    if kind == 'pdf' and res.stats.get('sheet_map'):              # cleaned turned upright and/or enlarged
+        from planclean.result import sheet_mapper
+        res.to_page = sheet_mapper(res.stats['sheet_map'])
+    elif kind == 'pdf':
         K, x0, y0 = res.stats.get('inches_per_pt', profile.inches_per_pt), region[0], region[1]   # the scale it was cleaned at
         res.to_page = lambda X, Y: (X / K + x0, -Y / K + y0)
     else:

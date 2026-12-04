@@ -14,18 +14,31 @@ def _wire_like(p):
 
 class Teacher:
     """Keeps the rendered symbol image for one sheet so clicks can be turned into examples."""
-    def __init__(self, page, region, profile: Profile, f=1.0, big=None):
-        """f: a sheet printed smaller than full size is read enlarged f times (big: that enlarged page), so its symbols
-        come out the size every builder's do. Clicks and results stay in the sheet's own points; sizes (half) are
-        in the enlarged one's."""
+    def __init__(self, page, region, profile: Profile, f=1.0, work=None):
+        """work: (page, M) the sheet as it's read for cleaning (turned upright, and f times bigger when printed small,
+        see vec.working_page), so examples match what the cleanup sees. Clicks and results stay in the sheet's own
+        points; sizes (half) are in the working page's."""
+        import pymupdf
         self.page, self.region, self.profile, self.f = page, region, profile, f
-        P = big if big is not None and f != 1.0 else page
-        self.R = tuple(v * self.f for v in region) if P is not page else tuple(region)
-        if P is page: self.f = 1.0
+        P, self.M = (work if work is not None else (page, None))
+        if self.M is None: self.f = 1.0
+        if self.M is not None:
+            self.Mi = ~self.M; r = pymupdf.Rect(region) * self.M; r.normalize(); self.R = tuple(r)
+        else: self.R = tuple(region)
         from .vec import drop_layers
         self.paths = [p for p in drop_layers(P.get_drawings(), profile) if in_region(p, self.R)]
         self.texts = page_text(P, self.R)
         self.refresh()
+
+    def _w(self, x, y):
+        if self.M is None: return x, y
+        import pymupdf
+        q = pymupdf.Point(x, y) * self.M; return q.x, q.y
+
+    def _s(self, x, y):
+        if self.M is None: return x, y
+        import pymupdf
+        q = pymupdf.Point(x, y) * self.Mi; return q.x, q.y
 
     def refresh(self):
         role = lambda p: self.profile.pen_roles.get(pen_key(p), 'misc')
@@ -35,9 +48,9 @@ class Teacher:
 
     def example_at(self, x, y, cls, half=None, snap=True, half_y=0.0):
         """Make an example from a click at page point (x, y). Snaps to the nearest symbol centre (snap=False: exactly there)."""
-        ex, (cx, cy) = self._example_at(x * self.f, y * self.f, cls, half, snap, half_y)
+        ex, (cx, cy) = self._example_at(*self._w(x, y), cls, half, snap, half_y)
         ex.shrink = self.f
-        return ex, (cx / self.f, cy / self.f)
+        return ex, self._s(cx, cy)
 
     def _example_at(self, x, y, cls, half=None, snap=True, half_y=0.0):
         a = detect.nearest_anchor(self.anchors, x, y) if snap else None
@@ -57,7 +70,7 @@ class Teacher:
         return ex, (cx, cy)
 
     def pens_near(self, x, y, r=6):
-        x, y, r = x * self.f, y * self.f, r * self.f
+        (x, y), r = self._w(x, y), r * self.f
         return {pen_key(p) for p in self.paths
                 if abs((p['rect'].x0 + p['rect'].x1) / 2 - x) < r and abs((p['rect'].y0 + p['rect'].y1) / 2 - y) < r}
 

@@ -104,7 +104,7 @@ def with_elevation(res, elev):
 
 def upright(res, item):
     """An elevation on a sideways sheet comes out of the cleanup sideways: turn it the way it reads on screen."""
-    if item.kind != 'pdf': return res
+    if item.kind != 'pdf' or res.stats.get('sheet_map'): return res     # cleaned from the sheet turned upright already
     try:
         with pymupdf.open(item.file) as d: rot = d[item.page].rotation
     except Exception: return res
@@ -1884,23 +1884,26 @@ class MainWindow(QMainWindow):
         else the drawing around the click (teaching with no box, or outside it, used to learn a blank picture)."""
         r = self.region; M = 30.0
         f = self._print_factor() if self.sheet.kind == 'pdf' else 1.0
-        if self.teacher is not None and (getattr(self.teacher, 'f', 1.0) != f or self.teacher.page is not self.sheet.page): self.teacher = None
+        if self.teacher is not None and (getattr(self.teacher, 'f', 1.0) != f or self.teacher.page is not self.sheet.page
+                                         or (self.teacher.M is None) != (self._work_page(f) is None)): self.teacher = None
         if r and r[0] + M <= x <= r[2] - M and r[1] + M <= y <= r[3] - M:
-            if self.teacher is None or tuple(self.teacher.region) != tuple(r): self.teacher = Teacher(self.sheet.page, r, self.profile, f, self._big_page(f))
+            if self.teacher is None or tuple(self.teacher.region) != tuple(r): self.teacher = Teacher(self.sheet.page, r, self.profile, f, self._work_page(f))
             return self.teacher
         t = self.teacher
         if t is not None and t.region[0] + M <= x <= t.region[2] - M and t.region[1] + M <= y <= t.region[3] - M: return t
-        self.teacher = Teacher(self.sheet.page, (x - 150.0, y - 150.0, x + 150.0, y + 150.0), self.profile, f, self._big_page(f))
+        self.teacher = Teacher(self.sheet.page, (x - 150.0, y - 150.0, x + 150.0, y + 150.0), self.profile, f, self._work_page(f))
         return self.teacher
 
-    def _big_page(self, f):
-        """This sheet drawn f times bigger (printed small, read at full size), or None at full size already."""
-        if f == 1.0 or self.sheet is None or self.sheet.kind != 'pdf': return None
-        key = (self.sheet.path, self.sheet.index, f)
+    def _work_page(self, f):
+        """(page, M): this sheet as the cleanup reads it (turned upright, f times bigger when printed small), or None
+        when that's the sheet itself."""
+        if self.sheet is None or self.sheet.kind != 'pdf': return None
+        key = (self.sheet.path, self.sheet.index, f, self.sheet.page.rotation)
         if getattr(self, '_big', (None,))[0] != key:
-            from planclean.vec import enlarged_page
-            page, keep = enlarged_page(self.sheet.path, self.sheet.index, f); self._big = (key, page, keep)
-        return self._big[1]
+            from planclean.vec import working_page
+            w = working_page(self.sheet.path, self.sheet.index, f); self._big = (key, w)
+        w = self._big[1]
+        return None if w is None else (w[0], w[1])
 
     def _replace_example(self, old, x, y, half=None, half_y=None):
         self._teacher_at(x, y)

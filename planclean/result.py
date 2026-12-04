@@ -95,3 +95,13 @@ def turned(res: Result, deg: float) -> Result:
         sy = copy.copy(sy); sy.x, sy.y = r(sy.x, sy.y); sy.dx, sy.dy = r(sy.dx, sy.dy); out.symbols.append(sy)
     out.original = [[r(*v) for v in q] for q in res.original]
     return out
+
+
+def sheet_mapper(m):
+    """to_page for a result cleaned from a working page (turned upright and/or enlarged): m is
+    (a, b, c, d, e, f) of the working page -> sheet matrix, the box's corner on the working page, its inches per point."""
+    a, b, c, d, e, f, wx0, wy0, K = m
+    def to_page(X, Y):
+        x, y = X / K + wx0, -Y / K + wy0
+        return (a * x + c * y + e, b * x + d * y + f)
+    return to_page

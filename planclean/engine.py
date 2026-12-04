@@ -1,6 +1,6 @@
 """Clean one PDF sheet: keep the base plan, find symbols, read text, decide what goes."""
 from __future__ import annotations
-import difflib, math, re
+import difflib, math, os, re
 import numpy as np
 from . import wiring, detect, ocr
 from .vec import drop_layers, sample_lines_dir, polylines, pen_key, in_region, sample_lines, is_filled, page_text, text_anchors
@@ -168,6 +168,16 @@ def blank_leaders_of(pl, boxes, role):
 
 
 SHEET_REF = re.compile(r'^[A-Z]{1,2}-?\d{1,2}(\.\d{1,2})?[A-Z]?$')
+
+
+def drawn_letters(pl):
+    """Letters drawn as filled outlines, one shape per letter (Koelbel's text): small filled shapes with many
+    pieces, when there are enough of them to be lettering (a few dots or arrow heads aren't)."""
+    g = [p for p in pl if is_filled(p) and p.get('fill') not in (None, (1.0, 1.0, 1.0))
+         and max(p['rect'].width, p['rect'].height) <= 20 and len(p['items']) >= 4]      # (a dash or an apostrophe is 4 lines)
+    # lettering has letters with holes (A, B, D, O, 0, 8...): a plan's dots and arrow heads don't
+    from .vec import contours
+    return g if sum(len(p['items']) >= 6 and len(contours(p)) >= 2 for p in g) >= 10 else []
 
 
 def section_marks(pl, words):
@@ -447,6 +457,22 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         # is only kept when it reads clearly as a real word
         words = [w for w in words if w['score'] >= 0.8 and len(re.sub(r'[^A-Z0-9]', '', w['n'])) >= 4]
     if texts: words = ocr.merge_same_line(words + ocr.typed_words(texts, page.rotation))
+    # letters drawn as filled outlines (Koelbel): read them too. Their shapes go; what's kept of the words is
+    # written back as clean text, the same as any other builder lettering.
+    glyph_ids = set()
+    gl = drawn_letters(pl)
+    # (a lone letter or digit is left for the marks around it: a grid bubble's A, a keynote's 2)
+    if gl:
+        progress('Reading lettering')
+        gw = [w for w in ocr.read_words(gl, region, page.rotation, holes=True) if w['score'] >= 0.5]
+        for w in gw: w['drawn'] = True
+        for p in pl:
+            r = p['rect']
+            if not is_filled(p) or max(r.width, r.height) > 20: continue
+            cx, cy = (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2
+            if any(w['bb'][0] - 1.5 <= cx <= w['bb'][2] + 1.5 and w['bb'][1] - 1.5 <= cy <= w['bb'][3] + 1.5 for w in gw):
+                glyph_ids.add(id(p))
+        words = ocr.merge_same_line(words + gw)
     # the builder's section callouts go, with the sheet numbers written in them
     marks, rings = section_marks(pl, words)
     if rings: words = [w for w in words if not any(math.hypot(w['cx'] - x, w['cy'] - y) < r for x, y, r in rings)]
@@ -501,14 +527,15 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
     # Only the big lettering: 'REFER TO STANDARD / ELECTRICAL PLAN FOR / MORE INFORMATION' in a note box is a note.
     # The title's other big lines come with it ('OPT. CHEF'S KITCHEN' over 'ELECTRICAL PLAN').
     fs = lambda w: w.get('fsize') or w['size']
-    seeds = [w for w in words if w.get('typed') and re.search(r'\bPLAN\b', w['n']) and re.search(r'ELEC|LIGHTING|POWER|LEVEL|FLOOR', w['n'])]
+    seeds = [w for w in words if (w.get('typed') or w.get('drawn')) and re.search(r'ELEC|LIGHTING|POWER|LEVEL|FLOOR', w['n'])
+             and (re.search(r'\bPLAN\b', w['n']) or (w.get('drawn') and re.search(r'\bRCP\b|CEILING', w['n'])))]
     if seeds:
         top = max(fs(w) for w in seeds); seeds = [w for w in seeds if fs(w) >= 0.8 * top]
         grew = True
         while grew:
             grew = False
             for w in words:
-                if not w.get('typed') or w in seeds or re.fullmatch(r'[\d ]+', w['n']) or w['n'].startswith('SCALE'): continue
+                if not (w.get('typed') or w.get('drawn')) or w in seeds or re.fullmatch(r'[\d ]+', w['n']) or w['n'].startswith('SCALE'): continue
                 for t in seeds:
                     h = fs(t)
                     if 0.8 * h <= fs(w) <= 1.25 * h and abs(w['cy'] - t['cy']) < 2.2 * h and \
@@ -682,9 +709,24 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
                 w['n'] = both; w['bb'] = (min(w['bb'][0], v['bb'][0]), w['bb'][1], max(w['bb'][2], v['bb'][2]), v['bb'][3])
                 used.add(id(v))
     ratings = {}
+    rcp = any(re.search(r'\bRCP\b|REFLECTED|CEILING PLAN', t['n']) for t in titles)
+    drawn_gone = []
     for w in words:
         if id(w) in used: continue
         n = w['n']
+        if w.get('drawn'):
+            # drawn lettering (Koelbel) on its own is the architect's: sheet references (AA5.01), keynote and finish
+            # tags (9.10), the drawing scale, dimensions, and short labels (EQ, HB, PC). A height on a ceiling plan
+            # is that room's ceiling height.
+            core = re.sub(r'[^A-Z0-9]', '', n)
+            m = re.fullmatch(r"(\d+) ?' ?- ?(\d+) ?\"?", n)
+            if m and rcp:
+                w['n'] = w['text'] = f"{m.group(1)}'-{m.group(2)}\" CLG."; w['ceiling'] = True; notes.append(w); continue
+            if m or SHEET_REF.match(n.replace(' ', '')) or re.fullmatch(r'[\d. ]+', n) or re.match(r'\d+/\d+ ?"', n) \
+                    or (len(core) <= 3 and core not in SYMBOL_LABELS):
+                res.dropped_labels.append(n)
+                if SHEET_REF.match(n.replace(' ', '')) or re.fullmatch(r'[\d. ]+', n): drawn_gone.append(w['bb'])   # its bubble or tag goes too
+                continue
         if RATING_PART.search(n):
             # the builder's circuit rating under a 220/240V outlet ('220V 40A GFCI') is kept as one note,
             # however the text reader split or garbled it
@@ -874,6 +916,31 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         word_boxes.append((b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad))
         word_boxes_ext.append((b[0] - pad - ex, b[1] - pad - ey, b[2] + pad + ex, b[3] + pad + ey))
     in_hit, in_word, in_word_ext = contained(hit_boxes), contained(word_boxes), contained(word_boxes_ext)
+    arch = set()
+    if gl:
+        # the architect's marks around the lettering dropped (and around single letters and digits the reader
+        # passes over: grid bubbles, keynote triangles): bubbles, flags, tags, clouds, with their leaders and grid lines
+        from .marks import frames_and_leaders
+        lone = [p for p in gl if id(p) not in glyph_ids and len(p['items']) >= 6 and max(p['rect'].width, p['rect'].height) <= 20]
+        arch, framed, fboxes = frames_and_leaders(pl, role, drawn_gone + [tuple(p['rect']) for p in lone],
+                                          keep={k for k in range(len(pl)) if in_hit[k]})
+        glyph_ids |= {id(lone[n - len(drawn_gone)]) for n in framed if n >= len(drawn_gone)}     # the bubble's letter goes with it
+        for p in lone:                    # and the number over a sheet reference in its bubble
+            c = ((p['rect'].x0 + p['rect'].x1) / 2, (p['rect'].y0 + p['rect'].y1) / 2)
+            if any(b[0] <= c[0] <= b[2] and b[1] <= c[1] <= b[3] for b in fboxes): glyph_ids.add(id(p))
+        from .marks import clouds
+        arch |= clouds(pl, role, keep={k for k in range(len(pl)) if in_hit[k]})
+        # a ceiling height's tag (a little square, two corners filled) beside its height
+        for w in notes:
+            if not w.get('ceiling'): continue
+            b = w['bb']; h = b[3] - b[1]
+            sq = [k for k, p in enumerate(pl) if is_filled(p) and len(p['items']) == 4 and max(p['rect'].width, p['rect'].height) <= 2 * h
+                  and p['rect'].x0 < b[2] + 3 * h and p['rect'].x1 > b[0] - 3 * h and p['rect'].y0 < b[3] + 2 * h and p['rect'].y1 > b[1] - 2 * h
+                  and not (b[0] <= p['rect'].x0 and p['rect'].x1 <= b[2] and b[1] <= p['rect'].y0 and p['rect'].y1 <= b[3])]
+            if not sq: continue
+            tb = (min(pl[k]['rect'].x0 for k in sq) - 1, min(pl[k]['rect'].y0 for k in sq) - 1,
+                  max(pl[k]['rect'].x1 for k in sq) + 1, max(pl[k]['rect'].y1 for k in sq) + 1)
+            arch |= {k for k, p in enumerate(pl) if tb[0] <= p['rect'].x0 and p['rect'].x1 <= tb[2] and tb[1] <= p['rect'].y0 and p['rect'].y1 <= tb[3]}
     if blank:                             # every word that isn't a room name or a ceiling height left: so do its leaders
         kept_bb = [w['bb'] for w in rooms] + [w['bb'] for w in notes]
         inside = lambda w, b: b[0] - 1 <= w['cx'] <= b[2] + 1 and b[1] - 1 <= w['cy'] <= b[3] + 1
@@ -1016,6 +1083,10 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             removed['symbol parts'] += 1; continue
         if k in marks:
             removed['section marks'] = removed.get('section marks', 0) + 1; continue
+        if id(p) in glyph_ids:
+            removed['text strokes'] += 1; continue           # drawn lettering: what's kept of it is written as text
+        if k in arch:
+            removed['architect marks'] = removed.get('architect marks', 0) + 1; continue
         if rl == 'remove': removed['removed pens'] += 1; continue
         if k in blank_leaders:
             removed['note leaders'] = removed.get('note leaders', 0) + 1; continue

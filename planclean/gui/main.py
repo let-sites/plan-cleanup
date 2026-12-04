@@ -854,10 +854,10 @@ class MainWindow(QMainWindow):
         if found:                    # the sheet's own border has a standard sheet's shape: how much it was shrunk is known
             f, (a, c) = found
             b = QMessageBox(QMessageBox.Question, 'Sheets Printed Small',
-                            f'These are {a}" × {c}" sheets printed on {W:.1f}" × {H:.1f}" paper, at {100 / f:.0f}% of full size '
-                            f'(the sheet\'s border has the shape of a {a}" × {c}" sheet).\n\nUse this so the app reads {self.profile.name}\'s sheets '
-                            'at their true size? You can check it any time with Measure the Scale.', parent=self)
-            use = b.addButton('Use It', QMessageBox.AcceptRole); go = b.addButton('Measure a Dimension', QMessageBox.ActionRole)
+                            f'{self.profile.name}\'s sheets are {a}" × {c}" drawings shrunk onto {W:.1f}" × {H:.1f}" paper '
+                            f'({100 / f:.0f}% of full size), so the scale printed on them isn\'t true.\n\n'
+                            f'Scale them back up to {a}" × {c}" so symbols and sizes come out right?', parent=self)
+            use = b.addButton(f'Scale Up to {a}" × {c}"', QMessageBox.AcceptRole); go = b.addButton('Measure a Dimension', QMessageBox.ActionRole)
             b.addButton('Not Now', QMessageBox.RejectRole); b.setDefaultButton(use); b.exec()
             if b.clickedButton() is use:
                 self.profile.print_factor = round(f, 4); self.save_profile(); self.teacher = None

@@ -31,6 +31,7 @@
   "Teaching a builder whose sheets look printed small asks first: one click for a 24\" × 36\" sheet on smaller paper, or measure a dimension.",
   "Sheets printed small are recognised by the shape of their border (24\" × 36\" on letter, say): one click before teaching sets the true size.",
   "Sideways sheets are cleaned and taught turned upright, so their lettering reads normally.",
-  "Koelbel's lettering (drawn as filled shapes) is now read: their 8'-0\" heights on ceiling plans are kept as ceiling heights, and their architect labels, sheet references, tags, grid bubbles and grid lines, section callouts, keynote triangles and clouds are cleaned off."
+  "Koelbel's lettering (drawn as filled shapes) is now read: their 8'-0\" heights on ceiling plans are kept as ceiling heights, and their architect labels, sheet references, tags, grid bubbles and grid lines, section callouts, keynote triangles and clouds are cleaned off.",
+  "Koelbel's dot hatch is left off, and their walls (a grey fill with every layer of the wall drawn inside) come out as clean walls: just the two faces. A pen colour a shade off from the one you taught still counts as that pen."
  ]
 }

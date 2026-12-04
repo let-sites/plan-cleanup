@@ -410,7 +410,14 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
     for ex in exclude:
         pl = [p for p in pl if not in_region(p, ex)]
     roles = dict(profile.pen_roles)
-    role = lambda p: roles.get(pen_key(p), 'misc')
+    from .hatch import near_pen, sort_out
+    pen_of = near_pen(roles)
+    # a dot hatch, grey wall fills and the layer lines inside the walls go; the walls' faces are walls
+    hatch_gone, wall_faces = sort_out(pl)
+    if hatch_gone:
+        removed_hatch = len(hatch_gone); pl = [p for p in pl if id(p) not in hatch_gone]
+    else: removed_hatch = 0
+    role = lambda p: 'wall' if id(p) in wall_faces else pen_of(p)
     elec = [p for p in pl if role(p) == 'electrical']
     symbolish = detect.symbol_paths(pl, role)
 
@@ -553,7 +560,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
     have = paired_walls([p for p in pl if role(p) == 'wall' and straight_(p)], K)
     paired = paired_walls([p for p in elec if straight_(p)], K)
     if len(paired) <= 2 * len(have) + 4: paired = set()        # the wall pen has the walls: these are a few wires side by side
-    if paired:
+    if paired or wall_faces:          # (walls known from their grey fill: the electrical pen draws the rest of the building too)
         pen_role = role
         # one pen for everything: its wires are the curves; long straight lines and closed outlines on it are the
         # building (exterior faces, fixtures, cabinets, stairs, dimensions), not wiring
@@ -878,6 +885,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
     radius = {'switch': 5.5, 'dimmer': 5.5, 'smoke': 9.5, 'co_smoke': 9.5}
     removed = {'symbol parts': 0, 'text strokes': 0, 'loose glyphs': 0, 'removed pens': 0,
                'symbols left off (builder settings)': len(hidden)}
+    if removed_hatch: removed['hatching'] = removed_hatch
     # Containment tests done in bulk with numpy: a plan can have tens of thousands of
     # paths and thousands of symbol hits or words, and a Python double loop over them
     # takes minutes.

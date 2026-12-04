@@ -836,6 +836,31 @@ class MainWindow(QMainWindow):
         if self._can_teach(): self.view.clear_overlay(); self.view.page_item and self.view.page_item.setOpacity(1.0); self.view.set_mode('teach')
         self.show_ex_markers()
         self.statusBar().showMessage('Click the centre of a builder symbol to teach it. Green boxes are ones already taught.')
+        QTimer.singleShot(0, self._offer_measure_first)
+
+    def _offer_measure_first(self):
+        """Teaching a builder whose sheets look printed small (a 24x36 sheet on letter paper): measure the true scale
+        first, so the symbols are learned at full size. Asked once per PDF."""
+        if not (self._can_teach() and self.profile) or self._print_factor() != 1.0: return
+        asked = self.__dict__.setdefault('_asked_shrunk', set())
+        if self.sheet.path in asked: return
+        r = self.sheet.page.rect
+        if max(r.width, r.height) / 72 * self.profile.inches_per_pt * 72 / 12 >= 50: return    # big enough for a house at its scale
+        asked.add(self.sheet.path)
+        W, H = sorted((r.width / 72, r.height / 72))
+        f = 1 / min(W / 24, H / 36)                                   # a 24x36 (ARCH D) sheet shrunk to fit this paper
+        b = QMessageBox(QMessageBox.Question, 'Sheets Printed Small',
+                        f'These sheets look printed smaller than full size: most likely a 24" × 36" sheet shrunk onto {W:.1f}" × {H:.1f}" paper '
+                        f'(to {100 / f:.0f}%).\n\nBefore teaching symbols, set this so the app reads {self.profile.name}\'s sheets at full size. '
+                        'Not sure? Measure any dimension instead, short ones too: your clicks snap to its tick marks.', parent=self)
+        arch = b.addButton('Yes, 24" × 36"', QMessageBox.AcceptRole); go = b.addButton('Measure Instead', QMessageBox.ActionRole)
+        b.addButton('Not Now', QMessageBox.RejectRole)
+        b.exec()
+        if b.clickedButton() is arch:
+            self.profile.print_factor = round(f, 3); self.save_profile(); self.teacher = None
+            self._show_sheet_scale(); self._check_shrunk()
+            self.statusBar().showMessage(f'{self.profile.name}\'s sheets are read at full size ({100 / f:.0f}% prints). Change it any time with Measure the Scale.', 8000)
+        elif b.clickedButton() is go: self._measure_keep_default = True; self.start_measure()
 
     def _can_teach(self):
         return bool(self.sheet is not None and getattr(self.sheet, 'kind', '') == 'pdf' and getattr(self.sheet, 'page', None) is not None)
@@ -2122,6 +2147,7 @@ class MainWindow(QMainWindow):
         ed = QLineEdit(getattr(self, '_last_measure', '')); v.addWidget(ed)
         keep = QCheckBox(f'Use this scale for all {self.profile.name} plans from now on' if self.profile else '')
         keep.setVisible(bool(self.profile) and self.admin()); v.addWidget(keep)
+        keep.setChecked(bool(self.__dict__.pop('_measure_keep_default', False)))
         msg = QLabel(''); msg.setStyleSheet('color:#c0392b'); v.addWidget(msg)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel); v.addWidget(bb); bb.rejected.connect(d.reject)
         got = {}

@@ -1506,9 +1506,7 @@ class MainWindow(QMainWindow):
         if mk: self._set_measured(mk, quiet=True)                                  # ... or the one measured on this PDF
         self._show_sheet_scale()
 
-        if self.profile and self.sheet.kind == 'pdf' and not self.profile.pen_roles:
-            paths = [p for p in self.sheet.page.get_drawings() if in_region(p, self.region)]
-            self.profile.pen_roles = guess_roles(paths)
+        if self.profile and self.sheet.kind == 'pdf': self._guess_pens([p for p in self.sheet.page.get_drawings() if in_region(p, self.region)])
         self.fill_setup()
         if self.profile is None:
             QMessageBox.information(self, 'Builder', 'Choose a builder with New cleanup first.'); return
@@ -1682,6 +1680,7 @@ class MainWindow(QMainWindow):
             choice, ok = QInputDialog.getItem(self, 'What is this symbol?', 'This builder symbol is a:', labels, 0, False)
             if not ok: return
             cls = list(SYMBOL_TYPES)[labels.index(choice)]
+        if self.sheet.kind == 'pdf': self._guess_pens(self.teacher.paths)     # teaching before any box: sort the pens first
         # the pens under a taught symbol are electrical
         for k in self.teacher.pens_near(x, y, 4):
             if self.profile.pen_roles.get(k) in (None, 'misc') and not k.startswith('fill'): self.profile.pen_roles[k] = 'electrical'
@@ -1797,6 +1796,12 @@ class MainWindow(QMainWindow):
         self.view.remove_ex_marker()
         if self.profile and self.sheet and self.sheet.kind == 'pdf':
             for ex in self.profile.symbols: self._ex_marker(ex)
+
+    def _guess_pens(self, paths):
+        """A builder whose pens were never sorted (no walls known, say when teaching started before any box was
+        drawn): fill in the app's guess for each pen not set yet. What's already set stays."""
+        if not self.profile or 'wall' in self.profile.pen_roles.values() or not paths: return
+        for k, v in guess_roles(paths).items(): self.profile.pen_roles.setdefault(k, v)
 
     def _teacher_at(self, x, y):
         """What teaching reads the builder's drawing from: the boxed area when the click is well inside it,

@@ -413,7 +413,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
     from .hatch import near_pen, sort_out
     pen_of = near_pen(roles)
     # a dot hatch, grey wall fills and the layer lines inside the walls go; the walls' faces are walls
-    hatch_gone, wall_faces = sort_out(pl)
+    hatch_gone, wall_faces, poche = sort_out(pl)
     if hatch_gone:
         removed_hatch = len(hatch_gone); pl = [p for p in pl if id(p) not in hatch_gone]
     else: removed_hatch = 0
@@ -1138,6 +1138,10 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         for q in polylines(p):
             res.lines.append((out_role, [tx(*v) for v in q], is_filled(p) and len(q) > 2))
 
+    # the builder's grey wall fill, kept as the walls' grey (it shows every wall, even where a face line is missing)
+    from .vec import contours
+    for p in poche:
+        for q in contours(p): res.lines.append(('poche', [tx(*v) for v in q], True))
     # what the builder had that is not in the result as-is (for the 'show what was removed' view)
     res.original = [[tx(*v) for v in q] for k, p in enumerate(pl) if k not in kept_verbatim for q in polylines(p)]
 

@@ -34,8 +34,9 @@ def light_fill(p):
 
 
 def sort_out(pl):
-    """(gone, walls): ids of paths to leave off (the dot hatch, the grey fills, the layer lines inside a wall) and
-    of lines that are wall faces (along a grey wall fill's edge). Only on a sheet drawn that way."""
+    """(gone, walls, poche): ids of paths to leave off (the dot hatch, the grey fills, the layer lines inside a wall) and
+    of lines that are wall faces (along a grey wall fill's edge), and the grey wall fills (kept as the walls' grey).
+    Only on a sheet drawn that way."""
     gone, walls = set(), set()
     # the dot hatch: thousands of specks, touching none of the drawing's other lines
     specks = [p for p in pl if p['type'] == 's' and len(p['items']) == 1 and p['items'][0][0] == 'l'
@@ -53,7 +54,7 @@ def sort_out(pl):
             if not ends[(round(a.x * 2), round(a.y * 2))] and not ends[(round(b.x * 2), round(b.y * 2))]:
                 gone.add(id(p))
     fills = [p for p in pl if light_fill(p)]
-    if len(fills) < 20: return gone, walls
+    if len(fills) < 20: return gone, walls, []
     gone |= {id(p) for p in fills}                       # (their edges are drawn as lines too)
     # a wall: its grey strips side by side (the wall's layers) make one band; its two faces are the lines along
     # the band's outer edges, the lines inside it are its layers
@@ -85,4 +86,5 @@ def sort_out(pl):
             else: gone.add(id(p))
             break
     gone -= walls
-    return gone, walls
+    poche = [p for p in fills if min(p['rect'].width, p['rect'].height) <= 20]
+    return gone, walls, poche

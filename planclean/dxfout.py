@@ -150,6 +150,10 @@ def write_dxf(res: Result, path, library_doc, block_for, text_room=3.0, text_not
     def layer_of(role):          # the wires go with the symbols, on your symbol layer ($Standard)
         return symbol_layer if role == 'wiring' else ROLE_LAYER.get(role, 'BASE-MISC')
     for role, pts, filled in wire_lines:
+        if role == 'poche':               # the builder's grey wall fill: a grey hatch on the walls layer
+            if len(pts) > 2:
+                h = msp.add_hatch(color=8, dxfattribs={'layer': ROLE_LAYER['wall']}); h.paths.add_polyline_path(pts, is_closed=True)
+            continue
         lay = layer_of(role)
         if len(pts) == 2:
             msp.add_line(pts[0], pts[1], dxfattribs={'layer': lay})

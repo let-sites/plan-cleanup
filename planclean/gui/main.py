@@ -845,9 +845,26 @@ class MainWindow(QMainWindow):
         asked = self.__dict__.setdefault('_asked_shrunk', set())
         if self.sheet.path in asked: return
         r = self.sheet.page.rect
-        if max(r.width, r.height) / 72 * self.profile.inches_per_pt * 72 / 12 >= 50: return    # big enough for a house at its scale
+        from planclean.vec import printed_small
+        try: found = printed_small(self.sheet.page)
+        except Exception: found = None
+        if found is None and max(r.width, r.height) / 72 * self.profile.inches_per_pt * 72 / 12 >= 50: return    # big enough for a house at its scale
         asked.add(self.sheet.path)
         W, H = sorted((r.width / 72, r.height / 72))
+        if found:                    # the sheet's own border has a standard sheet's shape: how much it was shrunk is known
+            f, (a, c) = found
+            b = QMessageBox(QMessageBox.Question, 'Sheets Printed Small',
+                            f'These are {a}" × {c}" sheets printed on {W:.1f}" × {H:.1f}" paper, at {100 / f:.0f}% of full size '
+                            f'(the sheet\'s border has the shape of a {a}" × {c}" sheet).\n\nUse this so the app reads {self.profile.name}\'s sheets '
+                            'at their true size? You can check it any time with Measure the Scale.', parent=self)
+            use = b.addButton('Use It', QMessageBox.AcceptRole); go = b.addButton('Measure a Dimension', QMessageBox.ActionRole)
+            b.addButton('Not Now', QMessageBox.RejectRole); b.setDefaultButton(use); b.exec()
+            if b.clickedButton() is use:
+                self.profile.print_factor = round(f, 4); self.save_profile(); self.teacher = None
+                self._show_sheet_scale(); self._check_shrunk()
+                self.statusBar().showMessage(f'{self.profile.name}\'s sheets are read at full size ({100 / f:.0f}% prints).', 8000)
+            elif b.clickedButton() is go: self._measure_keep_default = True; self.start_measure()
+            return
         f = 1 / min(W / 24, H / 36)                                   # a 24x36 (ARCH D) sheet shrunk to fit this paper
         b = QMessageBox(QMessageBox.Question, 'Sheets Printed Small',
                         f'These sheets look printed smaller than full size, perhaps a 24" × 36" sheet shrunk onto {W:.1f}" × {H:.1f}" paper '

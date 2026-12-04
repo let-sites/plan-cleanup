@@ -237,3 +237,27 @@ def enlarged_page(path, index, f):
     n.show_pdf_page(n.rect, src, index)
     if rot: n.set_rotation(rot)
     return n, (src, out)
+
+
+SHEET_SIZES = [(24, 36), (22, 34), (30, 42), (18, 24), (36, 48), (11, 17)]     # architectural and engineering sheets, inches
+
+def printed_small(page):
+    """A full-size sheet printed smaller: the drawn sheet edge (its border lines, spanning the page) has the
+    proportions of a standard sheet bigger than the paper. Returns (factor, (short, long) inches) or None."""
+    import pymupdf
+    M = page.rotation_matrix; W, H = page.rect.width, page.rect.height
+    xs, ys = [], []
+    for d in page.get_drawings():
+        for it in d['items']:
+            if it[0] not in ('l', 're'): continue
+            r = (pymupdf.Rect(it[1], it[2]) if it[0] == 'l' else it[1]) * M; r.normalize()
+            if r.width > 0.8 * W: ys += [r.y0, r.y1]
+            if r.height > 0.8 * H: xs += [r.x0, r.x1]
+    if not xs or not ys: return None
+    bw, bh = max(xs) - min(xs), max(ys) - min(ys)
+    if min(bw, bh) < 0.6 * min(W, H): return None
+    lo, hi = sorted((bw, bh))
+    for a, b in SHEET_SIZES:
+        if abs(hi / lo - b / a) < 0.012 * b / a and b * 72 > hi * 1.15:
+            return b * 72 / hi, (a, b)
+    return None

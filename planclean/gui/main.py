@@ -2070,7 +2070,7 @@ class MainWindow(QMainWindow):
         self._measure_marks.append(self.view.scene_.addLine(q.x(), q.y(), p.x(), p.y(), pen))
         (x0, y0), (x1, y1) = self._measure_pts
         dx, dy = abs(x1 - x0), abs(y1 - y0)
-        if min(dx, dy) < 0.05 * max(dx, dy): dist = max(dx, dy)       # a level or plumb dimension: just its length that way
+        if min(dx, dy) <= 0.15 * max(dx, dy): dist = max(dx, dy)      # a level or plumb dimension: just its length that way
         else: dist = (dx ** 2 + dy ** 2) ** 0.5
         if dist < 5:
             self._measure_pts = []; self._clear_measure_marks(); self.view.set_hint('Same spot: click one end of a dimension')

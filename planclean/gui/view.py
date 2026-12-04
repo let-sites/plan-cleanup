@@ -285,6 +285,9 @@ class SheetView(QGraphicsView):
         a = getattr(self, '_hint_from', None)
         if a is not None:
             b = self.mapToScene(pt)
+            dx, dy = abs(b.x() - a.x()), abs(b.y() - a.y())
+            if dy <= 0.15 * dx: b.setY(a.y())            # close to level or plumb: shown straight (and measured that way)
+            elif dx <= 0.15 * dy: b.setX(a.x())
             if getattr(self, '_hint_line', None) is None or self._hint_line.scene() is not self.scene_:
                 pen = QPen(QColor('#e0263e')); pen.setCosmetic(True); pen.setWidth(2); pen.setStyle(Qt.DashLine)
                 self._hint_line = self.scene_.addLine(a.x(), a.y(), b.x(), b.y(), pen); self._hint_line.setZValue(10)

@@ -1988,11 +1988,11 @@ class MainWindow(QMainWindow):
                 box_ft = max(x1 - x0, y1 - y0) / 72 * k / 12
                 at = _scale_name(round(k, 1))
                 if page_ft < 50:
-                    why = f'At {at} this page could only show a {page_ft:.0f} ft house, so it was probably printed smaller than its scale.'
+                    why = 'This sheet looks printed smaller than its scale says, so sizes would come out wrong.'
                 elif self.mode_cb.currentData() in ('plan', 'blank', 'elevation') and box_ft < 22:
-                    why = f'At {at} this box would be a {box_ft:.0f} ft house, so the sheet was probably printed smaller than its scale.'
+                    why = 'This sheet looks printed smaller than its scale says, so sizes would come out wrong.'
         except Exception: why = ''
-        lbl.setText(f'⚠ {why} Click Measure the Scale… and measure a dimension to fix it.' if why else '')
+        lbl.setText(f'⚠ {why} Click Measure the Scale… and click both ends of a dimension.' if why else '')
         lbl.setVisible(bool(why))
 
     def start_measure(self):

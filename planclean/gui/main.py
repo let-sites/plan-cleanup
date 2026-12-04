@@ -1619,7 +1619,8 @@ class MainWindow(QMainWindow):
 
     def _role_row(self, key, count, store, roles, default='misc', layer=False):
         r = self.roles.rowCount(); self.roles.insertRow(r)
-        it = QTableWidgetItem((key.split('|')[-1] + ('  (' + key.split('|')[0].split(' - ')[0].strip() + ')' if '|' in key else '')) if layer else key)   # 'A-FP-OPTION  (Plan 1)'; it.setData(Qt.UserRole, ('layer:' + key) if layer else key)
+        it = QTableWidgetItem((key.split('|')[-1] + ('  (' + key.split('|')[0].split(' - ')[0].strip() + ')' if '|' in key else '')) if layer else key)   # 'A-FP-OPTION  (Plan 1)'
+        it.setData(Qt.UserRole, ('layer:' + key) if layer else key)
         it.setToolTip(key); self.roles.setItem(r, 0, it)
         self.roles.setItem(r, 1, QTableWidgetItem(str(count)))
         cb = QComboBox(); cb.addItems(list(roles.values()))

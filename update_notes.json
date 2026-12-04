@@ -4,6 +4,9 @@
   "Flipping through sheets is much faster."
  ],
  "everything": [
+  "The Teach page's Lines & Layers list is built only when you open it, so flipping sheets while teaching is quick.",
+  "Small pages (big sheets printed on letter, like Koelbel) stay sharp when you zoom in, and the next pages are drawn ahead so flipping is quick.",
+  "Rotate asks: this page or all pages of the PDF, and which way (left, right, upside down).",
   "Step 1's This is box guesses as soon as you draw a box (electrical plan, option, blank plan or elevation), and step 2 shows Blank plan for a blank one. Change either and it cleans again that way.",
   "The Step 1 guesses also read hand-lettered titles drawn as lines (American Legend), and look just under your box for the title and scale.",
   "Step 1's Scale box shows the scale it found on the sheet (or the builder's usual one) as soon as you draw a box, so you can change it before cleaning.",

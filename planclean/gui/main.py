@@ -298,7 +298,7 @@ class MainWindow(QMainWindow):
         QApplication.instance().installEventFilter(self)          # Space to move around works from anywhere in the window
         self.view.regionDrawn.connect(self.on_region); self.view.clicked.connect(self.on_teach_click); self.view.itemPicked.connect(self.on_pick)
         self.view.noteSelected.connect(lambda o: self.on_pick(o, ask=False)); self.view.noteEdit.connect(lambda o: (self.on_pick(o, ask=False), self.edit_note(o)))
-        self.view.emptyClicked.connect(self.on_line_click); self.view.rotateRequested.connect(lambda: self.rotate_pages([self.pages.currentRow()]))
+        self.view.emptyClicked.connect(self.on_line_click); self.view.rotateRequested.connect(self.ask_rotate)
         self.view.doneClicked.connect(lambda n: self.plan and n < len(self.plan.items) and self.open_item(n))
         self.view.exampleMoved.connect(self.example_moved); self.view.examplePicked.connect(self.example_picked)
         self.view.symbolMoved.connect(self.move_symbol); self.view.arrowKey.connect(self._arrow); self.view.exampleResized.connect(self.example_resized); self.view.exampleSized.connect(self.example_sized)
@@ -574,7 +574,8 @@ class MainWindow(QMainWindow):
         self.examples.setSelectionBehavior(QTableWidget.SelectRows)
         self.examples.setIconSize(QPixmap(56, 56).size()); sv.addWidget(self.examples, 1)
         self.teach_tabs.addTab(sym_w, 'Symbols'); self.teach_tabs.addTab(role_w, 'Lines && Layers')
-        self.teach_tabs.currentChanged.connect(lambda i: i == 0 and self.roles.clearSelection())   # leaving line types: stop highlighting
+        self.teach_tabs.currentChanged.connect(lambda i: i == 0 and self.roles.clearSelection())
+        self.teach_tabs.currentChanged.connect(lambda i: i == 1 and getattr(self, '_roles_stale', False) and self._fill_roles_now())   # leaving line types: stop highlighting
         v.addWidget(self.teach_tabs, 1)
         self.examples.cellClicked.connect(self.goto_example)
         self.examples.itemSelectionChanged.connect(lambda: self.view.select_ex_marker(
@@ -1319,6 +1320,25 @@ class MainWindow(QMainWindow):
         else: self._label_sheets()
         self.fill_items()
 
+    def ask_rotate(self):
+        """The rotate button: this page or every page of its PDF, and which way."""
+        row = self.pages.currentRow()
+        if not (0 <= row < len(self.sheets)) or self.sheets[row].kind != 'pdf': return
+        from PySide6.QtWidgets import QRadioButton
+        d = QDialog(self); d.setWindowTitle('Rotate'); v = QVBoxLayout(d)
+        v.addWidget(QLabel('<b>Turn the sheet the right way up</b>'))
+        one = QRadioButton('This page'); one.setChecked(True)
+        same = [i for i, sh in enumerate(self.sheets) if getattr(sh, 'path', None) == self.sheets[row].path]
+        every = QRadioButton(f'All {len(same)} pages of this PDF'); v.addWidget(one); v.addWidget(every)
+        every.setVisible(len(same) > 1)
+        h = QHBoxLayout(); pick = {}
+        for txt, q in (('↺ Left', 270), ('↻ Right', 90), ('Upside Down', 180)):
+            b = QPushButton(txt); b.setProperty('round', True); b.clicked.connect(lambda _=False, q=q: (pick.update(q=q), d.accept())); h.addWidget(b)
+        v.addLayout(h)
+        bb = QDialogButtonBox(QDialogButtonBox.Cancel); bb.rejected.connect(d.reject); v.addWidget(bb)
+        if d.exec() != QDialog.Accepted or 'q' not in pick: return
+        self.rotate_pages(same if every.isChecked() else [row], pick['q'])
+
     def rotate_pages(self, rows, quarter=90):
         """Turn sideways pages the right way up. The builder's own file isn't touched: the plan keeps a turned copy
         (rotating doesn't move anything on the page, so areas already cleaned stay where they are)."""
@@ -1360,11 +1380,30 @@ class MainWindow(QMainWindow):
         self.area_lbl.setText(''); self.clean_btn.setEnabled(False)
         if not teaching: self.tabs.setCurrentIndex(0)
         self.fill_setup(); self.update_info(); self._show_sheet_scale()
+        QTimer.singleShot(700, lambda i=i: self.pages.currentRow() == i and self._draw_ahead(i))   # once it's on screen
         self.show_done_boxes(); self._mark_where()
         if teaching and self._can_teach():          # flipping sheets while teaching: stay on the Teach page, ready to click
             self.view.set_mode('teach'); self.show_ex_markers()
             self.statusBar().showMessage('Click the centre of a builder symbol to teach it. Green boxes are ones already taught.'); return
         self.statusBar().showMessage('Find the electrical sheet (↑ ↓), then drag a box around the floor plan. To move around: two-finger scroll, or hold Space and drag.')
+
+    def _draw_ahead(self, i):
+        """Draw the sheets just after and before this one beside the window, so flipping to them is instant."""
+        import threading
+        todo = [self.sheets[j] for j in (i + 1, i + 2, i - 1) if 0 <= j < len(self.sheets)
+                and self.sheets[j].kind == 'pdf' and self.sheets[j]._pix is None and getattr(self.sheets[j], '_ahead', None) is None]
+        if not todo or getattr(self, '_ahead_busy', False): return
+        self._ahead_busy = True
+        def work():
+            try:
+                docs = {}
+                for sh in todo:
+                    d = docs.get(sh.path) or docs.setdefault(sh.path, pymupdf.open(sh.path))
+                    if sh._pix is None: sh._ahead = sh.render(d[sh.index])
+                for d in docs.values(): d.close()
+            except Exception: pass
+            finally: self._ahead_busy = False
+        threading.Thread(target=work, daemon=True).start()
 
     def show_done_boxes(self):
         """Areas already in the plan stay outlined on their sheet (green), so nothing is boxed twice."""
@@ -1469,6 +1508,22 @@ class MainWindow(QMainWindow):
             for ex in self.profile.symbols: self._example_row(ex)          # all of the builder's, box or no box
             self._update_todo()
             self.teach_btn.setEnabled(True)
+            self._roles_stale = True
+            if self.teach_tabs.currentIndex() == 1: self._fill_roles_now()
+        else:
+            layers, blocks = dwgin.inventory(self.sheet.doc)
+            self.roles_lbl.setText('Layers in this drawing'); self.teach_tabs.setTabText(1, 'Layers')
+            for k, n in layers.most_common(): self._role_row(k, n, self.profile.dwg_layer_roles, PEN_ROLES, default='misc')
+            self.sym_lbl.setText('Builder blocks: choose what each one is (leave blank to keep as lines)'); self.teach_tabs.setTabText(0, 'Blocks')
+            for k, n in blocks.most_common(): self._block_row(k, n)
+            self.teach_btn.setEnabled(False)
+
+    def _fill_roles_now(self):
+        """The Lines & Layers list of a PDF sheet: it reads every line on the sheet, so it's built only when shown."""
+        self._roles_stale = False
+        if not (self.profile and self.sheet and self.sheet.kind == 'pdf'): return
+        self.roles.setRowCount(0)
+        if True:
             area = self.region or tuple(self.sheet.page.rect)        # no box yet: the whole sheet
             paths = [p for p in self.sheet.page.get_drawings() if in_region(p, area)]
             st = sorted(pens_in(paths).items(), key=lambda kv: -kv[1]['count'])
@@ -1487,13 +1542,6 @@ class MainWindow(QMainWindow):
                 wires = option_wire_layers(self.sheet.page.get_drawings())     # the options' own wiring: left off too
                 for k, n in lay.most_common(): self._role_row(k, n, self.profile.pdf_layer_roles, LAYER_ROLES,
                                                               default='remove' if k in wires else layer_default(k), layer=True)
-        else:
-            layers, blocks = dwgin.inventory(self.sheet.doc)
-            self.roles_lbl.setText('Layers in this drawing'); self.teach_tabs.setTabText(1, 'Layers')
-            for k, n in layers.most_common(): self._role_row(k, n, self.profile.dwg_layer_roles, PEN_ROLES, default='misc')
-            self.sym_lbl.setText('Builder blocks: choose what each one is (leave blank to keep as lines)'); self.teach_tabs.setTabText(0, 'Blocks')
-            for k, n in blocks.most_common(): self._block_row(k, n)
-            self.teach_btn.setEnabled(False)
 
     def _role_row(self, key, count, store, roles, default='misc', layer=False):
         r = self.roles.rowCount(); self.roles.insertRow(r)

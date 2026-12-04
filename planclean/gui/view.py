@@ -47,7 +47,7 @@ class SheetView(QGraphicsView):
         self.overlay = []; self.region_item = None; self._band = None; self.page_item = None; self.done_items = []
         self.ex_markers = {}; self._drag = None; self._mask = None; self.focused = False
         self.page_item = self.scene_.addPixmap(pixmap)
-        self.scene_.setSceneRect(QRectF(pixmap.rect()))
+        self.scene_.setSceneRect(QRectF(QPointF(0, 0), pixmap.deviceIndependentSize()))    # a finer image (small page) keeps the same size
         self.fitInView(self.page_item, Qt.KeepAspectRatio)
 
     def set_mode(self, mode, cursor=None):

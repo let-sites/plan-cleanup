@@ -1380,6 +1380,9 @@ class MainWindow(QMainWindow):
             for r in rows:
                 pg = d[self.sheets[r].index]; pg.set_rotation((pg.rotation + quarter) % 360)
             data = d.tobytes(garbage=0); d.close()
+            for dd in (self.__dict__.pop('_ex_docs', None) or {}).values():     # the Teach list's pictures too
+                try: dd and dd.close()
+                except Exception: pass
             for sh in self.sheets:                       # let go of the open file before it's replaced
                 if getattr(sh, 'path', None) in (src, str(dest)):
                     try: sh.doc.close()
@@ -1694,14 +1697,40 @@ class MainWindow(QMainWindow):
         self._update_todo()                                 # on to the next type
 
     def _example_icon(self, ex):
-        """The taught picture, bigger, with a red cross on the centre it learned."""
-        img = 255 - ex.image().clip(0, 255).astype('uint8')
-        q = QImage(img.data, img.shape[1], img.shape[0], img.strides[0], QImage.Format_Grayscale8).copy()
-        pm = QPixmap.fromImage(q).scaled(56, 56, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        """The taught symbol, drawn sharp from the builder's sheet where it was taught (the learned picture when that
+        file is gone), with a red cross on the centre it learned."""
         from PySide6.QtGui import QPainter, QPen
-        p = QPainter(pm); p.setPen(QPen(QColor(220, 40, 60), 1)); c = pm.width() // 2; m = pm.height() // 2
-        p.drawLine(c - 6, m, c + 6, m); p.drawLine(c, m - 6, c, m + 6); p.end()
+        N = 112                                                   # drawn at twice the 56 shown, for sharp screens
+        pm = self._example_from_sheet(ex, N)
+        if pm is None:
+            img = 255 - ex.image().clip(0, 255).astype('uint8')
+            q = QImage(img.data, img.shape[1], img.shape[0], img.strides[0], QImage.Format_Grayscale8).copy()
+            pm = QPixmap.fromImage(q).scaled(N, N, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        p = QPainter(pm); p.setRenderHint(QPainter.Antialiasing); p.setPen(QPen(QColor(220, 40, 60), 2)); c = pm.width() // 2; m = pm.height() // 2
+        p.drawLine(c - 10, m, c + 10, m); p.drawLine(c, m - 10, c, m + 10); p.end()
+        pm.setDevicePixelRatio(2)
         return QIcon(pm)
+
+    def _example_from_sheet(self, ex, n):
+        """The area an example covers, cut fresh from the PDF it was taught on, n pixels across; None if that can't be done."""
+        w = getattr(ex, 'where', None) or []
+        if len(w) < 4 or not str(w[0]).lower().endswith('.pdf'): return None
+        try:
+            docs = self.__dict__.setdefault('_ex_docs', {})
+            if w[0] not in docs:
+                if not Path(w[0]).exists(): docs[w[0]] = None
+                else: docs[w[0]] = pymupdf.open(w[0])
+            d = docs[w[0]]
+            if d is None or int(w[1]) >= len(d): return None
+            page = d[int(w[1])]; x, y = float(w[2]), float(w[3])
+            h = max(ex.half, getattr(ex, 'half_y', 0) or 0) * 1.15
+            clip = pymupdf.Rect(x - h, y - h, x + h, y + h) * page.rotation_matrix; clip.normalize()
+            z = n / clip.width
+            pix = page.get_pixmap(clip=clip, matrix=pymupdf.Matrix(z, z), colorspace=pymupdf.csGRAY, alpha=False)
+            q = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format_Grayscale8).copy()
+            return QPixmap.fromImage(q).scaled(n, n, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        except Exception:
+            return None
 
     def _example_rowof(self, eid):
         for r in range(self.examples.rowCount()):

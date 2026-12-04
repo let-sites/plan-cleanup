@@ -1403,7 +1403,7 @@ class MainWindow(QMainWindow):
     def on_page(self, i):
         if i < 0 or i >= len(self.sheets): return
         self.sheet = self.sheets[i]; self.region = None; self.result = None; self.teacher = None; self.editing = None
-        self._hide_orig_btn(); self.view.set_sheet(self.sheet.pixmap()); self.view.set_mode('box')
+        self._hide_orig_btn(); self.view.detail_renderer = getattr(self.sheet, 'render_clip', None); self.view.set_sheet(self.sheet.pixmap()); self.view.set_mode('box')
         teaching = self.tabs.currentIndex() == 1
         self.area_lbl.setText(''); self.clean_btn.setEnabled(False)
         if not teaching: self.tabs.setCurrentIndex(0)

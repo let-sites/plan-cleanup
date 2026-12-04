@@ -24,6 +24,7 @@
   "Step 1 warns when a sheet looks printed smaller than its scale (too small for a house at that scale), so you can measure the true scale.",
   "Teaching a new builder no longer says \"no drawing there\" on symbols inside rooms filled white (Koelbel).",
   "A new builder's lines are sorted (walls, etc.) even when teaching symbols starts before any box is drawn.",
-  "Taught symbols in the Teach list are shown sharp, drawn from the sheet they were taught on."
+  "Taught symbols in the Teach list are shown sharp, drawn from the sheet they were taught on.",
+  "Zooming far in redraws the sheet sharp, like a PDF reader."
  ]
 }

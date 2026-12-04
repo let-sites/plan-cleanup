@@ -1,7 +1,7 @@
 """Zoomable sheet view with three modes: pan, draw a box, click a symbol."""
 from __future__ import annotations
 from PySide6.QtCore import Qt, QRectF, Signal, QPointF
-from PySide6.QtGui import QPen, QColor, QBrush, QPainterPath, QPainter, QFont
+from PySide6.QtGui import QPen, QColor, QBrush, QPainterPath, QPainter, QFont, QPixmap
 from PySide6.QtWidgets import QGraphicsView, QGraphicsScene, QGraphicsRectItem, QGraphicsPixmapItem
 
 CLASS_COLORS = {
@@ -38,6 +38,45 @@ class SheetView(QGraphicsView):
         self.setBackgroundBrush(QColor('#e9e9e9'))
         self._zb = None; self._zoom_buttons()
         self.ex_markers = {}; self._drag = None; self.viewport().setMouseTracking(True)
+        self.detail_renderer = None; self._detail = None      # (scene rect, device px per scene unit) -> QImage: the page drawn sharp where you've zoomed in
+        from PySide6.QtCore import QTimer
+        self._detail_timer = QTimer(self); self._detail_timer.setSingleShot(True); self._detail_timer.setInterval(180)
+        self._detail_timer.timeout.connect(self._update_detail)
+
+    def _detail_later(self):
+        if getattr(self, 'detail_renderer', None) is not None: self._detail_timer.start()
+
+    # every zoom and move goes through these: the sharp redraw follows shortly after
+    def scale(self, sx, sy):
+        super().scale(sx, sy); self._detail_later()
+
+    def fitInView(self, *a):
+        super().fitInView(*a); self._detail_later()
+
+    def scrollContentsBy(self, dx, dy):
+        super().scrollContentsBy(dx, dy); self._detail_later()
+
+    def _update_detail(self):
+        """Zoomed in past the page picture's own detail: draw the part on screen again at screen sharpness
+        (like a PDF reader does), shortly after zooming or moving stops."""
+        page = self.page_item
+        if page is None or page.scene() is not self.scene_: self._detail = None; return
+        s = self.transform().m11() * self.viewport().devicePixelRatioF()       # device pixels per scene unit
+        base = page.pixmap().devicePixelRatio()                                  # the page picture's own
+        old = self._detail if (self._detail is not None and self._detail.parentItem() is page) else None
+        if s <= base * 1.15 or self.detail_renderer is None:
+            if old is not None: old.setVisible(False)
+            return
+        vis = self.mapToScene(self.viewport().rect()).boundingRect().intersected(page.sceneBoundingRect())
+        if vis.isEmpty(): return
+        try: img = self.detail_renderer(vis, s)
+        except Exception: img = None
+        if img is None: return
+        pm = QPixmap.fromImage(img); pm.setDevicePixelRatio(img.width() / max(vis.width(), 1e-6))
+        if old is None:
+            old = QGraphicsPixmapItem(page); old.setShapeMode(QGraphicsPixmapItem.BoundingRectShape)
+            old.setTransformationMode(Qt.SmoothTransformation); self._detail = old
+        old.setPixmap(pm); old.setPos(vis.topLeft()); old.setVisible(True)
 
     def set_sheet(self, pixmap):
         # Take every item out one by one rather than scene.clear(): clear() deletes the C++ items under
@@ -46,6 +85,7 @@ class SheetView(QGraphicsView):
             if it.parentItem() is None: self.scene_.removeItem(it)
         self.overlay = []; self.region_item = None; self._band = None; self.page_item = None; self.done_items = []
         self.ex_markers = {}; self._drag = None; self._mask = None; self.focused = False
+        self._detail = None                       # went with the old page
         self.page_item = self.scene_.addPixmap(pixmap)
         self.page_item.setShapeMode(QGraphicsPixmapItem.BoundingRectShape)   # Qt's own shape ignores a finer image's pixel ratio (Fit came out tiny)
         self.scene_.setSceneRect(QRectF(QPointF(0, 0), pixmap.deviceIndependentSize()))    # a finer image (small page) keeps the same size
@@ -93,7 +133,7 @@ class SheetView(QGraphicsView):
         w.adjustSize(); self._zb = w
 
     def resizeEvent(self, e):
-        super().resizeEvent(e)
+        super().resizeEvent(e); self._detail_later()
         if getattr(self, '_tr', None) is not None:
             self._tr.adjustSize(); self._tr.move(self.viewport().width() - self._tr.width() - 14, 14)
         if getattr(self, '_zb', None) is not None:

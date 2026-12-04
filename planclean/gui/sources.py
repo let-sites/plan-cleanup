@@ -28,6 +28,15 @@ class PdfSheet:
         pm = (page or self.page).get_pixmap(matrix=pymupdf.Matrix(self.px, self.px), alpha=False)
         return QImage(pm.samples, pm.width, pm.height, pm.stride, QImage.Format_RGB888).copy()
 
+    def render_clip(self, rect, s):
+        """The part of the page in view rect (view units), s device pixels per view unit: for sharp zoom."""
+        clip = pymupdf.Rect(rect.left() / PX_PER_PT, rect.top() / PX_PER_PT, rect.right() / PX_PER_PT, rect.bottom() / PX_PER_PT)
+        z = s * PX_PER_PT
+        if clip.width * z * clip.height * z > 40e6: z = (40e6 / (clip.width * clip.height)) ** 0.5     # a huge window: keep it sane
+        if getattr(self, '_dl', None) is None: self._dl = self.page.get_displaylist()     # read once: each redraw then takes milliseconds
+        pm = self._dl.get_pixmap(matrix=pymupdf.Matrix(z, z), clip=clip, alpha=False)
+        return QImage(pm.samples, pm.width, pm.height, pm.stride, QImage.Format_RGB888).copy()
+
     def pixmap(self):
         if self._pix is None:
             img = getattr(self, '_ahead', None) or self.render(); self._ahead = None

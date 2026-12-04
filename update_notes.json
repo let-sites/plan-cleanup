@@ -21,6 +21,7 @@
   "Ceiling fans come out as full blocks, and fan notes are no longer read as wiring notes.",
   "Fan switch wires end at the fan's centre, and short switch wires (toilet rooms) are drawn.",
   "Step 1 has Measure the Scale…: click both ends of a dimension and type its length, for sheets printed smaller than their scale (like Koelbel's).",
-  "Step 1 warns when a sheet looks printed smaller than its scale (too small for a house at that scale), so you can measure the true scale."
+  "Step 1 warns when a sheet looks printed smaller than its scale (too small for a house at that scale), so you can measure the true scale.",
+  "Teaching a new builder no longer says \"no drawing there\" on symbols inside rooms filled white (Koelbel)."
  ]
 }

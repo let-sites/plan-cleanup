@@ -18,8 +18,9 @@ def symbol_paths(paths, role):
     from .vec import is_filled, pen_key
     out = []
     for p in paths:
-        if role(p) in ('electrical', 'misc', 'opening'): out.append(p); continue
         r = p['rect']
+        if is_filled(p) and (pen_key(p) == 'fill #ffffff' or max(r.width, r.height) > 20): continue   # a room's background or a wall's fill, never a symbol
+        if role(p) in ('electrical', 'misc', 'opening'): out.append(p); continue
         if is_filled(p) and pen_key(p) != 'fill #ffffff' and 1.5 < r.width < 10 and abs(r.width - r.height) < 0.25 * r.width:
             out.append(p)
     return out

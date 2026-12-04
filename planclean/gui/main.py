@@ -537,7 +537,11 @@ class MainWindow(QMainWindow):
         self.measure_btn = QPushButton('Measure the Scale…'); self.measure_btn.setStyleSheet('font-size:12px')
         self.measure_btn.setToolTip('For sheets printed smaller than their scale says: click both ends of a dimension '
                                     'on the plan and type its length, and the true scale is worked out.')
-        self.measure_btn.clicked.connect(self.start_measure); grid.addWidget(self.measure_btn, 2, 1, Qt.AlignLeft); v.addLayout(grid)
+        self.measure_btn.clicked.connect(self.start_measure); grid.addWidget(self.measure_btn, 2, 1, Qt.AlignLeft)
+        self.shrunk_lbl = QLabel(''); self.shrunk_lbl.setWordWrap(True); self.shrunk_lbl.hide()
+        self.shrunk_lbl.setStyleSheet('color:#b5541c;font-size:12px'); grid.addWidget(self.shrunk_lbl, 3, 0, 1, 2); v.addLayout(grid)
+        self.mode_cb.currentIndexChanged.connect(lambda _: self._check_shrunk())
+        self.scale_area.currentIndexChanged.connect(lambda _: self._check_shrunk())
         for cb in (self.mode_cb, self.scale_area): cb.setStyleSheet('QComboBox{font-size:12px;padding:5px 22px 5px 8px}')
         self.clean_btn = _big('Clean up this area', primary=True); self.clean_btn.setEnabled(False)
         self.clean_btn.clicked.connect(self.clean_clicked); v.addWidget(self.clean_btn)
@@ -1966,6 +1970,30 @@ class MainWindow(QMainWindow):
         elif self.profile and self.region: txt = f'{name(round(self.profile.inches_per_pt * 72))} (builder\'s usual)'
         else: txt = 'From the sheet'
         self.scale_area.setItemText(0, txt)
+        self._check_shrunk()
+
+    def _check_shrunk(self):
+        """Warn when a sheet looks printed smaller than its scale (a big sheet shrunk onto letter paper, say):
+        at that scale the whole page, or a plan or elevation box, would be too small for a house."""
+        lbl = getattr(self, 'shrunk_lbl', None)
+        if lbl is None: return
+        why = ''
+        try:
+            if (self.sheet is not None and self.sheet.kind == 'pdf' and self.region and self.profile
+                    and not self.scale_area.currentData()):                       # a scale you picked or measured: trusted
+                k = self._area_scale() or self.profile.inches_per_pt * 72
+                r = self.sheet.page.rect
+                page_ft = max(r.width, r.height) / 72 * k / 12
+                x0, y0, x1, y1 = self.region
+                box_ft = max(x1 - x0, y1 - y0) / 72 * k / 12
+                at = _scale_name(round(k, 1))
+                if page_ft < 50:
+                    why = f'This page looks shrunk: at {at} the whole sheet is only {page_ft:.0f} ft across.'
+                elif self.mode_cb.currentData() in ('plan', 'blank', 'elevation') and box_ft < 22:
+                    why = f'At {at} this box is only {box_ft:.0f} ft across, small for a house. The sheet may be printed smaller than its scale.'
+        except Exception: why = ''
+        lbl.setText(f'⚠ {why} Click Measure the Scale… and measure a long dimension.' if why else '')
+        lbl.setVisible(bool(why))
 
     def start_measure(self):
         """Step 1's Measure: two clicks on the ends of a dimension, then its length, give the sheet's true scale

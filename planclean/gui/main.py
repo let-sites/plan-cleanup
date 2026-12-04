@@ -850,11 +850,11 @@ class MainWindow(QMainWindow):
         W, H = sorted((r.width / 72, r.height / 72))
         f = 1 / min(W / 24, H / 36)                                   # a 24x36 (ARCH D) sheet shrunk to fit this paper
         b = QMessageBox(QMessageBox.Question, 'Sheets Printed Small',
-                        f'These sheets look printed smaller than full size: most likely a 24" × 36" sheet shrunk onto {W:.1f}" × {H:.1f}" paper '
-                        f'(to {100 / f:.0f}%).\n\nBefore teaching symbols, set this so the app reads {self.profile.name}\'s sheets at full size. '
-                        'Not sure? Measure any dimension instead, short ones too: your clicks snap to its tick marks.', parent=self)
-        arch = b.addButton('Yes, 24" × 36"', QMessageBox.AcceptRole); go = b.addButton('Measure Instead', QMessageBox.ActionRole)
-        b.addButton('Not Now', QMessageBox.RejectRole)
+                        f'These sheets look printed smaller than full size, perhaps a 24" × 36" sheet shrunk onto {W:.1f}" × {H:.1f}" paper '
+                        f'(to {100 / f:.0f}%).\n\nBefore teaching symbols, measure one dimension so the app reads {self.profile.name}\'s sheets '
+                        'at their true size. Short dimensions are fine: your clicks snap to its tick marks.', parent=self)
+        go = b.addButton('Measure a Dimension', QMessageBox.AcceptRole); arch = b.addButton('Guess 24" × 36"', QMessageBox.ActionRole)
+        b.addButton('Not Now', QMessageBox.RejectRole); b.setDefaultButton(go)
         b.exec()
         if b.clickedButton() is arch:
             self.profile.print_factor = round(f, 3); self.save_profile(); self.teacher = None

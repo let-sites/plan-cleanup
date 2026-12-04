@@ -35,6 +35,7 @@
   "Koelbel's dot hatch is left off, and their walls (a grey fill with every layer of the wall drawn inside) come out as clean walls: just the two faces. A pen colour a shade off from the one you taught still counts as that pen.",
   "Walls on a sheet printed small (Koelbel) are drawn at a normal weight, not three times too heavy, so a wall's two faces no longer run together into one thick line. More of their dot hatch is left off.",
   "A builder's grey wall fill (Koelbel) is kept: walls show grey on the cleaned plan and export as a grey hatch on the walls layer, so no wall goes missing where a face line wasn't drawn.",
-  "Lines & Layers: clicking a line type or layer lights it up in pink on the sheet again (it had stopped working)."
+  "Lines & Layers: clicking a line type or layer lights it up in pink on the sheet again (it had stopped working).",
+  "Koelbel switches (an S drawn as a filled letter) now show in a taught symbol's picture and can be found. Teach a switch again so its picture has the S. A grid line's end or a leader no longer turns into a ceiling light."
  ]
 }

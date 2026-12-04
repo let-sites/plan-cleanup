@@ -938,6 +938,20 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             if any(b[0] <= c[0] <= b[2] and b[1] <= c[1] <= b[3] for b in fboxes): glyph_ids.add(id(p))
         from .marks import clouds
         arch |= clouds(pl, role, keep={k for k in range(len(pl)) if in_hit[k]})
+        # a 'symbol' that is only the architect's marks (the end of a grid line, where a grid line crosses a leader,
+        # a bubble) isn't one: left off, and its lines go with the marks
+        if hits:
+            free, _, _ = frames_and_leaders(pl, role, drawn_gone + [tuple(p['rect']) for p in lone])
+            free |= clouds(pl, role)
+            for i, b in enumerate(hit_boxes):
+                if i in hidden: continue
+                ink = [k for k, p in enumerate(pl) if b[0] <= p['rect'].x0 and p['rect'].x1 <= b[2] and b[1] <= p['rect'].y0
+                       and p['rect'].y1 <= b[3] and not is_filled(p) and max(p['rect'].width, p['rect'].height) >= 1.0]
+                near = [k for k, p in enumerate(pl) if k in free and p['rect'].x0 <= b[2] and p['rect'].x1 >= b[0]
+                        and p['rect'].y0 <= b[3] and p['rect'].y1 >= b[1]]
+                if near and sum(k in free for k in ink) >= 0.6 * max(1, len(ink)):
+                    hidden.add(i); removed['marks taken for symbols'] = removed.get('marks taken for symbols', 0) + 1
+                    arch |= set(near)
         # a ceiling height's tag (a little square, two corners filled) beside its height
         for w in notes:
             if not w.get('ceiling'): continue

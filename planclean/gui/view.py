@@ -251,7 +251,47 @@ class SheetView(QGraphicsView):
             self._eclick = (e.position(), bool(e.modifiers() & Qt.ShiftModifier))   # a line, maybe: picked on release if it wasn't a drag
         super().mousePressEvent(e)
 
+    @staticmethod
+    def red_cross_cursor():
+        """A thin red crosshair (with a white edge so it shows on black lines); the click point is its centre."""
+        from PySide6.QtGui import QPainter, QCursor
+        pm = QPixmap(41, 41); pm.fill(Qt.transparent); p = QPainter(pm); p.setRenderHint(QPainter.Antialiasing)
+        for col, w in (('white', 3.5), ('#e0263e', 1.5)):
+            p.setPen(QPen(QColor(col), w)); p.drawLine(20, 2, 20, 16); p.drawLine(20, 24, 20, 38); p.drawLine(2, 20, 16, 20); p.drawLine(24, 20, 38, 20)
+        p.end()
+        return QCursor(pm, 20, 20)
+
+    def set_hint(self, text, start=None):
+        """A bubble that follows the mouse with what to do next (None: gone). start: a scene point to draw a
+        line from, to the mouse (the first end of a measurement)."""
+        from PySide6.QtWidgets import QLabel
+        if getattr(self, '_hint', None) is None:
+            self._hint = QLabel(self.viewport()); self._hint.setAttribute(Qt.WA_TransparentForMouseEvents)
+            self._hint.setStyleSheet('QLabel{background:#e0263e;color:white;border-radius:8px;padding:5px 9px;font-size:13px;font-weight:600}')
+        if getattr(self, '_hint_line', None) is not None:
+            try: self.scene_.removeItem(self._hint_line)
+            except Exception: pass
+            self._hint_line = None
+        self._hint_from = start
+        if not text: self._hint.hide(); return
+        self._hint.setText(text); self._hint.adjustSize()
+        pos = self.viewport().mapFromGlobal(self.cursor().pos())
+        self._hint.move(pos.x() + 22, pos.y() + 18); self._hint.show(); self._hint.raise_()
+
+    def _follow_hint(self, e):
+        h = getattr(self, '_hint', None)
+        if h is None or not h.isVisible(): return
+        pt = e.position().toPoint(); h.move(pt.x() + 22, pt.y() + 18)
+        a = getattr(self, '_hint_from', None)
+        if a is not None:
+            b = self.mapToScene(pt)
+            if getattr(self, '_hint_line', None) is None or self._hint_line.scene() is not self.scene_:
+                pen = QPen(QColor('#e0263e')); pen.setCosmetic(True); pen.setWidth(2); pen.setStyle(Qt.DashLine)
+                self._hint_line = self.scene_.addLine(a.x(), a.y(), b.x(), b.y(), pen); self._hint_line.setZValue(10)
+            else: self._hint_line.setLine(a.x(), a.y(), b.x(), b.y())
+
     def mouseMoveEvent(self, e):
+        self._follow_hint(e)
         if getattr(self, '_pan', None) is not None:
             d = e.position() - self._pan; self._pan = e.position()
             self.horizontalScrollBar().setValue(int(self.horizontalScrollBar().value() - d.x()))

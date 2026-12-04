@@ -2036,10 +2036,11 @@ class MainWindow(QMainWindow):
         if self.view.mode == 'place' and getattr(self, '_placing', '') == 'measure':     # clicked again: cancel
             self._end_measure(); return
         self._measure_back = self.view.mode if self.view.mode != 'place' else 'box'
-        self._measure_pts = []; self._placing = 'measure'; self.view.set_mode('place', Qt.CrossCursor)
+        self._measure_pts = []; self._placing = 'measure'; self.view.set_mode('place', self.view.red_cross_cursor())
+        self.view.set_hint('Click one end of a dimension')
         if not getattr(self, '_measure_hooked', False):
             self._measure_hooked = True
-            self.view.modeChanged.connect(lambda m: m != 'place' and self._clear_measure_marks())
+            self.view.modeChanged.connect(lambda m: m != 'place' and (self._clear_measure_marks(), self.view.set_hint(None)))
         self.statusBar().showMessage('Measure: zoom in and click one end of a dimension (the longer the better). Clicks snap to the nearest line end. Esc to cancel.')
 
     def _clear_measure_marks(self):
@@ -2062,8 +2063,9 @@ class MainWindow(QMainWindow):
         for a, b in (((-r, 0), (r, 0)), ((0, -r), (0, r))):
             self._measure_marks.append(self.view.scene_.addLine(p.x() + a[0], p.y() + a[1], p.x() + b[0], p.y() + b[1], pen))
         if len(self._measure_pts) < 2:
-            self._measure_first = p
+            self._measure_first = p; self.view.set_hint('Now click the other end', start=p)
             self.statusBar().showMessage('Measure: now click the other end. Esc to cancel.'); return
+        self.view.set_hint(None)
         q = self._measure_first
         self._measure_marks.append(self.view.scene_.addLine(q.x(), q.y(), p.x(), p.y(), pen))
         (x0, y0), (x1, y1) = self._measure_pts
@@ -2071,7 +2073,7 @@ class MainWindow(QMainWindow):
         if min(dx, dy) < 0.05 * max(dx, dy): dist = max(dx, dy)       # a level or plumb dimension: just its length that way
         else: dist = (dx ** 2 + dy ** 2) ** 0.5
         if dist < 5:
-            self._measure_pts = []; self._clear_measure_marks()
+            self._measure_pts = []; self._clear_measure_marks(); self.view.set_hint('Same spot: click one end of a dimension')
             self.statusBar().showMessage('Those were the same spot. Click one end of a dimension. Esc to cancel.'); return
         self._ask_measured(dist)
 

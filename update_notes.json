@@ -32,6 +32,7 @@
   "Sheets printed small are recognised by the shape of their border (24\" × 36\" on letter, say): one click before teaching sets the true size.",
   "Sideways sheets are cleaned and taught turned upright, so their lettering reads normally.",
   "Koelbel's lettering (drawn as filled shapes) is now read: their 8'-0\" heights on ceiling plans are kept as ceiling heights, and their architect labels, sheet references, tags, grid bubbles and grid lines, section callouts, keynote triangles and clouds are cleaned off.",
-  "Koelbel's dot hatch is left off, and their walls (a grey fill with every layer of the wall drawn inside) come out as clean walls: just the two faces. A pen colour a shade off from the one you taught still counts as that pen."
+  "Koelbel's dot hatch is left off, and their walls (a grey fill with every layer of the wall drawn inside) come out as clean walls: just the two faces. A pen colour a shade off from the one you taught still counts as that pen.",
+  "Walls on a sheet printed small (Koelbel) are drawn at a normal weight, not three times too heavy, so a wall's two faces no longer run together into one thick line. More of their dot hatch is left off."
  ]
 }

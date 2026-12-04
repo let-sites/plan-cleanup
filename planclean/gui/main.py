@@ -2359,8 +2359,11 @@ class MainWindow(QMainWindow):
             it.setOpacity(0.7); it.setZValue(5)
         for role, cx, cy, r, a0, a1 in wire_arcs:
             polys.setdefault(role, []).append([self._view_pt(*p) for p in arc_points(cx, cy, r, a0, a1)])
+        # a wall's weight as on a full-size sheet: on one printed small (Koelbel's at 31%) the same weight shrinks with it
+        sm = (self.result.stats or {}).get('sheet_map')
+        shrink = math.hypot(sm[0], sm[1]) if sm else 1.0
         for role, ps in polys.items():
-            self.view.add_paths(ps, {'wall': '#111', 'wiring': '#555'}.get(role, '#888'), 1.5 if role == 'wall' else 0)
+            self.view.add_paths(ps, {'wall': '#111', 'wiring': '#555'}.get(role, '#888'), 1.5 * min(1.0, shrink) if role == 'wall' else 0)
         shapes = self.block_shapes()
         for s in self.result.symbols:
             if s.cls == 'remove': continue

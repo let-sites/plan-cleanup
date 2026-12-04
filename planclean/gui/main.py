@@ -531,6 +531,9 @@ class MainWindow(QMainWindow):
         grid.addWidget(QLabel('Scale'), 1, 0)
         self.scale_area = QComboBox(); self.scale_area.addItem('From the sheet', 0)
         for n, k in SCALES: self.scale_area.addItem(n, k)
+        self.scale_area.addItem('Measure from a dimension…', -1)        # always last: starts Measure the Scale
+        self._scale_prev = 0
+        self.scale_area.activated.connect(self._scale_picked)
         self.scale_area.setToolTip('Read from the SCALE note inside your box. With no note there, the builder\'s usual scale is used. '
                                    'Pick one to set it for this area yourself.')
         grid.addWidget(self.scale_area, 1, 1)
@@ -538,6 +541,7 @@ class MainWindow(QMainWindow):
         self.measure_btn.setToolTip('For sheets printed smaller than their scale says: click both ends of a dimension '
                                     'on the plan and type its length, and the true scale is worked out.')
         self.measure_btn.clicked.connect(self.start_measure); grid.addWidget(self.measure_btn, 2, 1, Qt.AlignLeft)
+        self.measure_btn.hide()                                          # shown with the printed-small warning; else in the Scale list
         self.shrunk_lbl = QLabel(''); self.shrunk_lbl.setWordWrap(True); self.shrunk_lbl.hide()
         self.shrunk_lbl.setStyleSheet('color:#b5541c;font-size:12px'); grid.addWidget(self.shrunk_lbl, 3, 0, 1, 2); v.addLayout(grid)
         self.mode_cb.currentIndexChanged.connect(lambda _: self._check_shrunk())
@@ -2087,7 +2091,7 @@ class MainWindow(QMainWindow):
                     why = 'This sheet looks printed smaller than its scale says, so sizes would come out wrong.'
         except Exception: why = ''
         lbl.setText(f'⚠ {why} Click Measure the Scale… and click both ends of a dimension.' if why else '')
-        lbl.setVisible(bool(why))
+        lbl.setVisible(bool(why)); self.measure_btn.setVisible(bool(why))
 
     def start_measure(self):
         """Step 1's Measure: two clicks on the ends of a dimension, then its length, give the sheet's true scale
@@ -2192,13 +2196,20 @@ class MainWindow(QMainWindow):
             self.save_profile()
             self.statusBar().showMessage(f'Scale set to {_scale_name(k)} for this PDF and for {self.profile.name} from now on.', 8000)
 
+    def _scale_picked(self, i):
+        if self.scale_area.itemData(i) == -1:                            # Measure from a dimension…: back to what it was, then measure
+            self.scale_area.setCurrentIndex(self._scale_prev if self._scale_prev < self.scale_area.count() - 1 else 0)
+            if self.sheet is not None and self.sheet.kind == 'pdf': self.start_measure()
+        else: self._scale_prev = i
+
     def _set_measured(self, k, quiet=False):
         """Pick the measured scale in Step 1's Scale (a standard one when it's that, else a Measured item)."""
         i = self.scale_area.findData(k)
         if i <= 0:
             for j in range(self.scale_area.count()):
                 if self.scale_area.itemText(j).startswith('Measured'): self.scale_area.removeItem(j); break
-            self.scale_area.addItem(f'Measured: {_scale_name(k)}', k); i = self.scale_area.count() - 1
+            i = self.scale_area.count() - 1                                  # just above Measure from a dimension…
+            self.scale_area.insertItem(i, f'Measured: {_scale_name(k)}', k)
         self.scale_area.setCurrentIndex(i)
         if not quiet: self.statusBar().showMessage(f'Scale set to {_scale_name(k)} for this PDF (measured).', 8000)
 

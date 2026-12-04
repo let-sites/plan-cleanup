@@ -2162,7 +2162,7 @@ class MainWindow(QMainWindow):
         v.addWidget(QLabel('<b>How long is that dimension?</b>'))
         v.addWidget(QLabel('As written on the plan, e.g. 12\'-0", 12\' 6" or 150"'))
         ed = QLineEdit(getattr(self, '_last_measure', '')); v.addWidget(ed)
-        keep = QCheckBox(f'Use this scale for all {self.profile.name} plans from now on' if self.profile else '')
+        keep = QCheckBox(f'Also save it as {self.profile.name}\'s scale for future plans' if self.profile else '')
         keep.setVisible(bool(self.profile) and self.admin()); v.addWidget(keep)
         keep.setChecked(bool(self.__dict__.pop('_measure_keep_default', False)))
         msg = QLabel(''); msg.setStyleSheet('color:#c0392b'); v.addWidget(msg)

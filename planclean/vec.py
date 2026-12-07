@@ -121,10 +121,17 @@ def raster(paths, region, scale, thick=1, holes=False):
         if fill and holes:
             rings = [((q - [x0, y0]) * scale * 16).round().astype(np.int32) for q in contours(p)]
             if rings:
-                m = np.zeros_like(img)
+                # drawn in a patch just the shape's size (a whole-sheet image per shape is minutes on a sheet of
+                # thousands of filled letters)
+                allq = np.concatenate(rings)
+                bx0 = max(0, int(allq[:, 0].min()) // 16 - 2); by0 = max(0, int(allq[:, 1].min()) // 16 - 2)
+                bx1 = min(img.shape[1], int(allq[:, 0].max()) // 16 + 3); by1 = min(img.shape[0], int(allq[:, 1].max()) // 16 + 3)
+                if bx1 <= bx0 or by1 <= by0: continue
+                off = np.array([bx0 * 16, by0 * 16], np.int32)
+                m = np.zeros((by1 - by0, bx1 - bx0), np.uint8)
                 for q in rings:                     # even-odd: each ring flips what it covers
-                    one = np.zeros_like(img); cv2.fillPoly(one, [q], 255, cv2.LINE_AA, shift=4); m ^= (one > 127).astype(np.uint8) * 255
-                img |= m
+                    one = np.zeros_like(m); cv2.fillPoly(one, [q - off], 255, cv2.LINE_AA, shift=4); m ^= (one > 127).astype(np.uint8) * 255
+                img[by0:by1, bx0:bx1] |= m
                 continue
         if fill:      # a solid shape: its pieces (a dot's four curves) make one outline, filled
             pcs = polylines(p)

@@ -83,6 +83,9 @@ def option_wire_layers(paths):
         n_ = k.upper().split('|')[-1]
         if not k or layer_default(k) == 'remove' or n_.startswith('E-'): continue
         if re.search(r'WALL|DOOR|WIN|WDW|STAIR', n_): continue     # the building itself, never wiring (a blank plan's curves)
+        # a layer with symbols on it (outlets' and lights' circles) is the electrical plan itself, not bare wiring
+        if sum(1 for p in ps if sum(i[0] == 'c' for i in p['items']) >= 4 and 4 < p['rect'].width < 16
+               and abs(p['rect'].width - p['rect'].height) < 0.6) >= 3: continue
         pieces = [np.array(q, float) for p in ps for q in polylines(p) if len(q) >= 2]
         if not any(touches(q[0]) or touches(q[-1]) for q in pieces): continue
         n = c = 0

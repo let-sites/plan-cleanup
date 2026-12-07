@@ -54,6 +54,7 @@
   "Learning from your fixes is checked first: if a symbol you add or approve would find many more of its kind on the sheet than were there (a label or a dimension learned as an outlet), the app asks before learning it.",
   "Koelbel: switches side by side (SS, SSS) all face the same way, away from the wall they share.",
   "Koelbel: vanity lights (white bars against the wall) are placed as wall lights",
-  "Notes keep their own words (SHALL is no longer turned into HALL, STUD into STUDY)"
+  "Notes keep their own words (SHALL is no longer turned into HALL, STUD into STUDY)",
+  "Koelbel: exhaust fans drawn a little bigger are found too"
  ]
 }

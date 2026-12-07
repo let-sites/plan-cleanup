@@ -132,7 +132,7 @@ def stroke_glyphs(paths, tiny):
             else: out.append(b)
         boxes = sorted(out, key=lambda b: b[1])
     return [((x0 + x1) / 2, (y0 + y1) / 2, max(x1 - x0, y1 - y0) / 2) for x0, y0, x1, y1, n in boxes
-            if n >= 4 and 2.5 < max(x1 - x0, y1 - y0) < 12]
+            if n >= 4 and 2.5 < max(x1 - x0, y1 - y0) < 12.5]      # (an exhaust fan's inner curve: just over 12)
 
 def nearest_anchor(anc, x, y, maxd=8):
     best = None

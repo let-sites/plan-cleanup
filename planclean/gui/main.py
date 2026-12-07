@@ -32,6 +32,18 @@ TEACH_HELP = ('<b>Teaching symbols</b><br>'
               '• Click a line type to highlight it on the plan, and set what it is.<br>'
               '• Esc lets go of a selection.')
 
+def shown_version():
+    """The number to show. On the admin's own copy (run from git) the code's number is never bumped (publishing
+    numbers only the copy sent out), so show the last published one, marked as this Mac's newer copy."""
+    try:
+        import pc_update
+        if pc_update.from_source():
+            last = (pc_update.latest() or {}).get('version', '')
+            if last: return f'{max(__version__, last, key=pc_update._vt)}+'
+    except Exception: pass
+    return __version__
+
+
 def _trash_icon():
     from PySide6.QtGui import QPainter, QPen
     pm = QPixmap(36, 36); pm.fill(Qt.transparent); p = QPainter(pm); p.setRenderHint(QPainter.Antialiasing)
@@ -312,7 +324,7 @@ class SettingsDialog(QDialog):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle(f'Plan Cleanup {__version__}')
+        self.setWindowTitle(f'Plan Cleanup {shown_version()}')
         self.settings = Settings.load()
         self.sheet = None; self.sheets = []; self.region = None; self.profile = None
         self.teacher = None; self.result: Result | None = None; self.dwg_doc = None; self._lib = None
@@ -641,7 +653,7 @@ class MainWindow(QMainWindow):
     def about(self):
         team = self.settings.team_dir()
         QMessageBox.about(self, 'About Plan Cleanup',
-                          f'<b>Plan Cleanup {__version__}</b> ({self.build_info()})<br><br>'
+                          f'<b>Plan Cleanup {shown_version()}</b> ({self.build_info()})<br><br>'
                           f'{"Admin: teaches builders and publishes updates." if self.admin() else "Builders are set up by the admin."}<br>'
                           f'Team folder: {team if team else "not set (Settings ▸ General)"}<br><br>'
                           f'Last update check: {self._last_check()}<br><br>'
@@ -717,7 +729,7 @@ class MainWindow(QMainWindow):
         words = re.sub(r'[^A-Za-z0-9 ]+', '', what.toPlainText().strip().split('\n')[0])[:40].strip()
         folder = base / f'{time.strftime("%Y-%m-%d %H%M")} {who} - {words}'.strip(' -'); folder.mkdir(parents=True, exist_ok=True)
         info = {'what': what.toPlainText().strip(), 'expected': exp.toPlainText().strip(), 'from': who,
-                'when': time.strftime('%Y-%m-%d %H:%M'), 'version': __version__, 'build': self.build_info(),
+                'when': time.strftime('%Y-%m-%d %H:%M'), 'version': shown_version(), 'build': self.build_info(),
                 'computer': f'{platform.system()} {platform.release()}', 'admin': self.admin(), 'libraries': self._libs(),
                 'builder': self.profile.name if self.profile else '', 'plan': self.plan.name if self.plan else '',
                 'sheet': getattr(self.sheet, 'title', '') if self.sheet else '', 'box': list(self.region) if self.region else None}
@@ -1172,7 +1184,7 @@ class MainWindow(QMainWindow):
         t = self.settings.master_template
         self.tpl_lbl.setText(f'Template: {Path(t).name} (change it in Settings)' if t else 'Template: none, set one in Settings')
         self.save_btn.setEnabled(True); self._mark_where()
-        self.setWindowTitle(f'Plan Cleanup {__version__} — {self.plan.name}'); self.update_info()
+        self.setWindowTitle(f'Plan Cleanup {shown_version()} — {self.plan.name}'); self.update_info()
 
     def _sheet_index(self, file, page):
         for i, sh in enumerate(self.sheets):
@@ -1313,7 +1325,7 @@ class MainWindow(QMainWindow):
                 self.dwg_doc = dwgin.open_drawing(dxf)
                 sh = DwgSheet(self.dwg_doc, Path(f).name); sh.path = f; sh.label = Path(f).stem; self.sheets.append(sh)
         self.file_name = Path(files[0]).name if files else ''
-        self.setWindowTitle(f'Plan Cleanup {__version__} — {self.plan.name if self.plan else self.file_name}')
+        self.setWindowTitle(f'Plan Cleanup {shown_version()} — {self.plan.name if self.plan else self.file_name}')
         for sh in self.sheets:
             it = QListWidgetItem(sh.label); it.setSizeHint(QSize(160, 34)); self.pages.addItem(it)
         self._label_sheets()

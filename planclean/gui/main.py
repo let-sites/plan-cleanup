@@ -192,7 +192,12 @@ class UpdateNotes:
     def published(self, track, txt, version):
         import time
         lines = [l.strip().lstrip('-•* ').strip() for l in txt.splitlines() if l.strip()]
-        self.d.setdefault('published', {}).setdefault(track, []).extend(lines)
+        # what went out went out on both tracks (Everything includes Stable's fixes): neither offers it again
+        for t in ('stable', 'everything'):
+            self.d.setdefault('published', {}).setdefault(t, []).extend(lines)
+            if t != track:
+                left = [l for l in self.d.get('drafts', {}).get(t, '').splitlines() if l.strip().lstrip('-•* ').strip() not in lines]
+                self.d.setdefault('drafts', {})[t] = '\n'.join(left)
         self.d.setdefault('history', []).append({'version': version, 'track': track, 'when': time.strftime('%Y-%m-%d %H:%M'), 'notes': txt})
         self.d['drafts'][track] = ''; self._save()
 

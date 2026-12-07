@@ -42,9 +42,12 @@ class Teacher:
 
     def refresh(self):
         role = lambda p: self.profile.pen_roles.get(pen_key(p), 'misc')
-        sym = detect.symbol_paths(self.paths, role)
+        from .hatch import drawn_in_strokes
+        tiny = drawn_in_strokes(self.paths)
+        sym = detect.symbol_paths(self.paths, role, tiny)
         self.img = detect.symbol_image(sym, self.R, self.texts)
-        self.anchors = detect.anchors(sym) + text_anchors(self.texts)
+        self.anchors = detect.anchors(sym, tiny) + text_anchors(self.texts)
+        self.stroke_glyphs = detect.stroke_glyphs(sym, tiny)
 
     def example_at(self, x, y, cls, half=None, snap=True, half_y=0.0):
         """Make an example from a click at page point (x, y). Snaps to the nearest symbol centre (snap=False: exactly there)."""
@@ -61,12 +64,15 @@ class Teacher:
         if not snap:
             near = detect.nearest_anchor(self.anchors, x, y)
             if near: kind = near[1]                 # same kind of symbol, just centred where you put it
+        g = [h for x_, y_, h in getattr(self, 'stroke_glyphs', ()) if abs(x_ - cx) < 0.05 and abs(y_ - cy) < 0.05]
+        if half is None and g:
+            half = max(3.5, g[0])              # a letter drawn in tiny strokes (Koelbel's S): just it, not the wires and letters beside it
         if half is None:
             half = max(5.0 if kind == 'glyph' else 8.0, self.symbol_half(cx, cy))   # the whole symbol, not just its middle
         t = detect.cut_template(self.img, self.R, cx, cy, half, half_y or None)
         rots = [0, 1, 2, 3] if (cls in ORIENTED or kind == 'glyph') else [0]
         ex = SymbolExample(cls=cls, kind=kind, half=half, half_y=half_y or 0.0, rotations=rots, template=img_to_b64(t),
-                           threshold=0.7 if kind == 'glyph' else 0.6)
+                           threshold=0.6 if g or kind != 'glyph' else 0.7)     # (thin strokes: a near miss costs more)
         return ex, (cx, cy)
 
     def pens_near(self, x, y, r=6):

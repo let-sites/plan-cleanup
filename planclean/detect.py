@@ -12,7 +12,7 @@ def symbol_image(paths, region, texts=()):
     img = img.astype(np.float32)
     return cv2.GaussianBlur(img, (0, 0), 1.2)
 
-def symbol_paths(paths, role):
+def symbol_paths(paths, role, tiny=frozenset()):
     """What a symbol can be drawn with: the electrical (and unsorted) pens, plus small solid dots whatever their
     pen (a pendant's black dot is often a fill the pens list calls a wall)."""
     from .vec import is_filled, pen_key, contours
@@ -22,12 +22,15 @@ def symbol_paths(paths, role):
                 and 3 <= max(p['rect'].width, p['rect'].height) <= 12]
     if sum(len(contours(p)) >= 2 for p in lettered[:400]) < 5: lettered = []
     lettered = {id(p) for p in lettered}
+    # tiny: ids of the tiny strokes a drawing is made of on a sheet drawn that way (Koelbel; hatch.drawn_in_strokes):
+    # its letters (a switch's S) are symbols' too
     out = []
     for p in paths:
         r = p['rect']
         if is_filled(p) and (pen_key(p) == 'fill #ffffff' or max(r.width, r.height) > 20): continue   # a room's background or a wall's fill, never a symbol
         it = p['items']
-        if len(it) == 1 and it[0][0] == 'l' and not is_filled(p) and not 1.5 <= abs(it[0][1] - it[0][2]) <= 24: continue   # a speck of a concrete or sand hatch, or a long line (a wall's edge): never a symbol
+        if len(it) == 1 and it[0][0] == 'l' and not is_filled(p) and not 1.5 <= abs(it[0][1] - it[0][2]) <= 24 \
+                and id(p) not in tiny: continue   # a speck of a concrete or sand hatch, or a long line (a wall's edge): never a symbol
         if role(p) in ('electrical', 'misc', 'opening') or id(p) in lettered: out.append(p); continue
         if is_filled(p) and pen_key(p) != 'fill #ffffff' and 1.5 < r.width < 10 and abs(r.width - r.height) < 0.25 * r.width:
             out.append(p)
@@ -82,7 +85,7 @@ def match_at_points(img, region, examples, points, threshold=0.8, search=2.0):
         if best: out.append(best)
     return out
 
-def anchors(paths):
+def anchors(paths, tiny=frozenset()):
     """Candidate symbol centres: small circles, and compact glyph-like stroke groups."""
     out = []
     for p in paths:
@@ -97,7 +100,37 @@ def anchors(paths):
             out.append(('circle', (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2))     # a small solid dot (a pendant)
         elif len(p['items']) >= 4 and max(r.width, r.height) < 8 and min(r.width, r.height) > 2.5:
             out.append(('glyph', (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2))
+    # a sheet drawn in tiny strokes (Koelbel): a switch's S, a can's circle is a run of them joined end to end
+    out += [('glyph', x, y) for x, y, _ in stroke_glyphs(paths, tiny)]
     return out
+
+def stroke_glyphs(paths, tiny):
+    """On a sheet drawn in tiny strokes: each letter-sized run of them (a switch's S, a can's circle), as
+    (centre x, centre y, half its size)."""
+    from .hatch import speck_groups
+    sp = [p for p in paths if id(p) in tiny]
+    boxes = []
+    for g in speck_groups(sp) if sp else []:
+        boxes.append([min(sp[i]['rect'].x0 for i in g), min(sp[i]['rect'].y0 for i in g),
+                      max(sp[i]['rect'].x1 for i in g), max(sp[i]['rect'].y1 for i in g), len(g)])
+    # a letter's strokes come in runs that don't meet (an S's two bowls, a few points apart): runs stacked that
+    # close are one, while it stays letter-sized
+    G = 4.0
+    boxes.sort(key=lambda b: b[1])
+    done = False
+    while not done:                   # (few runs: a sheet's letters and symbols, not its hatch)
+        done = True; out = []
+        for b in boxes:
+            for a in out[-40:]:
+                ov = min(a[2], b[2]) - max(a[0], b[0])    # stacked one over the other (a letter's parts), not side by side
+                if ov >= 0.5 * min(a[2] - a[0], b[2] - b[0]) and a[1] - G <= b[3] and b[1] - G <= a[3]:
+                    u = [min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]), a[4] + b[4]]
+                    if max(u[2] - u[0], u[3] - u[1]) < 12:
+                        a[:] = u; done = False; break
+            else: out.append(b)
+        boxes = sorted(out, key=lambda b: b[1])
+    return [((x0 + x1) / 2, (y0 + y1) / 2, max(x1 - x0, y1 - y0) / 2) for x0, y0, x1, y1, n in boxes
+            if n >= 4 and 2.5 < max(x1 - x0, y1 - y0) < 12]
 
 def nearest_anchor(anc, x, y, maxd=8):
     best = None

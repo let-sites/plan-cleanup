@@ -33,6 +33,73 @@ def light_fill(p):
     return p['type'] in ('f', 'fs') and f is not None and all(0.5 < c < 0.95 for c in f[:3])
 
 
+def speck_groups(specks, tol=0.8):
+    """The tiny strokes joined end to end (within tol: a letter's strokes don't quite meet), as lists of indexes
+    into specks."""
+    par = list(range(len(specks)))
+    def top(i):
+        while par[i] != i: par[i] = par[par[i]]; i = par[i]
+        return i
+    cell = defaultdict(list)
+    pts = []
+    for i, p in enumerate(specks):
+        for q in p['items'][0][1:3]:
+            pts.append((q.x, q.y, i)); cell[(int(q.x // tol), int(q.y // tol))].append(len(pts) - 1)
+    for n, (x, y, i) in enumerate(pts):
+        cx, cy = int(x // tol), int(y // tol)
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for m in cell.get((cx + dx, cy + dy), ()):
+                    if m <= n: continue
+                    X, Y, j = pts[m]
+                    if j != i and (X - x) ** 2 + (Y - y) ** 2 <= tol * tol: par[top(j)] = top(i)
+    groups = defaultdict(list)
+    for i in range(len(specks)): groups[top(i)].append(i)
+    return list(groups.values())
+
+
+def strokes(specks, g):
+    """Specks joined end to end into something bigger are a drawing broken into tiny strokes (a can's circle, a
+    switch's S). The hatch's dots are one or two strokes each."""
+    if len(g) >= 3: return True
+    x0 = min(specks[i]['rect'].x0 for i in g); x1 = max(specks[i]['rect'].x1 for i in g)
+    y0 = min(specks[i]['rect'].y0 for i in g); y1 = max(specks[i]['rect'].y1 for i in g)
+    return max(x1 - x0, y1 - y0) >= 2.5
+
+
+def small_strokes(paths):
+    return [p for p in paths if p['type'] == 's' and len(p['items']) == 1 and p['items'][0][0] == 'l'
+            and max(p['rect'].width, p['rect'].height) < 1.5]
+
+
+def drawn_in_strokes(paths, near=4.0):
+    """ids of the tiny straight strokes that are part of a drawing (a letter, a symbol) rather than a hatch's dot:
+    runs of them, and the bits within near of a run (an S's upper bowl is two or three strokes, a few points off
+    its lower one)."""
+    specks = small_strokes(paths)
+    if len(specks) < 2000: return set()
+    # only on a sheet drawn the way Koelbel's are, a dot hatch over the floors and walls in grey: elsewhere
+    # (American Legend's lettering, drawn in strokes as fine) the sheet is left as it always was
+    if sum(1 for p in paths if light_fill(p)) < 20: return set()
+    groups = speck_groups(specks)
+    box = lambda g: (min(specks[i]['rect'].x0 for i in g), min(specks[i]['rect'].y0 for i in g),
+                     max(specks[i]['rect'].x1 for i in g), max(specks[i]['rect'].y1 for i in g))
+    core = [g for g in groups if strokes(specks, g)]
+    cell = defaultdict(list)
+    for g in core:
+        b = box(g)
+        for cx in range(int((b[0] - near) // 10), int((b[2] + near) // 10) + 1):
+            for cy in range(int((b[1] - near) // 10), int((b[3] + near) // 10) + 1): cell[(cx, cy)].append(b)
+    out = {id(specks[i]) for g in core for i in g}
+    for g in groups:
+        if strokes(specks, g): continue
+        b = box(g)
+        if any(c[0] - near <= b[2] and b[0] <= c[2] + near and c[1] - near <= b[3] and b[1] <= c[3] + near
+               for c in cell.get((int(b[0] // 10), int(b[1] // 10)), ())):
+            out.update(id(specks[i]) for i in g)
+    return out
+
+
 def sort_out(pl):
     """(gone, walls, poche): ids of paths to leave off (the dot hatch, the grey fills, the layer lines inside a wall) and
     of lines that are wall faces (along a grey wall fill's edge), and the grey wall fills (kept as the walls' grey).
@@ -49,27 +116,17 @@ def sort_out(pl):
             it = p['items']
             if not it or it[0][0] not in ('l', 'c') or it[-1][0] not in ('l', 'c'): continue
             for q in (it[0][1], it[-1][-1]): ends[(round(q.x * 2), round(q.y * 2))] += 1
-        # specks joined end to end into something bigger are a drawing broken into tiny strokes (a can's circle,
-        # a switch's S): kept. The hatch's dots are one or two strokes each.
         key = lambda q: (round(q.x * 2), round(q.y * 2))
-        par = list(range(len(specks)))
-        def top(i):
-            while par[i] != i: par[i] = par[par[i]]; i = par[i]
-            return i
-        at = defaultdict(list)
-        for i, p in enumerate(specks):
-            for q in p['items'][0][1:3]: at[key(q)].append(i)
-        for v in at.values():
-            for j in v[1:]: par[top(j)] = top(v[0])
-        groups = defaultdict(list)
-        for i in range(len(specks)): groups[top(i)].append(i)
-        for g in groups.values():
-            if len(g) >= 3: continue
-            x0 = min(specks[i]['rect'].x0 for i in g); x1 = max(specks[i]['rect'].x1 for i in g)
-            y0 = min(specks[i]['rect'].y0 for i in g); y1 = max(specks[i]['rect'].y1 for i in g)
-            if max(x1 - x0, y1 - y0) >= 2.5: continue
-            if any(ends[key(q)] for i in g for q in specks[i]['items'][0][1:3]): continue
-            gone.update(id(specks[i]) for i in g)
+        drawn = drawn_in_strokes(pl)
+        if drawn:
+            for g in speck_groups(specks):
+                if id(specks[g[0]]) in drawn: continue
+                if any(ends[key(q)] for i in g for q in specks[i]['items'][0][1:3]): continue
+                gone.update(id(specks[i]) for i in g)
+        else:
+            for p in specks:
+                a, b = p['items'][0][1], p['items'][0][2]
+                if not ends[key(a)] and not ends[key(b)]: gone.add(id(p))
     fills = [p for p in pl if light_fill(p)]
     if len(fills) < 20: return gone, walls, []
     gone |= {id(p) for p in fills}                       # (their edges are drawn as lines too)

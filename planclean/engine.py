@@ -413,13 +413,15 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
     from .hatch import near_pen, sort_out
     pen_of = near_pen(roles)
     # a dot hatch, grey wall fills and the layer lines inside the walls go; the walls' faces are walls
+    from .hatch import drawn_in_strokes
+    tiny = drawn_in_strokes(pl)
     hatch_gone, wall_faces, poche = sort_out(pl)
     if hatch_gone:
         removed_hatch = len(hatch_gone); pl = [p for p in pl if id(p) not in hatch_gone]
     else: removed_hatch = 0
     role = lambda p: 'wall' if id(p) in wall_faces else pen_of(p)
     elec = [p for p in pl if role(p) == 'electrical']
-    symbolish = detect.symbol_paths(pl, role)
+    symbolish = detect.symbol_paths(pl, role, tiny)
 
     # 1. symbols
     progress('Finding symbols')
@@ -428,7 +430,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
     # ('WALL LIGHT IS SELECTED') can line up like a symbol
     sym_texts = [l for l in texts if len(l['text'].strip()) <= 3]
     img = detect.symbol_image(symbolish, region, sym_texts)
-    anc = detect.anchors(symbolish) + text_anchors(sym_texts)
+    anc = detect.anchors(symbolish, tiny) + text_anchors(sym_texts)
     OUTLET_CLS = ('outlet', 'switched_outlet', 'outlet_240', 'ceiling_outlet', 'floor_outlet')
     examples = usable_examples(page, profile, full, allp)
     hits = detect.classify(img, region, examples, anc, weak=0.12, weak_cls=OUTLET_CLS)

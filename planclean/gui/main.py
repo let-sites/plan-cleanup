@@ -612,6 +612,19 @@ class MainWindow(QMainWindow):
                 'computer': f'{platform.system()} {platform.release()}', 'admin': self.admin(), 'libraries': self._libs(),
                 'builder': self.profile.name if self.profile else '', 'plan': self.plan.name if self.plan else '',
                 'sheet': getattr(self.sheet, 'title', '') if self.sheet else '', 'box': list(self.region) if self.region else None}
+        if self.result is not None:
+            from collections import Counter
+            info['symbols'] = dict(Counter(sym.cls for sym in self.result.symbols))
+            info['needs_a_look'] = [f'{sym_label(sym.cls)}: {sym.review}' for sym in self.result.symbols if sym.review][:200]
+            info['notes'] = [' / '.join(t.lines) for t in self.result.texts if t.kind == 'note'][:100]
+        if self.profile is not None:
+            # the builder exactly as this window was using it (an unsaved change shows up here, not in Builders)
+            try:
+                self.profile.save(folder / 'builder.json'); info['builder_file'] = 'builder.json'
+                on_disk = Profile.load(self.settings.profile_path(self.profile.name))
+                ids = {e.id for e in on_disk.symbols}
+                info['examples_not_saved'] = [f'{e.cls} ({e.kind})' for e in self.profile.symbols if e.id not in ids]
+            except Exception as e: info['builder_error'] = str(e)
         try: shot.save(str(folder / 'screen.png'))
         except Exception: pass
         if inc.isChecked() and self.sheet is not None:
@@ -2031,6 +2044,10 @@ class MainWindow(QMainWindow):
                 ex, (x, y) = self._teacher_at(x, y).example_at(x, y, cls); ex.learned = True
                 self._stamp(ex, x, y)
             except Exception: ex = None
+            # an employee's fixes change their plan, not the builder: nothing learned (it couldn't be saved, and
+            # kept for the rest of the session it changed every later clean: a symbol added on a label or a
+            # dimension tick became an outlet everywhere there are labels and ticks)
+            if ex is not None and (not self.admin() or not self._worth_learning(ex)): ex = None
         X, Y = self._to_drawing(x, y)
         from planclean.result import Sym
         s = Sym(cls=cls, x=X, y=Y, src=(x, y), review='Added by hand: check its turn, then Looks right', added=True)
@@ -2315,6 +2332,7 @@ class MainWindow(QMainWindow):
             x, y = self.result.to_page(s.x, s.y)
             ex, _ = self._teacher_at(x, y).example_at(x, y, s.cls)
             ex.learned = True; self._stamp(ex, x, y)
+            if not self.admin() or not self._worth_learning(ex): return     # (see place_symbol)
             from planclean.detect import distinct
             if ex not in distinct(self.profile.symbols + [ex]):      # it already knows one just like it
                 self.statusBar().showMessage(f'Already knows this {sym_label(s.cls).split(" (")[0].lower()}.', 4000); return
@@ -2323,6 +2341,13 @@ class MainWindow(QMainWindow):
                                          'Remove it on the Teach tab if that was a mistake.', 8000)
         except Exception as e:                         # learning is a bonus: never block the review
             self.statusBar().showMessage(f'Could not learn from that symbol ({e}).', 5000)
+
+    def _worth_learning(self, ex):
+        """A picture worth keeping as an example: something drawn there (not a click on bare paper)."""
+        try:
+            t = ex.image()
+            return float(t.std()) >= 1.0
+        except Exception: return False
 
     def _learn_drop(self, t):
         """A deleted builder note: leave the same wording off this builder's future plans."""

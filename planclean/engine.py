@@ -1565,6 +1565,25 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         fix = profile.turn_fix(s.cls)
         if fix: turn_sym(s, fix); s.fix = fix              # this builder's plans: people kept turning this type
         res.symbols.append(s)
+    # a gang of switches (SS, SSS side by side) is on one wall: the one all of them find, about as far from each
+    # (one of a pair alone can take a wire or the other side of a hall for its wall)
+    sw = [s for s in res.symbols if s.cls in ('switch', 'dimmer')] if tiny else []      # (Koelbel's S's for now)
+    done = set()
+    for a in sw:
+        if id(a) in done: continue
+        gang = [b for b in sw if math.hypot(a.src[0] - b.src[0], a.src[1] - b.src[1]) <= 12.0]
+        if len(gang) < 2: continue
+        done.update(id(b) for b in gang)
+        best = None
+        for rx, ry in RAYS:
+            ds = [wall_along(b.src[0], b.src[1], rx, ry, 18.0) for b in gang]
+            ds = [v for v in ds if v is not None]
+            if len(ds) < len(gang) or max(ds) - min(ds) > 3.0: continue
+            if best is None or sum(ds) < best[0]: best = (sum(ds), (rx, ry), ds)
+        if best:
+            (rx, ry), ds = best[1], best[2]
+            for b, v in zip(gang, ds):
+                b.dx, b.dy = -rx, ry; b.wall = v * K
     for w in rooms:
         X, Y = tx(*w.get('room_c', (w['cx'], w['cy']))); res.texts.append(Text('room', w.get('room_lines', [w['room']]), X, Y))
     for w in notes:

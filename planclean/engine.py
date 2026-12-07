@@ -331,7 +331,8 @@ def fans_by_blades(hits, paths):
     def ctr(r): return (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2
     hubs = [p for p in paths if len(p['items']) >= 12 and all(i[0] in ('l', 'c') for i in p['items'])
             and 4 < p['rect'].width < 14 and abs(p['rect'].width - p['rect'].height) < 1.0]
-    longs = [p for p in paths if len(p['items']) >= 8 and 12 < max(p['rect'].width, p['rect'].height) < 45]
+    longs = [p for p in paths if len(p['items']) >= 8 and 12 < max(p['rect'].width, p['rect'].height) < 45
+             and all(i[0] in ('l', 'c') for i in p['items'])]          # (a filled box's 're' items have no end points)
     out = []
     for hb in hubs:
         hx, hy = ctr(hb['rect']); rad = hb['rect'].width / 2

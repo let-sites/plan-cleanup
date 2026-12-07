@@ -1958,8 +1958,34 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f'Click the centre of a {sym_label(ex.cls).split(" (")[0].lower()} on the plan. Esc to cancel.')
 
     # ---------- clean + review
+    CUT = 1      # bump when teaching cuts pictures differently: examples taught on the open sheet are re-cut from their spots
+
+    def _recut_examples(self):
+        """Examples taught on this sheet before the cutting changed (Koelbel's S drawn in tiny strokes was being cut
+        with its wires and letters, or without the S): their pictures are made again from the same spots, the same
+        box sizes, so nobody has to teach them again. Only where tiny-stroke drawing is found: other builders' stay."""
+        if not (self.profile and self.sheet and self.sheet.kind == 'pdf'): return
+        here = [e for e in self.profile.symbols if getattr(e, 'cut', 0) < self.CUT and len(getattr(e, 'where', None) or []) >= 4
+                and Path(str(e.where[0])).name == Path(str(self.sheet.path)).name and int(e.where[1]) == getattr(self.sheet, 'index', 0)]
+        if not here: return
+        changed = False
+        for old in here:
+            try:
+                t = self._teacher_at(old.where[2], old.where[3])
+                if getattr(t, 'stroke_glyphs', None):
+                    new_half = None if old.cls in ('switch', 'dimmer') else old.half       # the S alone, at its own size
+                    ex, (cx, cy) = t.example_at(old.where[2], old.where[3], old.cls, half=new_half, half_y=getattr(old, 'half_y', 0.0))
+                    ex.id = old.id; ex.learned = getattr(old, 'learned', False); ex.where = list(old.where)
+                    ex.context = getattr(old, 'context', ''); ex.cut = self.CUT
+                    i = next(k for k, e in enumerate(self.profile.symbols) if e.id == old.id); self.profile.symbols[i] = ex
+                else: old.cut = self.CUT
+                changed = True
+            except Exception: pass
+        if changed: self._save_quietly()
+
     def run_clean(self, mode=None):
         self._fresh_profile()
+        self._recut_examples()
         if not (self.sheet and self.region and self.profile):
             missing = ('a plan (click New cleanup)' if not self.sheet else 'a builder (click New cleanup)' if not self.profile
                        else 'a box around the plan (drag one on the sheet)')

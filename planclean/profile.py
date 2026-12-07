@@ -43,6 +43,7 @@ class SymbolExample:
     learned: bool = False    # saved from the review (Change type / Looks right), not taught
     where: list = field(default_factory=list)   # [file, page, x, y] where it was taught (page points), to show it again
     context: str = ''        # base64 PNG of the sheet around it when taught: to see what it was from any plan
+    cut: int = 0             # which version of the template cutting made its picture (see gui: re-cut from 'where')
     shrink: float = 1.0      # its sheet was printed this many times smaller than full size (read enlarged: half is in full-size points)
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
 

@@ -252,5 +252,8 @@ def classify(img, region, examples, anc, search=2.0, wall_bias=('wall_light', 'c
     found.sort(key=lambda h: -h['score'])
     keep = []
     for h in found:
-        if all((h['x'] - k['x']) ** 2 + (h['y'] - k['y']) ** 2 > 16 for k in keep): keep.append(h)
+        # (and one symbol found again from another of its anchors: a yin-yang's two halves, inside the first's box)
+        if all((h['x'] - k['x']) ** 2 + (h['y'] - k['y']) ** 2 > 16 and not (
+                h['cls'] == k['cls'] and abs(h['x'] - k['x']) < k.get('hw', 0) and abs(h['y'] - k['y']) < k.get('hh', 0))
+               for k in keep): keep.append(h)
     return keep

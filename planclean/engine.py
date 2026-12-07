@@ -252,6 +252,39 @@ def detectors_by_letter(hits, paths, texts):
     return out
 
 
+def detectors_filled(hits, rings_from, paths):
+    """American Legend's detectors: a ring with a solid black disk in it. The disk half the ring's size is a smoke
+    detector (SD); filling the whole ring, a smoke/CO one (CO/SD). The fill is often many thin slices."""
+    rings = [p for p in rings_from if sum(i[0] == 'c' for i in p['items']) >= 4 and len(p['items']) <= 6
+             and 11.0 < p['rect'].width < 19.0 and abs(p['rect'].width - p['rect'].height) < 0.6]
+    if not rings: return []
+    cell = {}
+    for p in paths:
+        r = p['rect']
+        if p['type'] in ('f', 'fs') and max(r.width, r.height) < 19.0 and (p.get('fill') or (1, 1, 1))[:3] == (0, 0, 0):
+            cell.setdefault((int(r.x0 // 20), int(r.y0 // 20)), []).append(r)
+    out = []
+    for p in rings:
+        R = p['rect']; cx, cy = (R.x0 + R.x1) / 2, (R.y0 + R.y1) / 2
+        if any(math.hypot(h['x'] - cx, h['y'] - cy) < 4 and h['cls'] in ('smoke', 'co_smoke') for h in hits): continue
+        fs = [r for i in (-1, 0, 1) for j in (-1, 0, 1) for r in cell.get((int(R.x0 // 20) + i, int(R.y0 // 20) + j), ())
+              if r.x0 >= R.x0 - 0.5 and r.y0 >= R.y0 - 0.5 and r.x1 <= R.x1 + 0.5 and r.y1 <= R.y1 + 0.5]
+        if len(fs) < 3: continue
+        u = (min(r.x0 for r in fs), min(r.y0 for r in fs), max(r.x1 for r in fs), max(r.y1 for r in fs))
+        w, h = u[2] - u[0], u[3] - u[1]
+        if abs((u[0] + u[2]) / 2 - cx) > 1.0 or abs((u[1] + u[3]) / 2 - cy) > 1.0 or abs(w - h) > 1.0: continue
+        area = sum(r.width * r.height for r in fs)
+        if area < 0.5 * w * h * 0.785: continue                     # solid, not a few stray strokes
+        f = w / R.width
+        if f >= 0.85: cls = 'co_smoke'
+        elif 0.35 <= f <= 0.65: cls = 'smoke'
+        else: continue
+        out.append(dict(cls=cls, score=0.95, x=cx, y=cy, hw=R.width / 2, hh=R.height / 2, scores={}))
+    if out:     # what the ring read as before is the detector
+        hits[:] = [h for h in hits if not any(math.hypot(h['x'] - f['x'], h['y'] - f['y']) < 6 for f in out)]
+    return out
+
+
 def same_drawing(hits, paths, texts=()):
     """A builder draws every copy of a symbol with the same stroke (Pulte: a 35-line ring with a tail for each disk
     light). A path drawn exactly like the one under a sure hit, where nothing was found, is that symbol too (the
@@ -441,6 +474,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
           for c, bb in l['chars'] if c in 'BT']
     if bt: hits = [h for h in hits if not any(math.hypot(h['x'] - x, h['y'] - y) < 6 for x, y in bt)]
     hits += detectors_by_letter(hits, [p for p in symbolish if role(p) == 'electrical'], texts)
+    hits += detectors_filled(hits, [p for p in symbolish if role(p) == 'electrical'], pl)
     hits += same_drawing(hits, [p for p in symbolish if role(p) == 'electrical'], texts)
     hits += fans_by_blades(hits, [p for p in symbolish if role(p) == 'electrical'])
     # a light whose circle the builder stored in one line with one of its tick marks (Pulte's balcony disk lights):

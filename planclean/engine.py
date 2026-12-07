@@ -945,7 +945,14 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         # a 'symbol' that is only the architect's marks (the end of a grid line, where a grid line crosses a leader,
         # a bubble) isn't one: left off, and its lines go with the marks
         if hits:
-            free, _, _ = frames_and_leaders(pl, role, drawn_gone + [tuple(p['rect']) for p in lone])
+            # a glyph inside a found symbol (the S in a smoke detector's octagon, a can's filled square) is that
+            # symbol's own: its outline isn't a bubble round a stray letter
+            # and lettering read off the symbols themselves (a row of switch S's read as 'SSS') isn't either
+            def in_symbol(r):
+                cx, cy = (r[0] + r[2]) / 2, (r[1] + r[3]) / 2
+                return any((b[0] <= cx <= b[2] and b[1] <= cy <= b[3]) or (r[0] <= hits[i]['x'] <= r[2] and r[1] <= hits[i]['y'] <= r[3])
+                           for i, b in enumerate(hit_boxes) if i not in hidden)
+            free, _, _ = frames_and_leaders(pl, role, [r for r in drawn_gone + [tuple(p['rect']) for p in lone] if not in_symbol(r)])
             free |= clouds(pl, role)
             for i, b in enumerate(hit_boxes):
                 if i in hidden: continue

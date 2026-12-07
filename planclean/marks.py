@@ -46,6 +46,7 @@ def frames_and_leaders(pl, role, spots, keep=()):
     gone = set(); found = []; boxes = []
     for n, (x0, y0, x1, y1) in enumerate(spots):
         cx, cy = (x0 + x1) / 2, (y0 + y1) / 2; h = max(2.0, min(x1 - x0, y1 - y0))
+        m = max(4.0 * h, 16.0)
         near = {j for j in range(len(thin)) if j not in gone and big[j] and small[j]
                 and R[j, 0] <= x1 + 1.5 * h and R[j, 2] >= x0 - 1.5 * h and R[j, 1] <= y1 + 1.5 * h and R[j, 3] >= y0 - 1.5 * h
                 and not (x0 - 0.5 <= R[j, 0] and R[j, 2] <= x1 + 0.5 and y0 - 0.5 <= R[j, 1] and R[j, 3] <= y1 + 0.5)}
@@ -53,7 +54,9 @@ def frames_and_leaders(pl, role, spots, keep=()):
         for s in near:              # each frame the spot is in: the pieces around it, joined end to end
             comp = {s}; grow = {s}
             while grow:
-                nxt = {j for j in touching(comp) if j not in comp and R[j, 2] - R[j, 0] <= 60 and R[j, 3] - R[j, 1] <= 60}
+                # a frame hugs what it frames: its pieces stay close (not on along wires to the symbols they join)
+                nxt = {j for j in touching(comp) if j not in comp and R[j, 2] - R[j, 0] <= 60 and R[j, 3] - R[j, 1] <= 60
+                       and R[j, 0] >= x0 - m and R[j, 2] <= x1 + m and R[j, 1] >= y0 - m and R[j, 3] <= y1 + m}
                 nxt = {j for j in nxt if max(R[list(comp | {j}), 2].max() - R[list(comp | {j}), 0].min(),
                                              R[list(comp | {j}), 3].max() - R[list(comp | {j}), 1].min()) <= 90}
                 grow = nxt; comp |= nxt

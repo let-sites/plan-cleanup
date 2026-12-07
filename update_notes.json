@@ -1,7 +1,8 @@
 {
  "_about": "Claude's running list of what's new, one line each, for File > Publish Update. The app adds any line here that isn't in the box yet; your edits in the box are kept on your Mac.",
  "stable": [
-  "Flipping through sheets is much faster."
+  "Employees: adding or approving a symbol no longer quietly changes the builder for the rest of the session (it could turn labels and dimension ticks into outlets on every clean after). Only an admin's fixes teach the builder.",
+  "Report a Problem now includes the symbol counts, the Needs a look list, and the builder settings exactly as the app was using them."
  ],
  "everything": [
   "The Teach page's Lines & Layers list is built only when you open it, so flipping sheets while teaching is quick.",

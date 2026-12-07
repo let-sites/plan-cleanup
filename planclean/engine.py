@@ -434,7 +434,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
     anc = detect.anchors(symbolish, tiny) + text_anchors(sym_texts)
     OUTLET_CLS = ('outlet', 'switched_outlet', 'outlet_240', 'ceiling_outlet', 'floor_outlet')
     examples = usable_examples(page, profile, full, allp)
-    hits = detect.classify(img, region, examples, anc, weak=0.12, weak_cls=OUTLET_CLS)
+    hits = detect.classify(img, region, examples, anc, weak=0.12, weak_cls=OUTLET_CLS, glyph_reach=3.0 if tiny else 0.0)
     hits += typed_switches(texts, hits, profile)
     # a circle with a lone B or T typed in it is a chime or a thermostat (low voltage): not on the electrical plan
     bt = [((bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2) for l in texts if len(l['text'].strip()) == 1

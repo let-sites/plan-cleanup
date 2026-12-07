@@ -122,8 +122,10 @@ def stroke_glyphs(paths, tiny):
         done = True; out = []
         for b in boxes:
             for a in out[-40:]:
-                ov = min(a[2], b[2]) - max(a[0], b[0])    # stacked one over the other (a letter's parts), not side by side
-                if ov >= 0.5 * min(a[2] - a[0], b[2] - b[0]) and a[1] - G <= b[3] and b[1] - G <= a[3]:
+                ov = min(a[2], b[2]) - max(a[0], b[0])    # stacked one over the other (a letter's parts)
+                oh = min(a[3], b[3]) - max(a[1], b[1])    # or side by side (an S written sideways, along a wall)
+                if ((ov >= 0.5 * min(a[2] - a[0], b[2] - b[0]) and a[1] - G <= b[3] and b[1] - G <= a[3]) or
+                        (oh >= 0.5 * min(a[3] - a[1], b[3] - b[1]) and a[0] - G <= b[2] and b[0] - G <= a[2])):
                     u = [min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]), a[4] + b[4]]
                     if max(u[2] - u[0], u[3] - u[1]) < 12:
                         a[:] = u; done = False; break
@@ -170,7 +172,7 @@ def distinct(examples, same=0.92):
         if not dup: keep.append((ex, im))
     return [e for e, _ in keep]
 
-def classify(img, region, examples, anc, search=2.0, wall_bias=('wall_light', 'ceiling_light', 0.06), weak=0.0, weak_cls=()):
+def classify(img, region, examples, anc, search=2.0, wall_bias=('wall_light', 'ceiling_light', 0.06), weak=0.0, weak_cls=(), glyph_reach=0.0):
     """Return detections: dicts with cls, score, x, y (page pts), per-class scores.
     weak: at a circle or glyph, a weak_cls match this far under its threshold is returned too, marked 'weak'
     (a cluttered outlet: its GFI label can vouch for it)."""
@@ -186,6 +188,7 @@ def classify(img, region, examples, anc, search=2.0, wall_bias=('wall_light', 'c
         for ex, k, t in T:
             if ex.kind != kind: continue
             m = max(ex.half, getattr(ex, 'half_y', 0) or ex.half) + search      # turned, a tall box is a wide one
+            if kind == 'glyph': m += glyph_reach     # a letter of tiny strokes is often found by one of its parts (an S's bowl)
             x0 = int(round((ax - m - region[0]) * S)); y0 = int(round((ay - m - region[1]) * S)); n = int(round(2 * m * S))
             if x0 < 0 or y0 < 0: continue
             win = img[y0:y0 + n, x0:x0 + n]

@@ -50,6 +50,7 @@
   "Room Names button (under Ceiling Heights): finds the floor plan that matches your box and copies its room names across, for ceiling plans like Koelbel's that have none. It tells the floors of a townhome apart by their inside walls.",
   "Koelbel: more switches found, including an S written sideways along a wall and each S in a row of two or three.",
   "Employees: adding or approving a symbol no longer quietly changes the builder for the rest of the session (it could turn labels and dimension ticks into outlets on every clean after). Only an admin's fixes teach the builder.",
-  "Report a Problem now includes the symbol counts, the Needs a look list, and the builder settings exactly as the app was using them."
+  "Report a Problem now includes the symbol counts, the Needs a look list, and the builder settings exactly as the app was using them.",
+  "Learning from your fixes is checked first: if a symbol you add or approve would find many more of its kind on the sheet than were there (a label or a dimension learned as an outlet), the app asks before learning it."
  ]
 }

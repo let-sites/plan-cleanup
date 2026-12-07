@@ -2736,6 +2736,7 @@ class MainWindow(QMainWindow):
             # an employee's fixes change their plan, not the builder: nothing learned (it couldn't be saved, and
             # kept for the rest of the session it changed every later clean: a symbol added on a label or a
             # dimension tick became an outlet everywhere there are labels and ticks)
+            self._not_learned = ''
             if ex is not None and (not self.admin() or not self._worth_learning(ex)): ex = None
         X, Y = self._to_drawing(x, y)
         from planclean.result import Sym
@@ -2747,7 +2748,8 @@ class MainWindow(QMainWindow):
         if ex is not None:
             self.profile.symbols.append(ex); self._example_row(ex); self._save_quietly()
         self._stay_on(s)
-        self.statusBar().showMessage('Added' + (' and learned for next time' if ex else '') + '. R turns it, arrows or drag move it, ⌘Z undoes it.', 6000)
+        self.statusBar().showMessage('Added' + (' and learned for next time' if ex else '') + '. R turns it, arrows or drag move it, ⌘Z undoes it.'
+                                     + (f' ({self._not_learned})' if getattr(self, '_not_learned', '') else ''), 10000)
 
     def _face_wall(self, x, y, reach_in=18.0):
         """The nearest wall straight up, down, left or right of a page point: (distance, direction away from it)."""
@@ -3130,10 +3132,28 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f'Could not learn from that symbol ({e}).', 5000)
 
     def _worth_learning(self, ex):
-        """A picture worth keeping as an example: something drawn there (not a click on bare paper)."""
+        """A picture worth keeping as an example: something drawn there (not a click on bare paper), and not one that
+        would turn up all over this sheet. Tried on the boxed area first: if it finds many more of its type than the
+        cleanup did (a label, a dimension tick or a line learned as an outlet), you're asked first."""
         try:
-            t = ex.image()
-            return float(t.std()) >= 1.0
+            if float(ex.image().std()) < 1.0: return False
+            t = self.teacher
+            if t is None or self.result is None: return True
+            from planclean.detect import classify
+            found = sum(1 for h in classify(t.img, t.R, [ex], t.anchors) if h['cls'] == ex.cls)
+            have = sum(1 for s in self.result.symbols if s.cls == ex.cls)
+            if found > max(have * 1.5, have + 5):
+                # many more than were found: a label, a tick or a line learned as the symbol (Micha's rows of outlets),
+                # or a symbol the cleanup was missing everywhere. Asked, not guessed.
+                kind = sym_label(ex.cls).split(' (')[0].lower()
+                ok = QMessageBox.question(self, 'Learn this symbol?',
+                                          f'Learned from this spot, the {kind} picture would find {found} on this sheet '
+                                          f'(the cleanup found {have}).\n\nIf you clicked a real {kind} that was being missed, '
+                                          'learn it. If it was a label, a dimension or a line, don\'t: every one of those '
+                                          f'would become a {kind}.', QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+                if ok != QMessageBox.Yes:
+                    self._not_learned = 'Not learned.'; self.statusBar().showMessage(self._not_learned, 6000); return False
+            return True
         except Exception: return False
 
     def _learn_drop(self, t):

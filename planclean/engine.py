@@ -459,6 +459,13 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         n['cls'] == h['cls'] and math.hypot(h['x'] - n['x'], h['y'] - n['y']) > 6 and abs(h['x'] - n['x']) < h.get('hw', 0) + n.get('hw', 0)
         and abs(h['y'] - n['y']) < h.get('hh', 0) + n.get('hh', 0) for n in on_ring))]
 
+    # Koelbel's vanity lights are white bars against the wall (the same white as the walls' own fill, so never in
+    # the symbols' picture): found by their shape, where this builder has wall lights
+    if tiny and any(e.cls == 'wall_light' for e in examples):
+        from .marks import vanity_bars
+        for cx, cy, hw, hh in vanity_bars(pl, role):
+            if not any(h['cls'] == 'wall_light' and abs(h['x'] - cx) <= hw + 3 and abs(h['y'] - cy) <= hh + 3 for h in hits):
+                hits.append(dict(cls='wall_light', score=0.9, x=cx, y=cy, hw=hw, hh=hh, scores={}))
     # 2. text
     progress('Reading text')
     words = ocr.read_words(elec, region, page.rotation)     # page-fixed tiles: the box drawn doesn't change a word
@@ -498,7 +505,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
              {'ELECTRICAL', 'ELECTRIC', 'PLAN', 'OPT.', 'OPTIONAL', 'CAR', 'BAY', 'SCALE', 'FLOOR', 'FIRST', 'SECOND', 'LIGHTING',
               'SPACE', 'READY', 'SPRINKLER', 'ABOVE', 'BELOW', 'LIGHT', 'SWITCH', 'FUTURE', 'PRE-WIRE', 'APPLIANCES',
               'FIREPLACE', 'DOOR', 'WIRE', 'OUTLET', 'CEILING', 'FAN', 'GARAGE', 'DISCONNECT'})
-    def known(t): return t in VOCAB or re.fullmatch(r'\d+(ST|ND|RD|TH)', t) is not None
+    def known(t): return t in VOCAB or (t[-1:] == 'S' and t[:-1] in VOCAB) or re.fullmatch(r'\d+(ST|ND|RD|TH)', t) is not None
     def split_words(tok):
         """'ELECTRICALPLAN-' -> 'ELECTRICAL PLAN -', '4THCARGARAGE' -> '4TH CAR GARAGE' (known words run together)."""
         core = tok.strip('-'); best = {0: []}
@@ -512,7 +519,8 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         t2 = split_words(tok)
         if t2 != tok: return t2
         if not tok.isalpha(): return tok
-        m = difflib.get_close_matches(tok, list(VOCAB), n=1, cutoff=0.8); return m[0] if m else tok   # 'GARAGI' -> GARAGE
+        m = [k for k in difflib.get_close_matches(tok, list(VOCAB), n=3, cutoff=0.8) if len(k) == len(tok)]   # 'GARAGI' -> GARAGE, not SHALL -> HALL
+        return m[0] if m else tok
     def title_text(n):
         n = re.sub(r'\bA(?=TH)', '4', n)                               # 'ATH' is 4TH
         n = re.sub(r'\bOP[T1I]?\.', 'OPT.', n)                         # 'OP.' is OPT.

@@ -281,3 +281,29 @@ def section_bars(pl, role, keep=()):
                         if l <= hi_ + 2.0 and h >= lo_ - 2.0: chain.add(j); lo_, hi_ = min(lo_, l), max(hi_, h); grew = True
                 out |= chain
     return out
+
+
+def vanity_bars(pl, role):
+    """Koelbel's vanity lights: a thin white bar set against a wall face, its back along a wall line the whole way and
+    its front out in the room (a window or a door's opening has wall on neither side, or on both). (cx, cy, hw, hh)."""
+    from .vec import polylines, pen_key
+    H, V = [], []                                  # wall lines: (fixed, lo, hi)
+    for p in pl:
+        if p['type'] != 's' or role(p) != 'wall': continue
+        for ln in polylines(p):
+            for a, b in zip(ln, ln[1:]):
+                if abs(a[0] - b[0]) <= 0.3: V.append((a[0], min(a[1], b[1]), max(a[1], b[1])))
+                elif abs(a[1] - b[1]) <= 0.3: H.append((a[1], min(a[0], b[0]), max(a[0], b[0])))
+    def cover(lines, pos, lo, hi, side):
+        tot = sum(max(0.0, min(hi, h) - max(lo, l)) for f, l, h in lines if 0.0 <= (f - pos) * side <= 1.8)
+        return tot / max(hi - lo, 1e-6)
+    out = []
+    for p in pl:
+        if p['type'] != 'f' or pen_key(p) != 'fill #ffffff': continue
+        r = p['rect']; a, b = sorted((r.width, r.height))
+        if not (3 <= a <= 12 and 20 <= b <= 140 and b >= 3 * a): continue
+        if r.height > r.width: c = (cover(V, r.x0, r.y0, r.y1, -1), cover(V, r.x1, r.y0, r.y1, 1))
+        else: c = (cover(H, r.y0, r.x0, r.x1, -1), cover(H, r.y1, r.x0, r.x1, 1))
+        if max(c) >= 0.9 and min(c) <= 0.1:
+            out.append(((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2, r.width / 2, r.height / 2))
+    return out

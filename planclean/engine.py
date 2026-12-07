@@ -37,7 +37,7 @@ def guess_roles(paths, electrical_pens=()):
 TITLE_H = 9.0          # inches: the sheet title's text height (Settings.text_height_title)
 
 # a dimension or centre-line mark the builder typed (2'-6", (TYP.), CL): not a note
-DIMENSION = re.compile(r"\d+'(-? ?\d+( \d/\d)?\"?)?|\d+\"|\(TYP\.?\)|C/?L")
+DIMENSION = re.compile(r"\d+' ?(-? ?\d+( \d/\d)?\"?)?|\d+\"|\(TYP\.?\)|C/?L")
 
 def paired_walls(paths, K, thick=(3.0, 9.0), least=12.0):
     """ids of paths that are wall faces: straight, square to the sheet, with another such line a wall's thickness
@@ -429,7 +429,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
     sym_texts = [l for l in texts if len(l['text'].strip()) <= 3]
     img = detect.symbol_image(symbolish, region, sym_texts)
     anc = detect.anchors(symbolish) + text_anchors(sym_texts)
-    OUTLET_CLS = ('outlet', 'outlet_240', 'ceiling_outlet', 'floor_outlet')
+    OUTLET_CLS = ('outlet', 'switched_outlet', 'outlet_240', 'ceiling_outlet', 'floor_outlet')
     examples = usable_examples(page, profile, full, allp)
     hits = detect.classify(img, region, examples, anc, weak=0.12, weak_cls=OUTLET_CLS)
     hits += typed_switches(texts, hits, profile)
@@ -716,23 +716,22 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
                 w['n'] = both; w['bb'] = (min(w['bb'][0], v['bb'][0]), w['bb'][1], max(w['bb'][2], v['bb'][2]), v['bb'][3])
                 used.add(id(v))
     ratings = {}
-    rcp = any(re.search(r'\bRCP\b|REFLECTED|CEILING PLAN', t['n']) for t in titles)
-    drawn_gone = []
+    drawn_gone = []; dims = []
     for w in words:
         if id(w) in used: continue
         n = w['n']
         if w.get('drawn'):
             # drawn lettering (Koelbel) on its own is the architect's: sheet references (AA5.01), keynote and finish
-            # tags (9.10), the drawing scale, dimensions, and short labels (EQ, HB, PC). A height on a ceiling plan
-            # is that room's ceiling height.
+            # tags (9.10), the drawing scale, dimensions, and short labels (EQ, HB, PC).
             core = re.sub(r'[^A-Z0-9]', '', n)
-            m = re.fullmatch(r"(\d+) ?' ?- ?(\d+) ?\"?", n)
-            if m and rcp:
-                w['n'] = w['text'] = f"{m.group(1)}'-{m.group(2)}\" CLG."; w['ceiling'] = True; notes.append(w); continue
+            # a feet-inch figure is a dimension, on a ceiling plan too: dropped with its dimension line
+            m = re.fullmatch(r"(\d+) ?' ?- ?(\d+)( ?\d+/\d+)? ?\"?", n)
+            if m: dims.append(w['bb'])
             if m or SHEET_REF.match(n.replace(' ', '')) or re.fullmatch(r'[\d. ]+', n) or re.match(r'\d+/\d+ ?"', n) \
                     or (len(core) <= 3 and core not in SYMBOL_LABELS):
                 res.dropped_labels.append(n)
-                if SHEET_REF.match(n.replace(' ', '')) or re.fullmatch(r'[\d. ]+', n): drawn_gone.append(w['bb'])   # its bubble or tag goes too
+                if SHEET_REF.match(n.replace(' ', '')) or re.fullmatch(r'[\d. ]+', n) or len(core) <= 1:
+                    drawn_gone.append(w['bb'])   # its bubble or tag goes too (a lone letter: a grid bubble's)
                 continue
         if RATING_PART.search(n):
             # the builder's circuit rating under a 220/240V outlet ('220V 40A GFCI') is kept as one note,
@@ -844,7 +843,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
     hidden = set()
     for i, h in enumerate(hits):
         c = h['cls']
-        if c in ('outlet', 'ceiling_outlet', 'floor_outlet'):
+        if c in ('outlet', 'switched_outlet', 'ceiling_outlet', 'floor_outlet'):
             if profile.outlets == 'none' or (profile.outlets == 'outside' and not outside_or_garage(h)): hidden.add(i)
         elif c in ('smoke', 'co_smoke') and not profile.detectors: hidden.add(i)
         elif c == 'exhaust_fan' and not profile.exhaust_fans: hidden.add(i)
@@ -936,8 +935,11 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         for p in lone:                    # and the number over a sheet reference in its bubble
             c = ((p['rect'].x0 + p['rect'].x1) / 2, (p['rect'].y0 + p['rect'].y1) / 2)
             if any(b[0] <= c[0] <= b[2] and b[1] <= c[1] <= b[3] for b in fboxes): glyph_ids.add(id(p))
-        from .marks import clouds
+        from .marks import clouds, dimension_lines
         arch |= clouds(pl, role, keep={k for k in range(len(pl)) if in_hit[k]})
+        if dims: arch |= dimension_lines(pl, role, dims, keep={k for k in range(len(pl)) if in_hit[k]})
+        from .marks import section_bars
+        arch |= section_bars(pl, role, keep={k for k in range(len(pl)) if in_hit[k]})
         # a 'symbol' that is only the architect's marks (the end of a grid line, where a grid line crosses a leader,
         # a bubble) isn't one: left off, and its lines go with the marks
         if hits:
@@ -952,6 +954,9 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
                 if near and sum(k in free for k in ink) >= 0.6 * max(1, len(ink)):
                     hidden.add(i); removed['marks taken for symbols'] = removed.get('marks taken for symbols', 0) + 1
                     arch |= set(near)
+                elif len(ink) <= 2 and all(len(pl[k]['items']) == 1 and pl[k]['items'][0][0] == 'l' for k in ink):
+                    # nothing in it but a straight line or two (where grid lines end): no symbol there
+                    hidden.add(i); removed['marks taken for symbols'] = removed.get('marks taken for symbols', 0) + 1
         # a ceiling height's tag (a little square, two corners filled) beside its height
         for w in notes:
             if not w.get('ceiling'): continue

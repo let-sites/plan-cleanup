@@ -36,6 +36,11 @@
   "Walls on a sheet printed small (Koelbel) are drawn at a normal weight, not three times too heavy, so a wall's two faces no longer run together into one thick line. More of their dot hatch is left off.",
   "A builder's grey wall fill (Koelbel) is kept: walls show grey on the cleaned plan and export as a grey hatch on the walls layer, so no wall goes missing where a face line wasn't drawn.",
   "Lines & Layers: clicking a line type or layer lights it up in pink on the sheet again (it had stopped working).",
-  "Koelbel switches (an S drawn as a filled letter) now show in a taught symbol's picture and can be found. Teach a switch again so its picture has the S. A grid line's end or a leader no longer turns into a ceiling light."
+  "Koelbel switches (an S drawn as a filled letter) now show in a taught symbol's picture and can be found. Teach a switch again so its picture has the S. A grid line's end or a leader no longer turns into a ceiling light.",
+  "New symbol type: Switched Outlet (half-hot), placed with your standard_switched_outlet block. Teach it on a builder that draws one.",
+  "Koelbel: dimensions are left off with their dimension lines and ticks (they were being read as ceiling heights).",
+  "Koelbel: grid bubbles, and the black section-cut bars with their cut lines, are left off.",
+  "Koelbel: no more ceiling lights or wall lights where grid lines end; a 'symbol' with nothing in it but a line or two is left off.",
+  "Koelbel: lettering and symbols drawn in many tiny strokes are no longer mistaken for the dot hatch, so stray bits of switch lettering ('D SS', 'FO') no longer turn into notes."
  ]
 }

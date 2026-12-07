@@ -49,10 +49,27 @@ def sort_out(pl):
             it = p['items']
             if not it or it[0][0] not in ('l', 'c') or it[-1][0] not in ('l', 'c'): continue
             for q in (it[0][1], it[-1][-1]): ends[(round(q.x * 2), round(q.y * 2))] += 1
-        for p in specks:
-            a, b = p['items'][0][1], p['items'][0][2]
-            if not ends[(round(a.x * 2), round(a.y * 2))] and not ends[(round(b.x * 2), round(b.y * 2))]:
-                gone.add(id(p))
+        # specks joined end to end into something bigger are a drawing broken into tiny strokes (a can's circle,
+        # a switch's S): kept. The hatch's dots are one or two strokes each.
+        key = lambda q: (round(q.x * 2), round(q.y * 2))
+        par = list(range(len(specks)))
+        def top(i):
+            while par[i] != i: par[i] = par[par[i]]; i = par[i]
+            return i
+        at = defaultdict(list)
+        for i, p in enumerate(specks):
+            for q in p['items'][0][1:3]: at[key(q)].append(i)
+        for v in at.values():
+            for j in v[1:]: par[top(j)] = top(v[0])
+        groups = defaultdict(list)
+        for i in range(len(specks)): groups[top(i)].append(i)
+        for g in groups.values():
+            if len(g) >= 3: continue
+            x0 = min(specks[i]['rect'].x0 for i in g); x1 = max(specks[i]['rect'].x1 for i in g)
+            y0 = min(specks[i]['rect'].y0 for i in g); y1 = max(specks[i]['rect'].y1 for i in g)
+            if max(x1 - x0, y1 - y0) >= 2.5: continue
+            if any(ends[key(q)] for i in g for q in specks[i]['items'][0][1:3]): continue
+            gone.update(id(specks[i]) for i in g)
     fills = [p for p in pl if light_fill(p)]
     if len(fills) < 20: return gone, walls, []
     gone |= {id(p) for p in fills}                       # (their edges are drawn as lines too)

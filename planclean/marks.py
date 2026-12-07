@@ -183,3 +183,98 @@ def clouds(pl, role, keep=()):
         if max(max(xs) - min(xs), max(ys) - min(ys)) < 20: continue    # a symbol's circle
         out |= comp
     return out
+
+
+def dimension_lines(pl, role, boxes, keep=()):
+    """The dimension line under (or through) each dropped dimension figure (boxes), with its ticks and the short
+    extension lines at its ends and joints. Indexes of their paths."""
+    def straight(p):
+        it = p['items']
+        return p['type'] == 's' and it and all(i[0] == 'l' for i in it) and role(p) != 'wall'
+    segs = {}
+    for k, p in enumerate(pl):
+        if k in keep or not straight(p): continue
+        a, b = p['items'][0][1], p['items'][-1][2]
+        segs[k] = (a.x, a.y, b.x, b.y)
+    out = set()
+    for x0, y0, x1, y1 in boxes:
+        horiz = (x1 - x0) >= (y1 - y0)
+        h = max(1.0, min(x1 - x0, y1 - y0)); L = max(x1 - x0, y1 - y0)
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        u = (lambda s: (s[0], s[1], s[2], s[3])) if horiz else (lambda s: (s[1], s[0], s[3], s[2]))   # along, across
+        c_al, c_ac = (cx, cy) if horiz else (cy, cx)
+        flat = {k: u(s) for k, s in segs.items() if abs(u(s)[1] - u(s)[3]) <= 0.3 and abs(u(s)[0] - u(s)[2]) > 0.5}
+        near = [k for k, (a0, a1, b0, b1) in flat.items() if min(a0, b0) - 0.5 <= c_al <= max(a0, b0) + 0.5
+                and abs(a1 - c_ac) <= 1.6 * h]
+        if not near: continue
+        k0 = min(near, key=lambda k: abs(flat[k][1] - c_ac))
+        line = flat[k0][1]
+        lo, hi = min(flat[k0][0], flat[k0][2]), max(flat[k0][0], flat[k0][2])
+        chain = {k0}
+        grew = True
+        while grew:                    # the line's pieces, end to end, between its ticks
+            grew = False
+            for k, (a0, a1, b0, b1) in flat.items():
+                if k in chain or abs(a1 - line) > 0.3: continue
+                l, r = min(a0, b0), max(a0, b0)
+                if l <= hi + 1.0 and r >= lo - 1.0: chain.add(k); lo, hi = min(lo, l), max(hi, r); grew = True
+        if hi - lo < 0.8 * L: continue
+        joints = sorted({round(v, 1) for k in chain for v in (flat[k][0], flat[k][2])})
+        for k, s in segs.items():
+            if k in chain: continue
+            a0, a1, b0, b1 = u(s)
+            n = math.hypot(b0 - a0, b1 - a1)
+            # a tick: short, crossing the line at a joint
+            mid = ((a0 + b0) / 2, (a1 + b1) / 2)
+            if n <= 2.5 * h and abs(mid[1] - line) <= 1.0 and any(abs(mid[0] - j) <= 1.0 for j in joints):
+                chain.add(k); continue
+            # an extension line: square to it at a joint, reaching to (or a little past) it
+            if abs(a0 - b0) <= 0.3 and n <= 12 * h and any(abs(a0 - j) <= 0.5 for j in joints) \
+                    and min(a1, b1) - 1.0 <= line <= max(a1, b1) + 1.0 + 0 * n:
+                chain.add(k)
+        out |= chain
+    return out
+
+
+def section_bars(pl, role, keep=()):
+    """A wall section's cut mark: a short solid black bar outside the plan with the cut line running square off it
+    (Koelbel). Indexes of the bar, its outline and its cut line."""
+    bars = []
+    for k, p in enumerate(pl):
+        r = p['rect']; it = p['items']; f = p.get('fill')
+        if k in keep or p['type'] not in ('f', 'fs') or f is None or max(f[:3]) > 0.1 or not it: continue
+        if not all(i[0] in ('l', 're') for i in it) or len(it) > 6: continue
+        lo, hi = min(r.width, r.height), max(r.width, r.height)
+        if 3 <= lo <= 12 and 15 <= hi <= 45 and hi >= 2.5 * lo: bars.append(k)
+    if not bars: return set()
+    lines = {}
+    for k, p in enumerate(pl):
+        it = p['items']
+        if k in keep or p['type'] != 's' or len(it) != 1 or it[0][0] != 'l' or role(p) == 'wall': continue
+        lines[k] = (it[0][1].x, it[0][1].y, it[0][2].x, it[0][2].y)
+    out = set()
+    for b in bars:
+        r = pl[b]['rect']; out.add(b); along_x = r.width >= r.height
+        for k, (x0, y0, x1, y1) in lines.items():
+            if min(x0, x1) >= r.x0 - 0.6 and max(x0, x1) <= r.x1 + 0.6 and min(y0, y1) >= r.y0 - 0.6 and max(y0, y1) <= r.y1 + 0.6:
+                out.add(k); continue                                     # its outline
+            sq = abs(x0 - x1) <= 0.3 if along_x else abs(y0 - y1) <= 0.3     # square to the bar
+            if not sq or math.hypot(x1 - x0, y1 - y0) < 20: continue
+            if any(r.x0 - 1.5 <= x <= r.x1 + 1.5 and r.y0 - 1.5 <= y <= r.y1 + 1.5 for x, y in ((x0, y0), (x1, y1))):
+                # the cut line, and on past a gap or two in line with it
+                chain = {k}; at = (x0 + x1) / 2 if along_x else (y0 + y1) / 2
+                lo_, hi_ = (min(y0, y1), max(y0, y1)) if along_x else (min(x0, x1), max(x0, x1))
+                grew = True
+                while grew:
+                    grew = False
+                    for j, (a0, b0, a1, b1) in lines.items():
+                        if j in chain: continue
+                        if along_x:
+                            if abs(a0 - a1) > 0.3 or abs((a0 + a1) / 2 - at) > 0.3: continue
+                            l, h = min(b0, b1), max(b0, b1)
+                        else:
+                            if abs(b0 - b1) > 0.3 or abs((b0 + b1) / 2 - at) > 0.3: continue
+                            l, h = min(a0, a1), max(a0, a1)
+                        if l <= hi_ + 2.0 and h >= lo_ - 2.0: chain.add(j); lo_, hi_ = min(lo_, l), max(hi_, h); grew = True
+                out |= chain
+    return out

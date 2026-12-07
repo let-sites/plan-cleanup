@@ -2,6 +2,7 @@
 # key: (label shown to the user, default block in your library, turned toward the wall?)
 SYMBOL_TYPES = {
     "outlet":         ("Outlet (standard, GFI, WP)",          "standard_outlet", True),
+    "switched_outlet": ("Switched outlet (half-hot)",          "standard_switched_outlet", True),
     "outlet_240":     ("220V / 240V outlet",                   "standard_240v", True),
     "switch":         ("Switch (single or 3-way)",            "standard_switch", True),
     "dimmer":         ("Dimmer switch",                        "standard_dimmerswitch_lisp", True),

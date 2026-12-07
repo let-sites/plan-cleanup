@@ -19,6 +19,7 @@ DEFAULT_ROOMS = {
     "MECH.": "MECH.", "REC ROOM": "REC ROOM", "STORAGE": "STORAGE",
     "GATHERING ROOM": "GATHERING ROOM", "GATHERING": "GATHERING ROOM", "CAFE": "CAFE", "OWNER'S BATH": "OWNER'S BATH",
     "OWNER'S BEDROOM": "OWNER'S BEDROOM", "DINING ROOM": "DINING", "BREAKFAST": "BREAKFAST", "LIBRARY": "LIBRARY",
+    "HALLWAY": "HALLWAY", "HALL": "HALL", "M. BEDROOM": "MAIN BEDROOM",
 }
 DEFAULT_DROP = [r"^GFI$", r"^WP/?GFI$", r"^WP$", r"^DISK$", r"^220V?$", r"^CLG\.?$", r"^PENDANTS?$",
                 r"^CO/SD\.?$", r"^SD/CO\.?$", r"^SD$", r"^\d{4} ?SR[O0]$", r"^E-?PANEL$", r"^EMER\.?$", r"^DISCONNECT$"]

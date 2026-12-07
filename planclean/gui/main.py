@@ -965,12 +965,16 @@ class MainWindow(QMainWindow):
         self.heights_btn = QPushButton('Ceiling Heights'); self.heights_btn.clicked.connect(self.heights_from_sheet)
         self.heights_btn.setToolTip('Finds the floor plan sheet that matches this area and copies its ceiling heights across')
         grid.addWidget(self.heights_btn, 1, 0)
+        self.rooms_btn = QPushButton('Room Names'); self.rooms_btn.clicked.connect(lambda: self.rooms_from_sheet())
+        self.rooms_btn.setToolTip('Finds the floor plan sheet that matches this area and copies its room names across '
+                                  '(for a ceiling plan, which has none)')
+        grid.addWidget(self.rooms_btn, 2, 0)
         self.copy_btn = QPushButton('Copy Electrical From…'); self.copy_btn.clicked.connect(self.copy_electrical_from); self.copy_btn.hide()
         self.copy_btn.setToolTip('For a blank plan: copies the symbols, wires and notes from a cleaned plan of the same house and level '
                                  '(another elevation), lined up by the walls')
-        grid.addWidget(self.copy_btn, 2, 0, 1, 2)
+        grid.addWidget(self.copy_btn, 3, 0, 1, 2)
         for b in (self.sym_btn, self.note_btn, self.flag_btn): b.setCheckable(True)
-        for b in (self.sym_btn, self.note_btn, self.flag_btn, self.heights_btn, self.copy_btn): b.setProperty('round', True)
+        for b in (self.sym_btn, self.note_btn, self.flag_btn, self.heights_btn, self.rooms_btn, self.copy_btn): b.setProperty('round', True)
         self.view.modeChanged.connect(lambda m: [b.setChecked(m == 'place' and getattr(self, '_placing', '') == k)
                                                  for k, b in (('symbol', self.sym_btn), ('note', self.note_btn), ('flag', self.flag_btn))])
         v.addLayout(grid)
@@ -2918,6 +2922,60 @@ class MainWindow(QMainWindow):
         if len(found) > n: msg += f'\n\n{len(found) - n} {"were" if len(found) - n > 1 else "was"} already here.'
         QMessageBox.information(self, 'Ceiling heights', msg + '\n\n⌘Z undoes it.')
 
+    def rooms_from_sheet(self, others=None):
+        """Room names from the floor plan: the part of another sheet whose walls match this area (a ceiling plan has none)."""
+        if not self.result or self.result.stats.get('kind') == 'elevation' or not self.region: return
+        picked = others is not None
+        others = others or [sh for sh in self.sheets if sh is not self.sheet and sh.kind == 'pdf']
+        if not others: QMessageBox.information(self, 'Room names', 'Add the floor plan to this plan first (File ▸ Add files to this plan…).'); return
+        from planclean import rooms
+        from planclean.vec import in_region
+        page, reg = self.sheet.page, tuple(self.region)
+        names = self.profile.room_names if self.profile else {}
+        def work(prog):
+            mine = [p for p in page.get_drawings() if in_region(p, reg)]
+            kw = dict(min_score=0.2, near_best=1.0) if picked else {}       # the sheet you picked: its best spot, however weak
+            return rooms.find_rooms(mine, reg, [(k, sh.page) for k, sh in enumerate(others)], names, prog, **kw)
+        def done(r):
+            if r is None:
+                if picked:
+                    QMessageBox.information(self, 'Room names', f'Couldn\'t find room names on {others[0].label} for this area. Use Add Note to type them in.'); return
+                all_ = [sh for sh in self.sheets if sh is not self.sheet and sh.kind == 'pdf']
+                b = QMessageBox.question(self, 'Room names',
+                    'Couldn\'t find room names for this area on the other sheets in this plan.\n\n'
+                    'If the floor plan isn\'t in this plan yet, add it (File ▸ Add files to this plan…) and try again.\n\n'
+                    'Pick the sheet yourself instead?', QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+                if b != QMessageBox.Yes: return
+                labels = [sh.label for sh in all_]
+                last = getattr(self, '_rooms_sheet', None)
+                choice, ok = QInputDialog.getItem(self, 'Room names', 'Which sheet shows the room names for this floor?', labels,
+                                                  labels.index(last) if last in labels else 0, False)
+                if ok: self._rooms_sheet = choice; self.rooms_from_sheet([all_[labels.index(choice)]])
+                return
+            k, found, _ = r
+            self._add_rooms(found, others[k])
+        run_in_thread(self, work, done, 'Looking for the room names…')
+
+    def _add_rooms(self, found, sh):
+        """found: [(name, x, y)] in this sheet's page points, right where each sits on the floor plan."""
+        res = self.result
+        have = [(' '.join(t.lines).upper(), *res.to_page(t.x, t.y)) for t in res.texts if t.kind == 'room']
+        new = []
+        for name, x, y in found:
+            if any(math.hypot(hx - x, hy - y) < (60 if n == name.upper() else 20) for n, hx, hy in have): continue   # already named here
+            new.append((name, x, y)); have.append((name.upper(), x, y))
+        if not new:
+            QMessageBox.information(self, 'Room names', f'Found {len(found)} room name{"s" if len(found) != 1 else ""} on {sh.label} '
+                                    'for this area, but they\'re all here already. Nothing new to add.'); return
+        self._snap()
+        for name, x, y in new:
+            X, Y = self._to_drawing(x, y); res.texts.append(Text('room', [name], X, Y))
+        self.draw_result(); self.fill_review()
+        msg = f'Added {len(new)} room name{"s" if len(new) != 1 else ""} from {sh.label}, each where it sits on that sheet: ' + ', '.join(n for n, _, _ in new) + '.'
+        if len(found) > len(new): msg += f'\n\n{len(found) - len(new)} {"were" if len(found) - len(new) > 1 else "was"} already here.'
+        msg += '\n\nClick one to change it, or Delete it if it\'s wrong.'
+        QMessageBox.information(self, 'Room names', msg + '\n\n⌘Z undoes it.')
+
     def copy_electrical_from(self):
         """Pick a cleaned plan of the same house and level (another elevation) and copy its electrical onto this one."""
         if not self.result or self.result.stats.get('kind') == 'elevation':
@@ -2965,6 +3023,7 @@ class MainWindow(QMainWindow):
         """The builder's own sheet already has ceiling heights: nothing to copy."""
         from planclean.heights import is_height
         self.heights_btn.setEnabled(bool(self.result) and self.result.stats.get('kind') != 'elevation')   # repeats are skipped
+        if hasattr(self, 'rooms_btn'): self.rooms_btn.setEnabled(bool(self.result) and self.result.stats.get('kind') != 'elevation')
 
     def rotate_sel(self, step=1):
         """Turn the selected symbol a quarter turn (step 1 clockwise, -1 the other way)."""

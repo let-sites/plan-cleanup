@@ -5,7 +5,7 @@ lines, roof pitch marks, material notes (STONE, SIDING, TRIM, VERIFY ...) and th
 The sheet title (FRONT ELEVATION) and the scale line come back as clean text.
 """
 from __future__ import annotations
-import difflib, re
+import difflib, math, re
 from collections import defaultdict
 import numpy as np
 import pymupdf
@@ -66,6 +66,100 @@ def outline_pen(paths, M, width):
         w = ps[0].get('width') or 0
         if len(ps) >= 5 and span > 0.3 * width and (best is None or w > best[0]): best = (w, k)
     return best[1] if best else None
+
+
+def _cloud_ends(p):
+    it = p['items']
+    def pt(i, first):
+        if i[0] == "re": q = i[1].tl
+        elif i[0] == 'qu': q = i[1].ul
+        else: q = i[1] if first else i[-1]
+        return q.x, q.y
+    return pt(it[0], True), pt(it[-1], False)
+
+def revision_clouds(pl):
+    """A revision cloud on an elevation: runs of small scallops, end to end (broken where it crosses the
+    drawing's lines), that together go round an area. Indexes of their pieces."""
+    from collections import defaultdict
+    def chord(p):
+        (ax, ay), (bx, by) = _cloud_ends(p); return math.hypot(bx - ax, by - ay)
+    arcs = [k for k, p in enumerate(pl) if p['type'] == 's' and 1 <= len(p['items']) <= 3
+            and all(i[0] == 'c' for i in p['items']) and max(p['rect'].width, p['rect'].height) <= 24 and 5 <= chord(p) <= 22]
+    key = lambda q: (round(q[0] * 2), round(q[1] * 2))
+    at = defaultdict(list)
+    for k in arcs:
+        for q in _cloud_ends(pl[k]): at[key(q)].append(k)
+    if any(len(v) > 2 for v in at.values()) and sum(len(v) > 2 for v in at.values()) > 0.1 * len(at): return set()   # a field of scales (shingles)
+    seen, runs = set(), []
+    for k in arcs:
+        if k in seen: continue
+        comp, todo = {k}, [k]
+        while todo:
+            j = todo.pop()
+            for q in _cloud_ends(pl[j]):
+                for i in at[key(q)]:
+                    if i not in comp: comp.add(i); todo.append(i)
+        seen |= comp
+        deg = defaultdict(int)
+        for j in comp:
+            for q in _cloud_ends(pl[j]): deg[key(q)] += 1
+        if len(comp) >= 3 and all(v <= 2 for v in deg.values()):
+            runs.append((comp, [k2 for k2, v in deg.items() if v == 1]))
+    # runs whose loose ends are near each other are one cloud
+    par = list(range(len(runs)))
+    def top(i):
+        while par[i] != i: par[i] = par[par[i]]; i = par[i]
+        return i
+    for a in range(len(runs)):
+        for b in range(a + 1, len(runs)):
+            if any(math.hypot(p[0] - q[0], p[1] - q[1]) <= 100 for p in runs[a][1] for q in runs[b][1]): par[top(b)] = top(a)   # (half-point keys)
+    groups = defaultdict(set)
+    for i, (comp, _) in enumerate(runs): groups[top(i)] |= comp
+    out = set()
+    for comp in groups.values():
+        if len(comp) < 10: continue
+        xs = [pl[j]['rect'].x0 for j in comp] + [pl[j]['rect'].x1 for j in comp]
+        ys = [pl[j]['rect'].y0 for j in comp] + [pl[j]['rect'].y1 for j in comp]
+        if min(max(xs) - min(xs), max(ys) - min(ys)) < 30: continue     # a row of scallops (a trim), not round an area
+        # a cloud's scallops all bulge outward; insulation's loops (a wall section's batts) go both ways
+        C = ((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2); outward = 0
+        for j in comp:
+            (ax, ay), (bx, by) = _cloud_ends(pl[j]); mx, my = (ax + bx) / 2, (ay + by) / 2
+            pts = [q for it in pl[j]['items'] for q in it[1:]]
+            vx = sum(q.x for q in pts) / len(pts) - mx; vy = sum(q.y for q in pts) / len(pts) - my
+            outward += vx * (mx - C[0]) + vy * (my - C[1]) > 0
+        if outward < 0.85 * len(comp): continue
+        out |= comp
+    # the cloud's odd scallops, alone or in twos between the lines it crosses: next to the cloud, the same size
+    if out:
+        lo, hi = min(chord(pl[j]) for j in out) * 0.8, max(chord(pl[j]) for j in out) * 1.2
+        size = {}
+        for k in arcs:                                   # how many arcs each arc's end-to-end run has
+            if k in size: continue
+            comp, todo = {k}, [k]
+            while todo:
+                j = todo.pop()
+                for q in _cloud_ends(pl[j]):
+                    for i in at[key(q)]:
+                        if i not in comp: comp.add(i); todo.append(i)
+            for j in comp: size[j] = len(comp)
+        xs = [v for j in out for v in (pl[j]['rect'].x0, pl[j]['rect'].x1)]
+        ys = [v for j in out for v in (pl[j]['rect'].y0, pl[j]['rect'].y1)]
+        C = ((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2)
+        def outward(j):
+            (ax, ay), (bx, by) = _cloud_ends(pl[j]); mx, my = (ax + bx) / 2, (ay + by) / 2
+            pts = [q for it in pl[j]['items'] for q in it[1:]]
+            return (sum(q.x for q in pts) / len(pts) - mx) * (mx - C[0]) + (sum(q.y for q in pts) / len(pts) - my) * (my - C[1]) > 0
+        while True:
+            cnt = defaultdict(int)
+            for j in out:
+                for q in _cloud_ends(pl[j]): cnt[key(q)] += 1
+            loose = [(q[0] / 2, q[1] / 2) for q, v in cnt.items() if v == 1]
+            new = {k for k in arcs if k not in out and size[k] <= 2 and lo <= chord(pl[k]) <= hi and outward(k) and
+                   any(math.hypot(q[0] - e[0], q[1] - e[1]) <= 20 for q in _cloud_ends(pl[k]) for e in loose)}
+            if not new: break
+            out |= new
+    return out
 
 
 def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Result:
@@ -195,6 +289,14 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
         r = rects[i]; size = max(r[2] - r[0], r[3] - r[1])
         if any(_inside_frac(r, m) > 0.6 for m in masks): gone.add(i); continue
         if size < 32 and any(_inside_frac(r, _grow(m, 18)) > 0.9 for m in masks): gone.add(i)
+    # revision marks: clouds, and the numbered triangles (deltas) whose number was just taken off
+    gone |= {i for i in revision_clouds(pl) if i not in below}
+    for i, p in enumerate(pl):
+        if i in gone or i in below or pen_key(p) == opk: continue
+        it = p['items']; r = rects[i]; size = max(r[2] - r[0], r[3] - r[1])
+        if len(it) != 3 or any(t[0] != 'l' for t in it) or not 12 <= size <= 60: continue
+        if abs(it[0][1].x - it[-1][2].x) > 0.5 or abs(it[0][1].y - it[-1][2].y) > 0.5: continue      # closed
+        if any(_inside_frac(b, r) > 0.6 for _, b in drop_w): gone.add(i)
     # 4. leaders: strokes that start at a removed note and slant (or end in an arrowhead) toward the
     #    building, plus the arrowheads at their tips. A straight siding course or post that merely
     #    passes a note isn't one.

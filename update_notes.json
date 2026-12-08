@@ -73,7 +73,10 @@
   "Switched outlets show their black half on screen, like in the saved file.",
   "Koelbel: grid lines running in from the edge of the box are taken off.",
   "Koelbel: a switch must be a drawn S, so door jambs, fan curls and wire bends are no longer read as switches (the closet and bathroom stray switches).",
-  "Koelbel: the small vent circle by a tub is placed as an exhaust fan, flagged for a look.",
-  "Koelbel: wires reach their light when the builder's wire stops just short of it (laundry light), and short wires from a switch to a light right beside it are kept."
+  "Koelbel: wires reach their light when the builder's wire stops just short of it (laundry light), and short wires from a switch to a light right beside it are kept.",
+  "Koelbel: the small circle by a tub is placed as a recessed light, flagged for a look.",
+  "Koelbel: only an outlet with half its circle filled is a switched outlet; the +42 outlets by the sinks (a black band) stay regular outlets.",
+  "Koelbel: a switch right beside its exhaust fan gets its wire, and a toilet room's light is wired to the switch that runs its fan.",
+  "Koelbel: cabinet dashed lines (like the laundry's) are kept."
  ]
 }

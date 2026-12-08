@@ -15,7 +15,35 @@ def _ends(p):
     return pt(it[0], True), pt(it[-1], False)
 
 
-def frames_and_leaders(pl, role, spots, keep=()):
+def _smooth_runs(pl, thin, R, E, cand, role, n_min=4, tol=0.3, turn=0.35):
+    """Of cand (indexes into thin), those in a run of at least n_min short electrical straight pieces joined end to
+    end, each turning only a little from the last: a wire drawn in pieces."""
+    seg = [j for j in range(len(thin)) if role(pl[thin[j]]) == 'electrical' and len(pl[thin[j]]['items']) == 1
+           and pl[thin[j]]['items'][0][0] == 'l' and max(R[j, 2] - R[j, 0], R[j, 3] - R[j, 1]) <= 25]
+    if not seg: return set()
+    S = np.array(seg); P = E[S]
+    def nbrs(j, q):
+        a = np.hypot(P[:, 0] - q[0], P[:, 1] - q[1]); b = np.hypot(P[:, 2] - q[0], P[:, 3] - q[1])
+        return [int(S[i]) for i in np.nonzero((a <= tol) | (b <= tol))[0] if S[i] != j]
+    def direc(j):
+        e = E[j]; v = np.array([e[2] - e[0], e[3] - e[1]]); n = np.hypot(*v)
+        return v / n if n > 0 else v
+    segset = set(seg); out = set()
+    for j in cand:
+        if j not in segset: continue
+        run = {j}; todo = [j]
+        while todo and len(run) < n_min:
+            k = todo.pop(); u = direc(k)
+            for q in (E[k, :2], E[k, 2:]):
+                for m in nbrs(k, q):
+                    if m in run: continue
+                    if abs(abs(float(np.dot(u, direc(m)))) - 1.0) > 1 - math.cos(turn): continue
+                    run.add(m); todo.append(m)
+        if len(run) >= n_min: out.add(j)
+    return out
+
+
+def frames_and_leaders(pl, role, spots, keep=(), wire_runs=False):
     """pl: the paths. spots: (x0, y0, x1, y1) boxes of the dropped lettering. keep: path indexes never taken
     (symbols). Returns the indexes of the paths that frame those spots and of the lines leading off the frames, and
     which spots were framed, and the frames' boxes."""
@@ -26,6 +54,8 @@ def frames_and_leaders(pl, role, spots, keep=()):
     E = np.array([[c for e in _ends(pl[k]) for c in e] for k in thin])         # x0 y0 x1 y1 of each path's ends
     big = np.maximum(R[:, 2] - R[:, 0], R[:, 3] - R[:, 1]) >= 1.5               # (not a hatch's specks)
     small = np.maximum(R[:, 2] - R[:, 0], R[:, 3] - R[:, 1]) <= 60              # a frame's pieces (a leader can be long)
+    if wire_runs:                 # wires drawn in short straight pieces never frame a label or lead from one
+        big[list(_smooth_runs(pl, thin, R, E, range(len(thin)), role))] = False
     def touching(ks, tol=0.8):
         """Thin paths with an end on one of ks: at its ends, or on its line (a leader meeting a circle)."""
         ks = list(ks)

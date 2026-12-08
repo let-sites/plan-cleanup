@@ -66,6 +66,8 @@
   "Koelbel: vanity lights are read for each light (a double vanity gets two), and face into the bathroom. Windows and closet doors are no longer taken for vanity lights.",
   "Koelbel: switches in a gang under a revision triangle, the master bath entrance switches, and a switch a wire runs right up to are found. A switch drawn sideways next to a door faces the right way.",
   "Koelbel: switched outlets (an outlet with black in it, half filled or a band down the middle, like the +42 ones by the sinks) come in as switched outlets.",
-  "Koelbel: grid lines crossing the rooms and the dashed blades of a pre-wired fan are taken off."
+  "Koelbel: grid lines crossing the rooms and the dashed blades of a pre-wired fan are taken off.",
+  "Koelbel: small wall lights drawn as a ring with ticks (the hall light) are found.",
+  "Koelbel: wires run all the way to their switches, lights and switched outlets, even where they pass a revision cloud, a keynote triangle or a +42 label, and a straight wire from a switch is kept as a wire."
  ]
 }

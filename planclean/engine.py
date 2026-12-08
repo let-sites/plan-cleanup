@@ -510,6 +510,9 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
     if tiny:
         hits += detect.gang_ends(img, region, examples, anc, hits)
         hits += detect.wired_letters(img, region, examples, anc, hits, [p for p in pl if role(p) == 'electrical'])
+        # lights and outlets whose ring is drawn side by side in short strokes, crowded by a wall and the outlet beside
+        rings = detect.segment_rings([p for p in pl if role(p) == 'electrical'], tiny)
+        hits += detect.ring_symbols(img, region, examples, rings, hits, ('ceiling_light', 'wall_light', 'pendant', 'outlet', 'recessed_can'))
     hits += typed_switches(texts, hits, profile)
     # a circle with a lone B or T typed in it is a chime or a thermostat (low voltage): not on the electrical plan
     bt = [((bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2) for l in texts if len(l['text'].strip()) == 1
@@ -1021,7 +1024,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         from .marks import frames_and_leaders
         lone = [p for p in gl if id(p) not in glyph_ids and len(p['items']) >= 6 and max(p['rect'].width, p['rect'].height) <= 20]
         arch, framed, fboxes = frames_and_leaders(pl, role, drawn_gone + [tuple(p['rect']) for p in lone],
-                                          keep={k for k in range(len(pl)) if in_hit[k]})
+                                          keep={k for k in range(len(pl)) if in_hit[k]}, wire_runs=bool(tiny))
         glyph_ids |= {id(lone[n - len(drawn_gone)]) for n in framed if n >= len(drawn_gone)}     # the bubble's letter goes with it
         for p in lone:                    # and the number over a sheet reference in its bubble
             c = ((p['rect'].x0 + p['rect'].x1) / 2, (p['rect'].y0 + p['rect'].y1) / 2)
@@ -1041,7 +1044,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
                 cx, cy = (r[0] + r[2]) / 2, (r[1] + r[3]) / 2
                 return any((b[0] <= cx <= b[2] and b[1] <= cy <= b[3]) or (r[0] <= hits[i]['x'] <= r[2] and r[1] <= hits[i]['y'] <= r[3])
                            for i, b in enumerate(hit_boxes) if i not in hidden)
-            free, _, _ = frames_and_leaders(pl, role, [r for r in drawn_gone + [tuple(p['rect']) for p in lone] if not in_symbol(r)])
+            free, _, _ = frames_and_leaders(pl, role, [r for r in drawn_gone + [tuple(p['rect']) for p in lone] if not in_symbol(r)], wire_runs=bool(tiny))
             free |= clouds(pl, role)
             for i, b in enumerate(hit_boxes):
                 if i in hidden or hits[i].get('bar'): continue      # (a vanity bar is a white fill: no lines of its own)
@@ -1302,6 +1305,9 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
                 if hits[i]['cls'] in ('outlet', 'outlet_240'):
                     sw = [j for j in range(len(hits)) if hits[j]['cls'] in ('switch', 'dimmer') and d[j] <= min(d[i] + 10.0, ATTACH + 6)]
                     if sw: return min(sw, key=lambda j: d[j])
+                    if tiny:       # (Koelbel) or a light just beside it: a plain outlet isn't switched
+                        lt = [j for j in range(len(hits)) if hits[j]['cls'] in LIGHTS + ('recessed_can', 'fan', 'exhaust_fan') and d[j] <= min(d[i] + 10.0, ATTACH + 6)]
+                        if lt: return min(lt, key=lambda j: d[j])
                 return i
         for i, h in enumerate(hits):
             for b in h.get('note_boxes', ()):
@@ -1473,7 +1479,10 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         # a run of plain straight strokes (one or two segments each), touching no symbol, is linework such as
         # an appliance outline: a wire's dashes follow its curve with many small segments
         def _loose(i, pt): return i < 0 or math.hypot(hits[i]['x'] - pt[0], hits[i]['y'] - pt[1]) > at_sym(i)
-        if _loose(ia, P[0]) and _loose(ib, P[-1]) and all(len(q) <= 3 for q in seq) and max(plen(q) for q in seq) > 6:
+        # (on a sheet drawn in tiny strokes the wires too are runs of short straight pieces: a curved run between two
+        # symbols is a wire)
+        if _loose(ia, P[0]) and _loose(ib, P[-1]) and all(len(q) <= 3 for q in seq) and max(plen(q) for q in seq) > 6 \
+                and not (tiny and curved and ia >= 0 and ib >= 0 and ia != ib):
             # on a sheet whose wires are drawn solid (Koelbel), a long straight run of long and short dashes is a
             # grid line or a centre line crossing the rooms: not the house's own lines
             if tiny and not curved and dash_dot(seq) and Lc >= 40:
@@ -1484,6 +1493,9 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         OUTLETS = ('outlet', 'outlet_240', 'ceiling_outlet', 'floor_outlet')
         links = (ia >= 0 and ib >= 0 and ia != ib and length < 50 and (len(seq) <= 2 or dash_dot(seq))
                  and hits[ia]['cls'] not in OUTLETS and hits[ib]['cls'] not in OUTLETS)
+        # on a sheet drawn in tiny strokes a wire from a switch can run straight, in many short pieces
+        links = links or (tiny and ia >= 0 and ib >= 0 and ia != ib and len(seq) >= 4
+                          and ('switch' in (hits[ia]['cls'], hits[ib]['cls']) or 'dimmer' in (hits[ia]['cls'], hits[ib]['cls'])))
         if (not curved and not dash_dot(seq) and not links) or (closed and ia < 0 and ib < 0):
             removed['dashed lines kept'] = removed.get('dashed lines kept', 0) + 1
             for q in seq: res.lines.append(('misc' if not curved else 'wiring', [tx(*v) for v in q], False))

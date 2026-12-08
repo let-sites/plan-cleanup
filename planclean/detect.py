@@ -186,10 +186,10 @@ def distinct(examples, same=0.92):
         if not dup: keep.append((ex, im))
     return [e for e, _ in keep]
 
-def score_at(img, region, examples, cls, x, y, search=0.6):
+def score_at(img, region, examples, cls, x, y, search=0.6, scan=False):
     """The best match of a type's examples right at a spot (barely moved): (score, x, y, hw, hh) or None."""
     best = None
-    for ex in distinct([e for e in examples if e.cls == cls and e.kind != 'scan']):
+    for ex in distinct([e for e in examples if e.cls == cls and (scan or e.kind != 'scan')]):
         t0 = ex.image()
         if float(t0.std()) < 1.0: continue
         for k in ex.rotations:
@@ -226,6 +226,72 @@ def gang_ends(img, region, examples, anc, hits, floor=0.3):
             m = score_at(img, region, examples, a['cls'], px, py)
             if m and m[0] >= floor and math.hypot(m[1] - px, m[2] - py) <= 1.0:
                 add.append(dict(cls=a['cls'], score=m[0], x=m[1], y=m[2], hw=m[3], hh=m[4], scores={a['cls']: round(m[0], 3)}))
+    return add
+
+def segment_rings(paths, tiny=frozenset()):
+    """Circles drawn as a ring of short straight strokes end to end (Koelbel's lights and outlets: each side its
+    own path): (x, y, r) of each."""
+    from collections import defaultdict
+    segs = []
+    for p in paths:
+        it = p['items']
+        if p['type'] != 's' or len(it) != 1 or it[0][0] != 'l' or id(p) in tiny: continue
+        a, b = it[0][1], it[0][2]
+        if 1.0 <= math.hypot(b.x - a.x, b.y - a.y) <= 4.5: segs.append(((a.x, a.y), (b.x, b.y)))
+    key = lambda q: (round(q[0] * 4), round(q[1] * 4))
+    at = defaultdict(list)
+    for k, (a, b) in enumerate(segs):
+        at[key(a)].append(k); at[key(b)].append(k)
+    seen, out = set(), []
+    for k in range(len(segs)):
+        if k in seen: continue
+        comp, todo = {k}, [k]
+        while todo and len(comp) <= 40:
+            j = todo.pop()
+            for q in segs[j]:
+                for i in at[key(q)]:
+                    if i not in comp: comp.add(i); todo.append(i)
+        seen |= comp
+        # (a light's ticks stick out of its ring: trim strokes with a loose end until only the loop is left)
+        cut = set()
+        while True:
+            deg = defaultdict(int)
+            for j in comp:
+                for q in segs[j]: deg[key(q)] += 1
+            spur = {j for j in comp if any(deg[key(q)] == 1 for q in segs[j])}
+            if not spur: break
+            comp -= spur; cut |= spur
+        if not 8 <= len(comp) <= 32: continue
+        if any(v != 2 for v in deg.values()): continue              # a closed loop, nothing branching off
+        xs = [q[0] for j in comp for q in segs[j]]; ys = [q[1] for j in comp for q in segs[j]]
+        w, h = max(xs) - min(xs), max(ys) - min(ys)
+        if 5 <= w <= 16 and abs(w - h) <= 0.12 * w:
+            cx, cy, r = (max(xs) + min(xs)) / 2, (max(ys) + min(ys)) / 2, w / 2
+            # its ticks: strokes straight out from the ring, pointing at its centre
+            ticks = 0
+            for j in cut:
+                (ax, ay), (bx, by) = segs[j]
+                da, db = math.hypot(ax - cx, ay - cy), math.hypot(bx - cx, by - cy)
+                (nx, ny), (fx, fy) = ((ax, ay), (bx, by)) if da < db else ((bx, by), (ax, ay))
+                L = math.hypot(fx - nx, fy - ny)
+                if abs(min(da, db) - r) <= 1.0 and L > 0 and ((fx - nx) * (nx - cx) + (fy - ny) * (ny - cy)) / (L * min(da, db)) > 0.94: ticks += 1
+            out.append((cx, cy, r, ticks))
+    return out
+
+def ring_symbols(img, region, examples, rings, hits, classes):
+    """At a drawn ring nothing was found at, the best of these types that still matches well enough there."""
+    add = []
+    for x, y, r, ticks in rings:
+        if any(math.hypot(h['x'] - x, h['y'] - y) < r + 2 for h in hits + add): continue
+        if ticks >= 4:          # a ring with four ticks round it is a light (on a wall, a wall light), whatever its size
+            add.append(dict(cls='ceiling_light', score=0.8, x=x, y=y, hw=r + 3, hh=r + 3, scores={})); continue
+        best = None
+        for c in classes:
+            thr = min([e.threshold for e in examples if e.cls == c] or [1.0])
+            m = score_at(img, region, examples, c, x, y, search=1.5, scan=True)
+            if m and m[0] >= thr and math.hypot(m[1] - x, m[2] - y) <= 2.5 and (best is None or m[0] > best[0]): best = m + (c,)
+        if best:
+            add.append(dict(cls=best[5], score=best[0], x=x, y=y, hw=best[3], hh=best[4], scores={best[5]: round(best[0], 3)}))
     return add
 
 def wired_letters(img, region, examples, anc, hits, paths, floor=0.44):

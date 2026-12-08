@@ -1115,6 +1115,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         d = np.hypot(hxy[:, 0] - pt[0], hxy[:, 1] - pt[1]); i = int(d.argmin())
         return i if d[i] <= r else -1
     STEM_R = 15.0
+    LIGHTS_T = ('recessed_can', 'ceiling_light', 'pendant', 'disk_light')
     stems = []                       # (end point the wiring may attach to, hit index)
     hint_ends = {}                   # hit index -> ends of its stem / tail strokes (they point at the wall)
     def trim(piece):
@@ -1125,7 +1126,11 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         idx = d.argmin(axis=1)
         # a switch's own strokes are tiny: a wire leaving it only passes close by (two switches stacked a few
         # points apart each start a wire right beside the other)
-        rad = np.array([7.0 if hits[i]['cls'] in ('switch', 'dimmer') else STEM_R for i in idx])
+        # (on a sheet drawn in tiny strokes a light has no stem or tails: only what lies on it is its own, and a
+        # wire to the next light can pass close by)
+        rad = np.array([7.0 if hits[i]['cls'] in ('switch', 'dimmer') else
+                        min(STEM_R, max(hits[i].get('hw', 5), hits[i].get('hh', 5)) + 3.0) if tiny and hits[i]['cls'] in LIGHTS_T else STEM_R
+                        for i in idx])
         near = d[np.arange(len(piece)), idx] <= rad
         seg = np.hypot(*np.diff(piece, axis=0).T)
         # both ends at the same symbol; the bits of a curved wire that swing past a symbol are short: keep them
@@ -1284,6 +1289,10 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             if len(p['items']) == 1 and p['items'][0][0] == 'l' and len(hxy) and k not in dash_keep:
                 a, b = p['items'][0][1], p['items'][0][2]
                 ia, ib = near_hit((a.x, a.y), STEM_R), near_hit((b.x, b.y), STEM_R)
+                if ia >= 0 and ia == ib and tiny and hits[ia]['cls'] in LIGHTS_T + ('switch', 'dimmer'):
+                    # (no stem: only what lies on it. A switch's S has just a tick to its wall)
+                    rr_ = 7.0 if hits[ia]['cls'] in ('switch', 'dimmer') else max(hits[ia].get('hw', 5), hits[ia].get('hh', 5)) + 3.0
+                    if max(math.hypot(a.x - hits[ia]['x'], a.y - hits[ia]['y']), math.hypot(b.x - hits[ia]['x'], b.y - hits[ia]['y'])) > rr_: ia = -1
                 if ia >= 0 and ia == ib:
                     h = hits[ia]
                     far = (a.x, a.y) if math.hypot(a.x - h['x'], a.y - h['y']) >= math.hypot(b.x - h['x'], b.y - h['y']) else (b.x, b.y)
@@ -1294,7 +1303,9 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             kept_verbatim.add(k); continue                   # a cabinet's dashed edge in the wiring pen (by its labels too)
         if rl == 'electrical':
             # just past a word's ends only letter shapes go (a dropped end letter), never a wire's dashes
-            if in_word[k] or (in_word_ext[k] and len(p['items']) >= 2 and not smooth_dash(p) and not full_circle(p)):
+            wire_bit = tiny and id(p) not in tiny and (p.get('width') or 0) >= 0.3 and len(p['items']) == 1 \
+                and p['items'][0][0] == 'l' and max(r.width, r.height) >= 5   # (letters here are drawn in tiny strokes)
+            if not wire_bit and (in_word[k] or (in_word_ext[k] and len(p['items']) >= 2 and not smooth_dash(p) and not full_circle(p))):
                 removed['text strokes'] += 1; continue
             if len(p['items']) >= 2 and max(r.width, r.height) < 9 and not any(i[0] == 'c' for i in p['items']) \
                     and not smooth_dash(p):
@@ -1487,6 +1498,14 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
                     def _c(x, y): return float(x @ y) / ((float(np.hypot(*x)) * float(np.hypot(*y))) or 1.0)
                     w_ = u / (float(np.hypot(*u)) or 1.0); _d = hxy[h] - mid; off = abs(float(w_[0] * _d[1] - w_[1] * _d[0]))   # how far off its line
                     if _c(u, v) > 0.85 and (float(np.hypot(*g)) < 0.5 or _c(u, g) > 0.85) and off > 8.0: cut = False
+                if cut and tiny and len(cur[-1]) >= 2 and len(q) >= 2:
+                    # a solid wire drawn in pieces, running on smoothly past the symbol's side (not through its
+                    # middle): it only passes by (a wire to the next light along)
+                    u, v = cur[-1][-1] - cur[-1][-2], q[1] - q[0]
+                    nu, nv = float(np.hypot(*u)) or 1.0, float(np.hypot(*v)) or 1.0
+                    w_ = u / nu; _d = hxy[h] - mid; off = abs(float(w_[0] * _d[1] - w_[1] * _d[0]))
+                    if float(np.hypot(*(b - a))) < 0.5 and float(u @ v) / (nu * nv) > 0.9 \
+                            and off > 0.6 * max(hits[h].get('hw', 4), hits[h].get('hh', 4)): cut = False
                 before += plen(q)
                 if cut:
                     out.append(cur); cur = [q]
@@ -1695,11 +1714,15 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
                 k, i = (a_, b_) if hits[a_]['cls'] == 'exhaust_fan' else (b_, a_)
                 if hits[k]['cls'] != 'exhaust_fan' or hits[i]['cls'] not in ('switch', 'dimmer'): continue
                 if math.hypot(hits[k]['x'] - g['x'], hits[k]['y'] - g['y']) > 40: continue
+                # (a free switch beside that one, in its gang, is the light's own: else the fan's switch runs both)
+                mates = [m for m, hm in enumerate(hits) if hm['cls'] in ('switch', 'dimmer') and m != i and m not in wired_any
+                         and m not in hidden and math.hypot(hm['x'] - hits[i]['x'], hm['y'] - hits[i]['y']) <= 15.0]
+                if mates: i = min(mates, key=lambda m: math.hypot(hits[m]['x'] - g['x'], hits[m]['y'] - g['y']))
                 A, B = np.array([hits[i]['x'], hits[i]['y']]), np.array([g['x'], g['y']]); L = float(np.hypot(*(B - A)))
                 if L < 1: continue
                 nrm = np.array([-(B - A)[1], (B - A)[0]]) / L
                 sym_wires.append((i, j, wiring.arc_through(tuple(A), tuple((A + B) / 2 + nrm * 0.2 * L), tuple(B))))
-                wired.add(j); wired_any.add(j); break
+                wired.update((i, j)); wired_any.update((i, j)); break
     # Wires from side-by-side symbols (a double switch) to one symbol bow the same way, as parallel arcs.
     groups = {}
     for k, (a, b, f) in enumerate(sym_wires):

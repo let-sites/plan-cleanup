@@ -77,6 +77,8 @@
   "Koelbel: the small circle by a tub is placed as a recessed light, flagged for a look.",
   "Koelbel: only an outlet with half its circle filled is a switched outlet; the +42 outlets by the sinks (a black band) stay regular outlets.",
   "Koelbel: a switch right beside its exhaust fan gets its wire, and a toilet room's light is wired to the switch that runs its fan.",
-  "Koelbel: cabinet dashed lines (like the laundry's) are kept."
+  "Koelbel: cabinet dashed lines (like the laundry's) are kept.",
+  "Koelbel: a wire running close past a light on its way to the next one is no longer cut there (the stair lights aren't switched together).",
+  "Koelbel: wires start at the S they're drawn from in a row of switches, and a light left unwired by a fan goes to the free switch in that row (toilet room)."
  ]
 }

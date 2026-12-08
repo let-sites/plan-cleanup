@@ -237,7 +237,7 @@ def segment_rings(paths, tiny=frozenset()):
         it = p['items']
         if p['type'] != 's' or len(it) != 1 or it[0][0] != 'l' or id(p) in tiny: continue
         a, b = it[0][1], it[0][2]
-        if 1.0 <= math.hypot(b.x - a.x, b.y - a.y) <= 4.5: segs.append(((a.x, a.y), (b.x, b.y)))
+        if 0.6 <= math.hypot(b.x - a.x, b.y - a.y) <= 4.5: segs.append(((a.x, a.y), (b.x, b.y)))
     key = lambda q: (round(q[0] * 4), round(q[1] * 4))
     at = defaultdict(list)
     for k, (a, b) in enumerate(segs):

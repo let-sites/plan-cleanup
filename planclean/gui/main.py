@@ -2409,15 +2409,15 @@ class MainWindow(QMainWindow):
         shapes = self.block_shapes()
         # wires end where your block's POINT says (e.g. the centre of a wall light's circle)
         wire_lines, wire_arcs = dxfout.retarget_wires(self.result, lambda s: shapes.block(self.settings.block_for(s.cls)))
-        solids, greys = [], []
+        solids, greys = [], {}
         for role, pts, f in wire_lines:
-            if role == 'poche':           # the builder's grey wall fill
-                if len(pts) > 2: greys.append([self._view_pt(*p) for p in pts])
+            if role == 'poche':           # the builder's grey wall fill, each fill on its own (two that overlap don't cancel out)
+                if len(pts) > 2: greys.setdefault(f, []).append([self._view_pt(*p) for p in pts])
                 continue
             polys.setdefault(role, []).append([self._view_pt(*p) for p in pts])
             if f and len(pts) > 2: solids.append([self._view_pt(*p) for p in pts])
-        if greys:
-            g = self.view.add_paths(greys, '#c4c4c4', 0, fill=True); g.setZValue(5.5)      # under the wall lines
+        for grp in greys.values():
+            g = self.view.add_paths(grp, '#c4c4c4', 0, fill=True); g.setZValue(5.5)      # under the wall lines
         if solids: self.view.add_paths(solids, '#111', 0, fill=True)
         from planclean.wiring import arc_points
         if self.show_removed.isChecked() and getattr(self.result, 'original', None):
@@ -2437,6 +2437,9 @@ class MainWindow(QMainWindow):
             polys = [[self._view_pt(*p) for p in pts] for pts in shapes.placed(s, self.settings.block_for(s.cls))]
             col = '#d00000' if s.review else '#000000'
             it = self.view.add_paths(polys, col, 0); it.setZValue(8); it.setData(0, s)
+            fills = [[self._view_pt(*p) for p in pts] for pts in shapes.placed(s, self.settings.block_for(s.cls), filled=True)]
+            if fills:
+                fi = self.view.add_paths(fills, col, 0, fill=True); fi.setZValue(8); fi.setData(0, s)
             for tx_, ty_, th, trot, ttxt in shapes.placed_texts(s, self.settings.block_for(s.cls)):
                 # text insert is its baseline-left corner; draw it the same way
                 # the sheet can be turned relative to the drawing, so map the text's own frame

@@ -68,6 +68,12 @@
   "Koelbel: switched outlets (an outlet with black in it, half filled or a band down the middle, like the +42 ones by the sinks) come in as switched outlets.",
   "Koelbel: grid lines crossing the rooms and the dashed blades of a pre-wired fan are taken off.",
   "Koelbel: small wall lights drawn as a ring with ticks (the hall light) are found.",
-  "Koelbel: wires run all the way to their switches, lights and switched outlets, even where they pass a revision cloud, a keynote triangle or a +42 label, and a straight wire from a switch is kept as a wire."
+  "Koelbel: wires run all the way to their switches, lights and switched outlets, even where they pass a revision cloud, a keynote triangle or a +42 label, and a straight wire from a switch is kept as a wire.",
+  "Wall grey no longer drops out where two of the builder's fills overlap (Koelbel's left wall).",
+  "Switched outlets show their black half on screen, like in the saved file.",
+  "Koelbel: grid lines running in from the edge of the box are taken off.",
+  "Koelbel: a switch must be a drawn S, so door jambs, fan curls and wire bends are no longer read as switches (the closet and bathroom stray switches).",
+  "Koelbel: the small vent circle by a tub is placed as an exhaust fan, flagged for a look.",
+  "Koelbel: wires reach their light when the builder's wire stops just short of it (laundry light), and short wires from a switch to a light right beside it are kept."
  ]
 }

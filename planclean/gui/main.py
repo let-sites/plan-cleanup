@@ -1001,12 +1001,16 @@ class MainWindow(QMainWindow):
         self.rooms_btn.setToolTip('Finds the floor plan sheet that matches this area and copies its room names across '
                                   '(for a ceiling plan, which has none)')
         grid.addWidget(self.rooms_btn, 2, 0)
+        self.fixtures_btn = QPushButton('Fixtures'); self.fixtures_btn.clicked.connect(self.fixtures_from_sheet)
+        self.fixtures_btn.setToolTip('Finds the floor plan sheet that matches this area and copies its toilets, sinks, counters, tubs, '
+                                     'showers and stairs across (for a sheet that leaves them off)')
+        grid.addWidget(self.fixtures_btn, 2, 1)
         self.copy_btn = QPushButton('Copy Electrical From…'); self.copy_btn.clicked.connect(self.copy_electrical_from); self.copy_btn.hide()
         self.copy_btn.setToolTip('For a blank plan: copies the symbols, wires and notes from a cleaned plan of the same house and level '
                                  '(another elevation), lined up by the walls')
         grid.addWidget(self.copy_btn, 3, 0, 1, 2)
         for b in (self.sym_btn, self.note_btn, self.flag_btn): b.setCheckable(True)
-        for b in (self.sym_btn, self.note_btn, self.flag_btn, self.heights_btn, self.rooms_btn, self.copy_btn): b.setProperty('round', True)
+        for b in (self.sym_btn, self.note_btn, self.flag_btn, self.heights_btn, self.rooms_btn, self.fixtures_btn, self.copy_btn): b.setProperty('round', True)
         self.view.modeChanged.connect(lambda m: [b.setChecked(m == 'place' and getattr(self, '_placing', '') == k)
                                                  for k, b in (('symbol', self.sym_btn), ('note', self.note_btn), ('flag', self.flag_btn))])
         v.addLayout(grid)
@@ -2053,6 +2057,7 @@ class MainWindow(QMainWindow):
         run_in_thread(self, fn, self.on_cleaned, 'Cleaning the plan…')
 
     def run_pdf_job(self, path, index, region, prof, mode='auto'):
+        self._clean_prof = prof                  # (the floor plan for Fixtures is cleaned the same way)
         job = CleanJob(path, index, region, prof, mode)
         self.tabs.setCurrentIndex(0); self.clean_btn.setEnabled(False); self.prog.show()
         state = {'step': 'Starting'}
@@ -3023,6 +3028,60 @@ class MainWindow(QMainWindow):
         msg += '\n\nClick one to change it, or Delete it if it\'s wrong.'
         QMessageBox.information(self, 'Room names', msg + '\n\n⌘Z undoes it.')
 
+    def fixtures_from_sheet(self):
+        """Toilets, sinks, counters, tubs, showers and stairs from the floor plan: the part of another sheet whose
+        walls match this area, cleaned as a blank plan, and what it has inside the building that this one doesn't."""
+        res = self.result
+        if not res or res.stats.get('kind') == 'elevation' or not self.region or self.sheet.kind != 'pdf': return
+        others = [sh for sh in self.sheets if sh is not self.sheet and sh.kind == 'pdf']
+        if not others: QMessageBox.information(self, 'Fixtures', 'Add the floor plan to this plan first (File ▸ Add files to this plan…).'); return
+        from planclean import fixtures
+        walls = [[res.to_page(x, y) for x, y in pts] for role, pts, f in res.lines if role in ('wall', 'opening')]
+        srcs = [(sh.doc.name, sh.index) for sh in others]
+        def work(prog):
+            import pymupdf
+            docs = {}
+            pages = []
+            for k, (path, i) in enumerate(srcs):       # its own copy: the pages on screen aren't touched from here
+                if path not in docs: docs[path] = pymupdf.open(path)
+                pages.append((k, docs[path][i]))
+            return fixtures.find_floor_plan(pages, walls, prog)
+        def found(r):
+            if r is None:
+                QMessageBox.information(self, 'Fixtures', 'Couldn\'t find the floor plan for this area on the other sheets in this plan.\n\n'
+                                        'If it isn\'t in this plan yet, add it (File ▸ Add files to this plan…) and try again.'); return
+            k, dx, dy, _ = r; sh = others[k]
+            x0, y0, x1, y1 = self.region
+            prof = getattr(self, '_clean_prof', None) or self.profile
+            job = CleanJob(sh.doc.name, sh.index, (x0 + dx, y0 + dy, x1 + dx, y1 + dy), prof, 'blank')
+            dlg = QProgressDialog(f'Cleaning {sh.label} for its fixtures…', 'Cancel', 0, 0, self)
+            dlg.setWindowModality(Qt.WindowModal); dlg.setMinimumDuration(0); dlg.show()
+            timer = QTimer(self)
+            def tick():
+                for kind, payload in job.poll():
+                    if kind == 'progress': dlg.setLabelText(f'Cleaning {sh.label} for its fixtures: {payload}')
+                    elif kind in ('done', 'failed'):
+                        timer.stop()
+                        try: dlg.canceled.disconnect(cancel)     # closing it would count as Cancel
+                        except Exception: pass
+                        dlg.close()
+                        if kind == 'failed': QMessageBox.critical(self, 'Something went wrong', str(payload)[-2000:]); return
+                        self._add_fixtures(fixtures.fixture_lines(payload, self.result), sh); return
+            def cancel():
+                timer.stop(); job.cancel(); self.statusBar().showMessage('Cancelled.', 4000)
+            dlg.canceled.connect(cancel)
+            timer.timeout.connect(tick); job.start(); timer.start(200)
+        run_in_thread(self, work, found, 'Looking for the floor plan…')
+
+    def _add_fixtures(self, lines, sh):
+        if not lines:
+            QMessageBox.information(self, 'Fixtures', f'Found the floor plan on {sh.label}, but it has no fixtures here that this plan doesn\'t.'); return
+        self._snap()
+        self.result.lines += [('opening', p, False) for p in lines]
+        self.draw_result(); self.fill_review()
+        QMessageBox.information(self, 'Fixtures', f'Added the toilets, sinks, counters, tubs, showers and stairs from {sh.label}, '
+                                'lined up by the walls.\n\n⌘Z undoes it.')
+
     def copy_electrical_from(self):
         """Pick a cleaned plan of the same house and level (another elevation) and copy its electrical onto this one."""
         if not self.result or self.result.stats.get('kind') == 'elevation':
@@ -3071,6 +3130,9 @@ class MainWindow(QMainWindow):
         from planclean.heights import is_height
         self.heights_btn.setEnabled(bool(self.result) and self.result.stats.get('kind') != 'elevation')   # repeats are skipped
         if hasattr(self, 'rooms_btn'): self.rooms_btn.setEnabled(bool(self.result) and self.result.stats.get('kind') != 'elevation')
+        if hasattr(self, 'fixtures_btn'):
+            self.fixtures_btn.setEnabled(bool(self.result) and self.result.stats.get('kind') != 'elevation' and bool(self.sheet)
+                                         and self.sheet.kind == 'pdf')
 
     def rotate_sel(self, step=1):
         """Turn the selected symbol a quarter turn (step 1 clockwise, -1 the other way)."""

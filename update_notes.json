@@ -81,6 +81,7 @@
   "Koelbel: a wire running close past a light on its way to the next one is no longer cut there (the stair lights aren't switched together).",
   "Koelbel: wires start at the S they're drawn from in a row of switches, and a light left unwired by a fan goes to the free switch in that row (toilet room).",
   "Koelbel: grid lines, the leaders out to grid bubbles and notes, and the title circles are taken off even when your box reaches past the building.",
-  "A plan whose title says floor plan is still cleaned as an electrical plan when switches, outlets and lights are on it. Picking A blank plan yourself in This is still makes it blank."
+  "A plan whose title says floor plan is still cleaned as an electrical plan when switches, outlets and lights are on it. Picking A blank plan yourself in This is still makes it blank.",
+  "New Fixtures button in step 2 (next to Room Names): finds the floor plan that matches this area among the sheets in your plan, lines it up by the walls, and copies its toilets, sinks and counters, tubs, showers and stairs onto a sheet that leaves them off (Koelbel). ⌘Z undoes it."
  ]
 }

@@ -80,7 +80,8 @@ def kind_from_title(t):
 
 
 def _clean_pdf_worker(pdf_path, page_index, region, profile, q, mode='auto'):
-    """mode: 'auto' (an elevation or a blank floor plan is recognised by its title), 'plan', 'blank' or 'elevation'."""
+    """mode: 'auto' (an elevation or a blank floor plan is recognised by its title), 'plan', 'blank', 'blank?' (titled a
+    floor plan: blank unless switches, outlets and lights are on it) or 'elevation'."""
     try:
         import pymupdf
         from planclean.engine import clean_pdf
@@ -99,11 +100,13 @@ def _clean_pdf_worker(pdf_path, page_index, region, profile, q, mode='auto'):
         prog = lambda m: q.put(('progress', m))
         if mode == 'auto':
             prog('Is it a plan or an elevation?')
-            mode = 'elevation' if elevation.looks_like_elevation(page, region) else 'blank' if looks_blank(page, region) else 'plan'
+            mode = 'elevation' if elevation.looks_like_elevation(page, region) else 'blank?' if looks_blank(page, region) else 'plan'
         if mode == 'elevation':
             res = elevation.clean_elevation(page, region, profile.inches_per_pt, progress=prog)
         else:
-            res = clean_pdf(page, region, profile, progress=prog, blank=(mode == 'blank')); res.stats['kind'] = 'plan'; res.stats['blank'] = mode == 'blank'
+            # 'blank?': its title says floor plan, but switches, outlets and lights on it make it an electrical plan
+            blank = 'auto' if mode == 'blank?' else mode == 'blank'
+            res = clean_pdf(page, region, profile, progress=prog, blank=blank); res.stats['kind'] = 'plan'
         if Minv is not None:                     # where things came from, back in the sheet's own points
             for s in res.symbols:
                 if getattr(s, "src", None): o = pymupdf.Point(*s.src[:2]) * Minv; s.src = (o.x, o.y)

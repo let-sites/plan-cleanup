@@ -447,13 +447,30 @@ def typed_switches(texts, hits, profile):
     return out
 
 
+ELEC_KINDS = {'switch': 'switch', 'dimmer': 'switch', 'outlet': 'outlet', 'switched_outlet': 'outlet', 'outlet_240': 'outlet',
+              'floor_outlet': 'outlet', 'ceiling_outlet': 'outlet', 'recessed_can': 'light', 'ceiling_light': 'light',
+              'wall_light': 'light', 'pendant': 'light', 'disk_light': 'light', 'flood_light': 'light', 'fan': 'light',
+              'exhaust_fan': 'light'}
+
+
+def shows_electrical(hits):
+    """Switches, outlets and lights on the drawing, whatever its title says: six good matches or more, two kinds at least
+    twice each (a floor plan's door letters can pass for switches, but not for outlets or lights as well)."""
+    good = [ELEC_KINDS[h['cls']] for h in hits if h['cls'] in ELEC_KINDS and h.get('score', 0) >= 0.8]
+    from collections import Counter
+    n = Counter(good)
+    return len(good) >= 6 and sum(1 for v in n.values() if v >= 2) >= 2
+
+
 def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: None, blank=False) -> Result:
     """blank: a floor plan with no electrical on it. Only the building, room names and ceiling heights are kept
-    (no symbols or wiring, no other notes or their leaders), ready for electrical to go on later."""
+    (no symbols or wiring, no other notes or their leaders), ready for electrical to go on later.
+    blank='auto': its title says floor plan, but switches, outlets and lights on it make it an electrical plan."""
     K = profile.inches_per_pt
     x0, y0 = region[0], region[1]
     def tx(x, y): return ((x - x0) * K, -(y - y0) * K)
     res = Result(); res.to_page = lambda X, Y: (X / K + x0, -Y / K + y0)
+    blank_found = None
     progress('Reading the sheet')
     full = page_paths(page)
     allp = drop_layers(full, profile)
@@ -816,6 +833,9 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
                     for g in group: h.setdefault('note_boxes', []).append(g['bb'])   # wires drawn to the note go to the fan
                     for g in group: used.add(id(g))
 
+    if blank == 'auto':                   # titled a floor plan: it's an electrical plan if switches, outlets and lights are on it
+        blank = not shows_electrical(hits)
+        blank_found = 'title' if blank else 'symbols'
     if blank: hits = []                   # nothing on a blank plan is a symbol: whatever matched is drawn as it is
     # 4. words -> room names, kept notes, dropped labels
     drops = profile.compiled_drop()
@@ -1252,6 +1272,69 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             if k in blade_sides or k in dash_keep or not ends or role(p) not in ('electrical', 'misc'): continue
             if max(p['rect'].width, p['rect'].height) > 20 or not (len(it) >= 2 or it[0][0] == 'c'): continue
             if at_end(it[0][1]) and at_end(it[-1][-1]): blade_sides.add(k)
+    # outside the building there is only the architect's notation: grid lines (long dashes, out past the walls),
+    # and leaders out to bubbles and notes. (drawn-in-strokes sheets: their notation is in the same thin pen as wires)
+    outside = set()
+    if tiny and poche:
+        bx0 = min(p['rect'].x0 for p in poche); by0 = min(p['rect'].y0 for p in poche)
+        bx1 = max(p['rect'].x1 for p in poche); by1 = max(p['rect'].y1 for p in poche)
+        def out_by(q): return max(bx0 - q.x, q.x - bx1, by0 - q.y, q.y - by1)
+        straight = {}
+        for k, p in enumerate(pl):
+            it = p['items']
+            if len(it) != 1 or it[0][0] != 'l' or role(p) not in ('electrical', 'misc', 'wall'): continue
+            a, b = it[0][1], it[0][2]
+            if role(p) == 'wall' and max(out_by(a), out_by(b)) <= 8: continue   # (a wall's face: only one far out past them)
+            if math.hypot(b.x - a.x, b.y - a.y) >= 3: straight[k] = (a, b)
+        # grid lines: long dashes in a row (with short ones between), the row running out past the walls
+        rows = {}
+        for k, (a, b) in straight.items():
+            if abs(a.y - b.y) < 0.2: rows.setdefault(('h', round(a.y * 2)), []).append((min(a.x, b.x), max(a.x, b.x), k))
+            elif abs(a.x - b.x) < 0.2: rows.setdefault(('v', round(a.x * 2)), []).append((min(a.y, b.y), max(a.y, b.y), k))
+        for segs in rows.values():
+            longs = sorted(g for g in segs if g[1] - g[0] >= 10)
+            if len(longs) < 2: continue
+            grp = [longs[0]]; spans = []
+            for sg in longs[1:] + [None]:
+                if sg is not None and sg[0] - grp[-1][1] < 30: grp.append(sg); continue
+                if len(grp) >= 2 and grp[-1][1] - grp[0][0] >= 40 and any(y[0] - x[1] >= 1.0 for x, y in zip(grp, grp[1:])) \
+                        and any(out_by(q) > 2 for g in grp for q in straight[g[2]]):
+                    spans.append((grp[0][0], max(g[1] for g in grp)))
+                if sg is not None: grp = [sg]
+            if spans:      # the same grid line across the building: its long dashes, and the short ones between them
+                lo, hi = min(x for x, _ in spans), max(y for _, y in spans)
+                outside.update(g[2] for g in segs if g[1] - g[0] >= 15 or (g[0] >= lo - 30 and g[1] <= hi + 30))
+        # leaders: a straight stroke out past the walls, not to a symbol and not turning into another line
+        # (its bubble or note is gone), and the short stroke it bends from
+        ends = [(q.x, q.y, k) for k, p in enumerate(pl) if p['items'] and p['items'][0][0] in ('l', 'c') and p['items'][-1][0] in ('l', 'c')
+                for q in (p['items'][0][1], p['items'][-1][-1])]
+        cells = {}
+        for x, y, j in ends: cells.setdefault((int(x // 2), int(y // 2)), []).append((x, y, j))
+        def no_corner(q, k):      # (an outline out past the walls, a deck or a stoop, turns a corner into another line)
+            cx, cy = int(q.x // 2), int(q.y // 2)
+            a, b = straight[k]; L = math.hypot(b.x - a.x, b.y - a.y)
+            def turns(j):
+                c, d = straight[j]; M = math.hypot(d.x - c.x, d.y - c.y)
+                return abs((b.x - a.x) * (d.y - c.y) - (b.y - a.y) * (d.x - c.x)) > 0.2 * L * M
+            return not any(j != k and j in straight and j not in outside and math.hypot(x - q.x, y - q.y) < 1.0 and turns(j)
+                           for i in (-1, 0, 1) for m in (-1, 0, 1) for x, y, j in cells.get((cx + i, cy + m), ()))
+        for k, (a, b) in straight.items():
+            if k in outside or k in dash_keep: continue
+            for o, i in ((a, b), (b, a)):
+                if out_by(o) > 3 and (out_by(i) > -45 or out_by(o) > 8) and near_hit((o.x, o.y), 6) < 0 and no_corner(o, k):
+                    outside.add(k)
+                    for j, (c, d) in straight.items():
+                        if j in outside or j == k or j in dash_keep: continue
+                        for e, f in ((c, d), (d, c)):
+                            if math.hypot(e.x - i.x, e.y - i.y) < 1.0 and math.hypot(f.x - e.x, f.y - e.y) < 45:
+                                outside.add(j); break
+                    break
+        # a title's or a bubble's circle, out on its own past the building
+        for k, p in enumerate(pl):
+            r = p['rect']
+            if max(r.width, r.height) <= 50 and any(i[0] == 'c' for i in p['items']) \
+                    and max(bx0 - r.x1, r.x0 - bx1, by0 - r.y1, r.y0 - by1) > 5:
+                outside.add(k)
     def at_edge(it):
         return any(min(abs(q.x - region[0]), abs(q.x - region[2]), abs(q.y - region[1]), abs(q.y - region[3])) <= 1.5 for q in it[1:3])
     for k, p in enumerate(pl):
@@ -1262,7 +1345,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             removed['section marks'] = removed.get('section marks', 0) + 1; continue
         if id(p) in glyph_ids:
             removed['text strokes'] += 1; continue           # drawn lettering: what's kept of it is written as text
-        if k in arch:
+        if k in arch or k in outside:
             removed['architect marks'] = removed.get('architect marks', 0) + 1; continue
         if rl == 'remove': removed['removed pens'] += 1; continue
         if tiny and rl in ('electrical', 'misc') and len(p['items']) == 1 and p['items'][0][0] == 'l' \
@@ -1855,5 +1938,6 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         # sheet_layout() moves it (and the scale line) under the plan when the drawing is saved
         X, Y = tx(sum(w['cx'] for w in titles) / len(titles), sum(w['cy'] for w in titles) / len(titles))
         res.texts.append(Text('title', lines, X, Y))
-    res.stats = dict(removed=removed, words=len(words), symbols=len(hits))
+    res.stats = dict(removed=removed, words=len(words), symbols=len(hits), blank=bool(blank))
+    if blank_found: res.stats['blank_found'] = blank_found
     return res

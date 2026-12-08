@@ -562,6 +562,8 @@ class MainWindow(QMainWindow):
         self.shrunk_lbl = QLabel(''); self.shrunk_lbl.setWordWrap(True); self.shrunk_lbl.hide()
         self.shrunk_lbl.setStyleSheet('color:#b5541c;font-size:12px'); grid.addWidget(self.shrunk_lbl, 3, 0, 1, 2); v.addLayout(grid)
         self.mode_cb.currentIndexChanged.connect(lambda _: self._check_shrunk())
+        self._mode_picked = False                 # This is picked by you (not guessed from the title)
+        self.mode_cb.activated.connect(lambda _: setattr(self, '_mode_picked', True))
         self.scale_area.currentIndexChanged.connect(lambda _: self._check_shrunk())
         for cb in (self.mode_cb, self.scale_area): cb.setStyleSheet('QComboBox{font-size:12px;padding:5px 22px 5px 8px}')
         self.clean_btn = _big('Clean up this area', primary=True); self.clean_btn.setEnabled(False)
@@ -1594,6 +1596,7 @@ class MainWindow(QMainWindow):
         if self.profile is None:
             QMessageBox.information(self, 'Builder', 'Choose a builder with New cleanup first.'); return
         self.view.set_mode('box')              # dragging again replaces the box
+        self._mode_picked = False
         self._guess_mode()
         self.clean_btn.setEnabled(True)
         self.area_lbl.setText('Box drawn. Click <b>Clean up this plan</b>, or drag a new box if it\'s not right.')
@@ -2034,12 +2037,15 @@ class MainWindow(QMainWindow):
                 prof = _copy.copy(prof); prof.inches_per_pt = k / 72
             if f != getattr(prof, 'print_factor', 1.0):                    # read at full size (measured on this PDF)
                 prof = _copy.copy(prof) if prof is self.profile else prof; prof.print_factor = f
-            mode = mode or self.mode_cb.currentData()
+            if not mode:
+                mode = self.mode_cb.currentData()
+                # guessed blank from its title: switches, outlets and lights on it still make it an electrical plan
+                if mode == 'blank' and not self._mode_picked: mode = 'blank?'
             self._want_option = mode == 'option'
             if mode == 'option':            # cleaned like a plan (a blank one on a floor plan sheet), then placed as an option
                 from planclean.jobs import looks_blank
-                mode = 'blank' if looks_blank(self.sheet.page, self.region) else 'plan'
-            if not prof.symbols and mode not in ('elevation', 'blank'): QMessageBox.information(self, 'Builder setup', 'Teach this builder at least one symbol first (Teach symbols…).'); return
+                mode = 'blank?' if looks_blank(self.sheet.page, self.region) else 'plan'
+            if not prof.symbols and mode not in ('elevation', 'blank', 'blank?'): QMessageBox.information(self, 'Builder setup', 'Teach this builder at least one symbol first (Teach symbols…).'); return
             self.run_pdf_job(self.sheet.doc.name, self.sheet.index, self.region, prof, mode); return
         else:
             doc, region = self.sheet.doc, self.region
@@ -2079,6 +2085,8 @@ class MainWindow(QMainWindow):
         parts = ', '.join(f'{n} {sym_label(k).split(" (")[0].lower()}' for k, n in c.most_common())
         self.summary.setText(f'{len(res.symbols)} symbols, {sum(1 for t in res.texts if t.kind == "room")} room names, '
                              f'{sum(1 for t in res.texts if t.kind == "note")} notes')
+        if res.stats.get('blank_found') == 'symbols' and self.mode_cb.currentData() == 'blank':
+            self.mode_cb.setCurrentIndex(max(0, self.mode_cb.findData('plan')))   # titled a floor plan, but it has electrical
         if res.stats.get('blank'):
             self.summary.setText(f'Cleaned as a blank plan: {sum(1 for t in res.texts if t.kind == "room")} room names, '
                                  f'{sum(1 for t in res.texts if t.kind == "note")} ceiling heights')

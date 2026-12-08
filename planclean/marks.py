@@ -307,3 +307,59 @@ def vanity_bars(pl, role):
         if max(c) >= 0.9 and min(c) <= 0.1:
             out.append(((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2, r.width / 2, r.height / 2))
     return out
+
+
+def revision_clouds(pl):
+    """A revision cloud on an elevation: runs of small scallops, end to end (broken where it crosses the
+    drawing's lines), that together go round an area. Indexes of their pieces."""
+    from collections import defaultdict
+    def chord(p):
+        (ax, ay), (bx, by) = _ends(p); return math.hypot(bx - ax, by - ay)
+    arcs = [k for k, p in enumerate(pl) if p['type'] == 's' and 1 <= len(p['items']) <= 3
+            and all(i[0] == 'c' for i in p['items']) and max(p['rect'].width, p['rect'].height) <= 24 and 5 <= chord(p) <= 22]
+    key = lambda q: (round(q[0] * 2), round(q[1] * 2))
+    at = defaultdict(list)
+    for k in arcs:
+        for q in _ends(pl[k]): at[key(q)].append(k)
+    if any(len(v) > 2 for v in at.values()) and sum(len(v) > 2 for v in at.values()) > 0.1 * len(at): return set()   # a field of scales (shingles)
+    seen, runs = set(), []
+    for k in arcs:
+        if k in seen: continue
+        comp, todo = {k}, [k]
+        while todo:
+            j = todo.pop()
+            for q in _ends(pl[j]):
+                for i in at[key(q)]:
+                    if i not in comp: comp.add(i); todo.append(i)
+        seen |= comp
+        deg = defaultdict(int)
+        for j in comp:
+            for q in _ends(pl[j]): deg[key(q)] += 1
+        if len(comp) >= 3 and all(v <= 2 for v in deg.values()):
+            runs.append((comp, [k2 for k2, v in deg.items() if v == 1]))
+    # runs whose loose ends are near each other are one cloud
+    par = list(range(len(runs)))
+    def top(i):
+        while par[i] != i: par[i] = par[par[i]]; i = par[i]
+        return i
+    for a in range(len(runs)):
+        for b in range(a + 1, len(runs)):
+            if any(math.hypot(p[0] - q[0], p[1] - q[1]) <= 100 for p in runs[a][1] for q in runs[b][1]): par[top(b)] = top(a)   # (half-point keys)
+    groups = defaultdict(set)
+    for i, (comp, _) in enumerate(runs): groups[top(i)] |= comp
+    out = set()
+    for comp in groups.values():
+        if len(comp) < 10: continue
+        xs = [pl[j]['rect'].x0 for j in comp] + [pl[j]['rect'].x1 for j in comp]
+        ys = [pl[j]['rect'].y0 for j in comp] + [pl[j]['rect'].y1 for j in comp]
+        if min(max(xs) - min(xs), max(ys) - min(ys)) < 30: continue     # a row of scallops (a trim), not round an area
+        # a cloud's scallops all bulge outward; insulation's loops (a wall section's batts) go both ways
+        C = ((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2); outward = 0
+        for j in comp:
+            (ax, ay), (bx, by) = _ends(pl[j]); mx, my = (ax + bx) / 2, (ay + by) / 2
+            pts = [q for it in pl[j]['items'] for q in it[1:]]
+            vx = sum(q.x for q in pts) / len(pts) - mx; vy = sum(q.y for q in pts) / len(pts) - my
+            outward += vx * (mx - C[0]) + vy * (my - C[1]) > 0
+        if outward < 0.85 * len(comp): continue
+        out |= comp
+    return out

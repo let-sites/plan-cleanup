@@ -195,6 +195,15 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
         r = rects[i]; size = max(r[2] - r[0], r[3] - r[1])
         if any(_inside_frac(r, m) > 0.6 for m in masks): gone.add(i); continue
         if size < 32 and any(_inside_frac(r, _grow(m, 18)) > 0.9 for m in masks): gone.add(i)
+    # revision marks: clouds, and the numbered triangles (deltas) whose number was just taken off
+    from .marks import revision_clouds
+    gone |= {i for i in revision_clouds(pl) if i not in below}
+    for i, p in enumerate(pl):
+        if i in gone or i in below or pen_key(p) == opk: continue
+        it = p['items']; r = rects[i]; size = max(r[2] - r[0], r[3] - r[1])
+        if len(it) != 3 or any(t[0] != 'l' for t in it) or not 12 <= size <= 60: continue
+        if abs(it[0][1].x - it[-1][2].x) > 0.5 or abs(it[0][1].y - it[-1][2].y) > 0.5: continue      # closed
+        if any(_inside_frac(b, r) > 0.6 for _, b in drop_w): gone.add(i)
     # 4. leaders: strokes that start at a removed note and slant (or end in an arrowhead) toward the
     #    building, plus the arrowheads at their tips. A straight siding course or post that merely
     #    passes a note isn't one.

@@ -362,4 +362,33 @@ def revision_clouds(pl):
             outward += vx * (mx - C[0]) + vy * (my - C[1]) > 0
         if outward < 0.85 * len(comp): continue
         out |= comp
+    # the cloud's odd scallops, alone or in twos between the lines it crosses: next to the cloud, the same size
+    if out:
+        lo, hi = min(chord(pl[j]) for j in out) * 0.8, max(chord(pl[j]) for j in out) * 1.2
+        size = {}
+        for k in arcs:                                   # how many arcs each arc's end-to-end run has
+            if k in size: continue
+            comp, todo = {k}, [k]
+            while todo:
+                j = todo.pop()
+                for q in _ends(pl[j]):
+                    for i in at[key(q)]:
+                        if i not in comp: comp.add(i); todo.append(i)
+            for j in comp: size[j] = len(comp)
+        xs = [v for j in out for v in (pl[j]['rect'].x0, pl[j]['rect'].x1)]
+        ys = [v for j in out for v in (pl[j]['rect'].y0, pl[j]['rect'].y1)]
+        C = ((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2)
+        def outward(j):
+            (ax, ay), (bx, by) = _ends(pl[j]); mx, my = (ax + bx) / 2, (ay + by) / 2
+            pts = [q for it in pl[j]['items'] for q in it[1:]]
+            return (sum(q.x for q in pts) / len(pts) - mx) * (mx - C[0]) + (sum(q.y for q in pts) / len(pts) - my) * (my - C[1]) > 0
+        while True:
+            cnt = defaultdict(int)
+            for j in out:
+                for q in _ends(pl[j]): cnt[key(q)] += 1
+            loose = [(q[0] / 2, q[1] / 2) for q, v in cnt.items() if v == 1]
+            new = {k for k in arcs if k not in out and size[k] <= 2 and lo <= chord(pl[k]) <= hi and outward(k) and
+                   any(math.hypot(q[0] - e[0], q[1] - e[1]) <= 20 for q in _ends(pl[k]) for e in loose)}
+            if not new: break
+            out |= new
     return out

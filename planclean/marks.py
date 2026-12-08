@@ -285,7 +285,8 @@ def section_bars(pl, role, keep=()):
 
 def vanity_bars(pl, role):
     """Koelbel's vanity lights: a thin white bar set against a wall face, its back along a wall line the whole way and
-    its front out in the room (a window or a door's opening has wall on neither side, or on both). (cx, cy, hw, hh)."""
+    its front out in the room, with a wire leaving its front (a window or a door's panel has no wire; it has wall on
+    neither side, or on both). (cx, cy, hw, hh, ux, uy): ux, uy point from the wall into the room."""
     from .vec import polylines, pen_key
     H, V = [], []                                  # wall lines: (fixed, lo, hi)
     for p in pl:
@@ -297,15 +298,49 @@ def vanity_bars(pl, role):
     def cover(lines, pos, lo, hi, side):
         tot = sum(max(0.0, min(hi, h) - max(lo, l)) for f, l, h in lines if 0.0 <= (f - pos) * side <= 1.8)
         return tot / max(hi - lo, 1e-6)
+    # stroke ends (lines and curves of a real pen, not the hatch's hairline dots): where wires start
+    ends = []
+    for p in pl:
+        if p['type'] != 's' or (p.get('width') or 0) < 0.3: continue
+        it = [i for i in p['items'] if i[0] in ('l', 'c')]
+        if not it: continue
+        a, b = it[0][1], it[-1][-1]
+        ends.append((a.x, a.y, b.x, b.y)); ends.append((b.x, b.y, a.x, a.y))
+    def wired(r, vertical, front, out):
+        """A stroke starting on the bar's front face and heading out into the room."""
+        for x, y, ox, oy in ends:
+            if vertical:
+                if abs(x - front) <= 1.0 and r.y0 + 1 <= y <= r.y1 - 1 and (ox - x) * out >= 1.0: return True
+            elif abs(y - front) <= 1.0 and r.x0 + 1 <= x <= r.x1 - 1 and (oy - y) * out >= 1.0: return True
+        return False
     out = []
     for p in pl:
         if p['type'] != 'f' or pen_key(p) != 'fill #ffffff': continue
-        r = p['rect']; a, b = sorted((r.width, r.height))
-        if not (3 <= a <= 12 and 20 <= b <= 140 and b >= 3 * a): continue
-        if r.height > r.width: c = (cover(V, r.x0, r.y0, r.y1, -1), cover(V, r.x1, r.y0, r.y1, 1))
-        else: c = (cover(H, r.y0, r.x0, r.x1, -1), cover(H, r.y1, r.x0, r.x1, 1))
-        if max(c) >= 0.9 and min(c) <= 0.1:
-            out.append(((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2, r.width / 2, r.height / 2))
+        # one fill can hold two bars (a double vanity's lights, one path): each of its rectangles alone
+        rects, cur = [], []
+        for i in p['items']:
+            if i[0] != 'l': cur = []; continue
+            if cur and (abs(cur[-1][2].x - i[1].x) > 0.2 or abs(cur[-1][2].y - i[1].y) > 0.2):
+                rects.append(cur); cur = []
+            cur.append(i)
+        rects.append(cur)
+        for seg in rects:
+            if len(seg) < 3: continue
+            xs = [q.x for i in seg for q in (i[1], i[2])]; ys = [q.y for i in seg for q in (i[1], i[2])]
+            import pymupdf
+            r = pymupdf.Rect(min(xs), min(ys), max(xs), max(ys))
+            a, b = sorted((r.width, r.height))
+            if not (3 <= a <= 12 and 20 <= b <= 140 and b >= 3 * a): continue
+            vertical = r.height > r.width
+            if vertical: c = (cover(V, r.x0, r.y0, r.y1, -1), cover(V, r.x1, r.y0, r.y1, 1))
+            else: c = (cover(H, r.y0, r.x0, r.x1, -1), cover(H, r.y1, r.x0, r.x1, 1))
+            if not (max(c) >= 0.9 and min(c) <= 0.1): continue
+            back_low = c[0] >= c[1]                 # the wall is on the low side (left or top): the room on the high side
+            o = 1 if back_low else -1
+            front = (r.x1 if back_low else r.x0) if vertical else (r.y1 if back_low else r.y0)
+            if not wired(r, vertical, front, o): continue
+            ux, uy = (o, 0) if vertical else (0, o)
+            out.append(((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2, r.width / 2, r.height / 2, ux, uy))
     return out
 
 

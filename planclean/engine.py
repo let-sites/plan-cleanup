@@ -252,6 +252,37 @@ def detectors_by_letter(hits, paths, texts):
     return out
 
 
+def filled_outlets(paths, tiny):
+    """Koelbel's switched outlets: an outlet's ring (drawn in tiny strokes) with black in it, half the ring filled
+    or a band down the middle between its prongs. (x, y, hw, hh) of each ring's centre."""
+    from .vec import is_filled, pen_key
+    if not tiny: return []
+    pts = []
+    for p in paths:
+        if id(p) not in tiny: continue
+        it = p['items'][0]
+        pts.append(((it[1].x + it[2].x) / 2, (it[1].y + it[2].y) / 2))
+    if not pts: return []
+    P = np.array(pts)
+    out = []
+    for f in paths:
+        if not is_filled(f) or pen_key(f) != 'fill #000000': continue
+        r = f['rect']; a, b = sorted((r.width, r.height))
+        if not (2.0 <= a <= 4.6 and 6.0 <= b <= 9.5): continue
+        cx, cy = (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2
+        # the ring's centre: the fill's own (a band), or the middle of its long flat side (half the ring filled)
+        cands = [(cx, cy)] + ([(cx, r.y0), (cx, r.y1)] if r.width > r.height else [(r.x0, cy), (r.x1, cy)])
+        best = None
+        for x, y in cands:
+            d = np.hypot(P[:, 0] - x, P[:, 1] - y); on = P[(d >= 3.0) & (d <= 4.9)]
+            if len(on) < 8: continue
+            ang = np.sort(np.degrees(np.arctan2(on[:, 1] - y, on[:, 0] - x)))
+            gap = max(np.diff(np.concatenate([ang, [ang[0] + 360]])))
+            if gap <= 100 and (best is None or len(on) > best[0]): best = (len(on), x, y)
+        if best: out.append((best[1], best[2], 4.2, 4.2))
+    return out
+
+
 def detectors_filled(hits, paths, electrical):
     """American Legend's detectors: a ring with a solid black disk in it. The disk half the ring's size is a smoke
     detector (SD); filling the whole ring, a smoke/CO one (CO/SD). The fill is often many thin slices. The CO/SD's
@@ -476,6 +507,9 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
     OUTLET_CLS = ('outlet', 'switched_outlet', 'outlet_240', 'ceiling_outlet', 'floor_outlet')
     examples = usable_examples(page, profile, full, allp)
     hits = detect.classify(img, region, examples, anc, weak=0.12, weak_cls=OUTLET_CLS, glyph_reach=3.0 if tiny else 0.0)
+    if tiny:
+        hits += detect.gang_ends(img, region, examples, anc, hits)
+        hits += detect.wired_letters(img, region, examples, anc, hits, [p for p in pl if role(p) == 'electrical'])
     hits += typed_switches(texts, hits, profile)
     # a circle with a lone B or T typed in it is a chime or a thermostat (low voltage): not on the electrical plan
     bt = [((bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2) for l in texts if len(l['text'].strip()) == 1
@@ -483,6 +517,10 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
     if bt: hits = [h for h in hits if not any(math.hypot(h['x'] - x, h['y'] - y) < 6 for x, y in bt)]
     hits += detectors_by_letter(hits, [p for p in symbolish if role(p) == 'electrical'], texts)
     hits += detectors_filled(hits, pl, lambda p: role(p) == 'electrical')
+    for x, y, hw, hh in filled_outlets(pl, tiny):
+        # an outlet found there is this switched one
+        hits[:] = [h for h in hits if not (h['cls'] in OUTLET_CLS and math.hypot(h['x'] - x, h['y'] - y) < 5.0)]
+        hits.append(dict(cls='switched_outlet', score=0.9, x=x, y=y, hw=hw, hh=hh, scores={}))
     hits += same_drawing(hits, [p for p in symbolish if role(p) == 'electrical'], texts)
     hits += fans_by_blades(hits, [p for p in symbolish if role(p) == 'electrical'])
     # a light whose circle the builder stored in one line with one of its tick marks (Pulte's balcony disk lights):
@@ -505,9 +543,9 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
     # the symbols' picture): found by their shape, where this builder has wall lights
     if tiny and any(e.cls == 'wall_light' for e in examples):
         from .marks import vanity_bars
-        for cx, cy, hw, hh in vanity_bars(pl, role):
-            if not any(h['cls'] == 'wall_light' and abs(h['x'] - cx) <= hw + 3 and abs(h['y'] - cy) <= hh + 3 for h in hits):
-                hits.append(dict(cls='wall_light', score=0.9, x=cx, y=cy, hw=hw, hh=hh, scores={}))
+        for cx, cy, hw, hh, ux, uy in vanity_bars(pl, role):
+            hits[:] = [h for h in hits if not (h['cls'] == 'wall_light' and abs(h['x'] - cx) <= hw + 3 and abs(h['y'] - cy) <= hh + 3)]
+            hits.append(dict(cls='wall_light', score=0.9, x=cx, y=cy, hw=hw, hh=hh, scores={}, bar=(ux, uy)))
     # 2. text
     progress('Reading text')
     words = ocr.read_words(elec, region, page.rotation)     # page-fixed tiles: the box drawn doesn't change a word
@@ -1006,12 +1044,16 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             free, _, _ = frames_and_leaders(pl, role, [r for r in drawn_gone + [tuple(p['rect']) for p in lone] if not in_symbol(r)])
             free |= clouds(pl, role)
             for i, b in enumerate(hit_boxes):
-                if i in hidden: continue
+                if i in hidden or hits[i].get('bar'): continue      # (a vanity bar is a white fill: no lines of its own)
                 ink = [k for k, p in enumerate(pl) if b[0] <= p['rect'].x0 and p['rect'].x1 <= b[2] and b[1] <= p['rect'].y0
                        and p['rect'].y1 <= b[3] and not is_filled(p) and max(p['rect'].width, p['rect'].height) >= 1.0]
                 near = [k for k, p in enumerate(pl) if k in free and p['rect'].x0 <= b[2] and p['rect'].x1 >= b[0]
                         and p['rect'].y0 <= b[3] and p['rect'].y1 >= b[1]]
-                if near and sum(k in free for k in ink) >= 0.6 * max(1, len(ink)):
+                # (a switch in a gang, its S's a few points apart, is one of them even under a revision triangle)
+                gang = hits[i]['cls'] in ('switch', 'dimmer') and any(
+                    j != i and j not in hidden and hits[j]['cls'] in ('switch', 'dimmer') and
+                    math.hypot(hits[j]['x'] - hits[i]['x'], hits[j]['y'] - hits[i]['y']) <= 12.0 for j in range(len(hits)))
+                if near and not gang and sum(k in free for k in ink) >= 0.6 * max(1, len(ink)):
                     hidden.add(i); removed['marks taken for symbols'] = removed.get('marks taken for symbols', 0) + 1
                     arch |= set(near)
                 elif len(ink) <= 2 and all(len(pl[k]['items']) == 1 and pl[k]['items'][0][0] == 'l' for k in ink):
@@ -1432,6 +1474,10 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         # an appliance outline: a wire's dashes follow its curve with many small segments
         def _loose(i, pt): return i < 0 or math.hypot(hits[i]['x'] - pt[0], hits[i]['y'] - pt[1]) > at_sym(i)
         if _loose(ia, P[0]) and _loose(ib, P[-1]) and all(len(q) <= 3 for q in seq) and max(plen(q) for q in seq) > 6:
+            # on a sheet whose wires are drawn solid (Koelbel), a long straight run of long and short dashes is a
+            # grid line or a centre line crossing the rooms: not the house's own lines
+            if tiny and not curved and dash_dot(seq) and Lc >= 40:
+                removed['architect marks'] = removed.get('architect marks', 0) + len(seq); continue
             for q in seq: res.lines.append(('misc', [tx(*v) for v in q], False))
             continue
         # a straight dashed run from one symbol to another is still a wire (cabinet lines don't end at symbols)
@@ -1592,7 +1638,19 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             f = wiring.arc_through(tuple(A), tuple((A + B) / 2 + nrm * ref * L), tuple(B))
         emit(f)
 
+    # a fan the builder drew as an option to pre-wire (its blades dashed) that was matched as a fan: the dashes left of
+    # its blades go (the fan block is drawn there instead)
+    if tiny:
+        # (a fan's blades reach about 2'-6" from its middle, past the part of it that was taught)
+        fans = [(tx(h['x'], h['y']), max(h['hw'] * K, 30.0)) for i, h in enumerate(hits) if h['cls'] == 'fan' and i not in hidden and not h.get('as_drawn')]
+        if fans:
+            def in_fan(pts): return any(all(math.hypot(x - c[0], y - c[1]) <= r for x, y in pts) for c, r in fans)
+            n0 = len(res.lines)
+            res.lines = [l for l in res.lines if not (l[0] == 'misc' and in_fan(l[1]))]
+            removed['architect marks'] = removed.get('architect marks', 0) + n0 - len(res.lines)
     # 6. symbols in drawing units, facing into the room
+    s_boxes = detect.stroke_glyph_boxes(symbolish, tiny) if tiny else []
+    s_runs = detect.stroke_runs(symbolish, tiny) if tiny else []
     for hi, h in enumerate(hits):
         if hi in hidden or h.get('as_drawn'): continue
         X, Y = tx(h['x'], h['y'])
@@ -1601,8 +1659,24 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         if h.get('tdir'):       # a typed S is written along its wall: the wall is above or below the letter as read
             tdx, tdy = h['tdir']; rays = [(0, 1), (0, -1)] if abs(tdx) >= abs(tdy) else [(1, 0), (-1, 0)]
             if all(wall_along(h['x'], h['y'], a, b, 18.0) is None for a, b in rays): rays = None
-        d, (ux, uy) = facing(h['x'], h['y'], hint=hint_ends.get(hi, ()), rays=rays)
-        if s.cls == 'wall_light' and d <= 18:
+        elif tiny and h['cls'] in ('switch', 'dimmer'):
+            # an S drawn in strokes (Koelbel) lies along its stem, square to its wall: its wall is off one of its ends
+            # (not the door jamb just beside it)
+            # (one run of strokes that is the whole S, else the S put together from its runs: a stroke of a door
+            # or a wire touching it can square that up)
+            for boxes in (s_runs, s_boxes):
+                bx = [b for b in boxes if b[0] - 1 <= h['x'] <= b[2] + 1 and b[1] - 1 <= h['y'] <= b[3] + 1 and max(b[2] - b[0], b[3] - b[1]) >= 6]
+                if not bx: continue
+                b = min(bx, key=lambda b: math.hypot((b[0] + b[2]) / 2 - h['x'], (b[1] + b[3]) / 2 - h['y']))
+                w_, h_ = b[2] - b[0], b[3] - b[1]
+                rays = [(1, 0), (-1, 0)] if w_ >= 1.5 * h_ else [(0, 1), (0, -1)] if h_ >= 1.5 * w_ else None
+                if rays: break
+                if rays and all(wall_along(h['x'], h['y'], a, b_, 18.0) is None for a, b_ in rays): rays = None
+        # (the S's own lie is surer than a nearby stroke: a wire or a door's swing passing its end)
+        d, (ux, uy) = facing(h['x'], h['y'], hint=() if rays and not h.get('tdir') else hint_ends.get(hi, ()), rays=rays)
+        if h.get('bar'):          # a vanity bar: its back is on the wall, its front (where its wire starts) in the room
+            ux, uy = h['bar']; d = (h['hw'] if ux else h['hh'])
+        elif s.cls == 'wall_light' and d <= 18:
             # a vanity light the builder drew on the mirror or backsplash line goes on the wall just behind it
             for _ in range(3):        # (the sink's edge, then the backsplash, then the wall)
                 d2 = wall_along(h['x'] - ux * (d - 1.5), h['y'] - uy * (d - 1.5), -ux, -uy, 7.0)   # 1.5 to 5.5 behind it

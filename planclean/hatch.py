@@ -97,6 +97,17 @@ def drawn_in_strokes(paths, near=4.0):
         if any(c[0] - near <= b[2] and b[0] <= c[2] + near and c[1] - near <= b[3] and b[1] <= c[3] + near
                for c in cell.get((int(b[0] // 10), int(b[1] // 10)), ())):
             out.update(id(specks[i]) for i in g)
+    # a letter's strokes are mostly under 1.5, with the odd one a little longer between them (an S's run breaks
+    # there): joined through those, a letter-sized run is a letter too. (A wire drawn the same way runs on: too big)
+    links = [p for p in paths if p['type'] == 's' and len(p['items']) == 1 and p['items'][0][0] == 'l'
+             and 1.5 <= max(p['rect'].width, p['rect'].height) < 2.0]
+    if links:
+        allsp = specks + links
+        for g in speck_groups(allsp):
+            if all(i < len(specks) for i in g) or len(g) < 6: continue
+            x0 = min(allsp[i]['rect'].x0 for i in g); x1 = max(allsp[i]['rect'].x1 for i in g)
+            y0 = min(allsp[i]['rect'].y0 for i in g); y1 = max(allsp[i]['rect'].y1 for i in g)
+            if max(x1 - x0, y1 - y0) <= 12.5: out.update(id(allsp[i]) for i in g)
     return out
 
 

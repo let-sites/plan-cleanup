@@ -252,11 +252,19 @@ def detectors_by_letter(hits, paths, texts):
     return out
 
 
-def detectors_filled(hits, rings_from, paths):
+def detectors_filled(hits, paths, electrical):
     """American Legend's detectors: a ring with a solid black disk in it. The disk half the ring's size is a smoke
-    detector (SD); filling the whole ring, a smoke/CO one (CO/SD). The fill is often many thin slices."""
-    rings = [p for p in rings_from if sum(i[0] == 'c' for i in p['items']) >= 4 and len(p['items']) <= 6
-             and 11.0 < p['rect'].width < 19.0 and abs(p['rect'].width - p['rect'].height) < 0.6]
+    detector (SD); filling the whole ring, a smoke/CO one (CO/SD). The fill is often many thin slices. The CO/SD's
+    ring is drawn with a finer pen than the electrical one: a ring on another pen counts when a ring half its size
+    sits at its centre (the CO/SD's inner ring), so a filled column is never one."""
+    round_ = lambda p, lo, hi: (sum(i[0] == 'c' for i in p['items']) >= 4 and len(p['items']) <= 6 and
+                                lo < p['rect'].width < hi and abs(p['rect'].width - p['rect'].height) < 0.6)
+    small = [p for p in paths if round_(p, 4.0, 11.0)]
+    def inner(R):
+        cx, cy = (R.x0 + R.x1) / 2, (R.y0 + R.y1) / 2
+        return any(abs((q['rect'].x0 + q['rect'].x1) / 2 - cx) < 0.6 and abs((q['rect'].y0 + q['rect'].y1) / 2 - cy) < 0.6
+                   and 0.4 <= q['rect'].width / R.width <= 0.6 for q in small)
+    rings = [p for p in paths if round_(p, 11.0, 19.0) and (electrical(p) or inner(p['rect']))]
     if not rings: return []
     cell = {}
     for p in paths:
@@ -474,7 +482,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
           for c, bb in l['chars'] if c in 'BT']
     if bt: hits = [h for h in hits if not any(math.hypot(h['x'] - x, h['y'] - y) < 6 for x, y in bt)]
     hits += detectors_by_letter(hits, [p for p in symbolish if role(p) == 'electrical'], texts)
-    hits += detectors_filled(hits, [p for p in symbolish if role(p) == 'electrical'], pl)
+    hits += detectors_filled(hits, pl, lambda p: role(p) == 'electrical')
     hits += same_drawing(hits, [p for p in symbolish if role(p) == 'electrical'], texts)
     hits += fans_by_blades(hits, [p for p in symbolish if role(p) == 'electrical'])
     # a light whose circle the builder stored in one line with one of its tick marks (Pulte's balcony disk lights):

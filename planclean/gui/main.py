@@ -1205,6 +1205,7 @@ class MainWindow(QMainWindow):
 
     def add_to_plan(self):
         if not (self.result and self.sheet): return
+        self._dirty = False
         if not self.plan:
             self.plan = Plan.create(Path(self.file_name).stem or 'Plan', self.profile.name if self.profile else '',
                                     sorted({sh.path for sh in self.sheets}))
@@ -1224,6 +1225,7 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(0, self.view.fit)            # back out to the whole page for the next box
 
     def open_item(self, i):
+        self._keep_changes()
         it = self.plan.items[i]; si = self._sheet_index(it.file, it.page)
         if it.kind == 'pdf' and not self.profile: QMessageBox.information(self, 'Redo area', 'Choose the builder first (New plan).'); return
         if si < 0:
@@ -1515,8 +1517,22 @@ class MainWindow(QMainWindow):
         self.load(files, keep); self.fill_items()
         self.statusBar().showMessage('Rotated. The builder\'s original file is unchanged.', 5000)
 
+    def _keep_changes(self):
+        """Moving on from an area: what you changed in it (a room name or height moved, a symbol fixed) isn't lost.
+        One reopened from the plan is updated there; a new one not yet added is offered to the plan."""
+        if self.result is None or not getattr(self, '_dirty', False): return
+        self._dirty = False
+        if self.editing is not None and self.plan and self.editing < len(self.plan.items):
+            self.plan.replace(self.editing, self.result, self.region)
+            self.statusBar().showMessage(f'Your changes to area {self.editing + 1} were saved in the plan.', 6000)
+        elif self.editing is None and QMessageBox.question(
+                self, 'Add to plan', 'The area you were reviewing isn\'t in the plan yet. Add it to the plan now, with your changes?',
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) == QMessageBox.Yes:
+            self.add_to_plan()
+
     def on_page(self, i):
         if i < 0 or i >= len(self.sheets): return
+        self._keep_changes()
         self.sheet = self.sheets[i]; self.region = None; self.result = None; self.teacher = None; self.editing = None
         self._hide_orig_btn(); self.view.detail_renderer = getattr(self.sheet, 'render_clip', None); self.view.set_sheet(self.sheet.pixmap()); self.view.set_mode('box')
         teaching = self.tabs.currentIndex() == 1
@@ -2113,7 +2129,7 @@ class MainWindow(QMainWindow):
 
     def on_cleaned(self, res: Result):
         self.view.remove_ex_marker(); self._picked_ex = None          # taught-symbol boxes belong to the Teach page
-        self.result = res; self.tabs.setCurrentIndex(2); self.view.set_mode('review'); self.statusBar().clearMessage()
+        self.result = res; self._dirty = False; self.tabs.setCurrentIndex(2); self.view.set_mode('review'); self.statusBar().clearMessage()
         from collections import Counter
         c = Counter(s.cls for s in res.symbols)
         parts = ', '.join(f'{n} {sym_label(k).split(" (")[0].lower()}' for k, n in c.most_common())
@@ -2726,6 +2742,7 @@ class MainWindow(QMainWindow):
     def _snap(self):
         """Remember the review as it is now, so the next change can be undone."""
         if not self.result: return
+        self._dirty = True               # an area reopened from the plan keeps this change when you move on (_keep_changes)
         import copy as _copy
         prof = (list(self.profile.symbols), list(self.profile.drop_labels)) if self.profile else None
         geo = (list(self.result.lines), list(self.result.arcs), list(self.result.original or []))

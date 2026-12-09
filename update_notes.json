@@ -87,6 +87,14 @@
   "Cleaning is about twice as fast for builders with typed text (Pulte): the plan's lines are no longer read for words the typed text already has.",
   "American Legend: bath exhaust fans (the circle with two shaded quarters) are found whichever way round they're drawn, so their square and cross no longer stay behind.",
   "American Legend: a GFI outlet's bar and a switch's stem drawn through it no longer stay behind as a short wire.",
-  "Sheets list: the ✕ next to Sheets (or right-click a sheet) removes that PDF from the plan, for one added by mistake. Areas already cleaned from it stay."
+  "Sheets list: the ✕ next to Sheets (or right-click a sheet) removes that PDF from the plan, for one added by mistake. Areas already cleaned from it stay.",
+  "American Legend: three switches side by side (SSS) each get their own wire; a wire no longer runs on through the letters beside a gang to the next switch (C405 patio door: dining, wall light and family room).",
+  "Wires that pass under a room name (Tandem in the C405 garage) are joined across it instead of left dotted.",
+  "Elevations: the whole elevation stays when the box is tight to it (Micha's C407-C right elevation, outdoor living).",
+  "Elevations: roof pitch marks the text reader can't read (12 over 8), plate and floor line dashes past the bracket, and dimension lines drawn in pieces are taken off (Micha's C407-C left elevation).",
+  "American Legend: a ceiling fan drawn in loose pieces (or drawn twice) is found once, with one wire per switch (Micha's C407-B loft).",
+  "Room names keep their own number: Bath 4 no longer comes out as BATH 3.",
+  "Stray bits of a scale line cut off by the box (an =) no longer show as wire.",
+  "Changes to an area you reopened from the plan (a room name or height moved, a symbol fixed) are saved to the plan when you go to another sheet or area. A new area you changed but didn't add is offered to the plan."
  ]
 }

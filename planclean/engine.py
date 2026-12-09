@@ -422,6 +422,33 @@ def fans_by_blades(hits, paths):
         if len(blades) >= 4 and not any(math.hypot(h['x'] - hx, h['y'] - hy) < 8 and h['cls'] == 'fan' for h in hits + out):
             out.append(dict(cls='fan', score=0.9, x=hx, y=hy, hw=min(ext, 45.0), hh=min(ext, 45.0), scores={}, blades=True,
                             parts={id(hb)} | {id(b) for b in blades}))
+    # (American Legend) a fan drawn in loose pieces: a round hub of a few curves, each blade two straight sides
+    # running out from it, side by side, and a rounded tip
+    hubs2 = [p for p in paths if 4 <= len(p['items']) < 12 and all(i[0] == 'c' for i in p['items'])
+             and 8 < p['rect'].width < 16 and abs(p['rect'].width - p['rect'].height) < 1.0]
+    sides = [p for p in paths if len(p['items']) == 1 and p['items'][0][0] == 'l']
+    for hb in hubs2:
+        hx, hy = ctr(hb['rect']); rad = hb['rect'].width / 2
+        if any(math.hypot(h['x'] - hx, h['y'] - hy) < 8 and h['cls'] == 'fan' for h in hits + out): continue
+        got, ext, dirs = [], 0.0, []
+        for p in sides:
+            a, b = p['items'][0][1], p['items'][0][2]
+            L = math.hypot(b.x - a.x, b.y - a.y)
+            if not 8 <= L <= 30: continue
+            da, db = math.hypot(a.x - hx, a.y - hy), math.hypot(b.x - hx, b.y - hy)
+            if min(da, db) < rad - 1 or min(da, db) > rad + 10 or max(da, db) > rad + 40: continue
+            mx, my = (a.x + b.x) / 2 - hx, (a.y + b.y) / 2 - hy; mr = math.hypot(mx, my) or 1.0
+            if abs(((b.x - a.x) * mx + (b.y - a.y) * my) / (L * mr)) < 0.9: continue    # runs out from the hub
+            got.append(p); ext = max(ext, da, db); dirs.append(math.degrees(math.atan2(my, mx)) % 360)
+        # at least four blades: sides pointing four or more ways round the hub
+        ways = sorted(dirs); n_ways = sum(1 for k in range(len(ways)) if k == 0 or ways[k] - ways[k - 1] > 30)
+        if ways and ways[0] + 360 - ways[-1] <= 30 and n_ways > 1: n_ways -= 1
+        if len(got) >= 6 and n_ways >= 4:
+            # and everything drawn wholly within the blades' reach (the tips, a light kit, a second copy of it all)
+            inner = [p for p in paths if max(math.hypot(x - hx, y - hy) for x in (p['rect'].x0, p['rect'].x1)
+                                            for y in (p['rect'].y0, p['rect'].y1)) <= ext + 3]
+            out.append(dict(cls='fan', score=0.9, x=hx, y=hy, hw=min(ext + 4, 45.0), hh=min(ext + 4, 45.0), scores={}, blades=True,
+                            parts={id(hb)} | {id(b) for b in got} | {id(p) for p in inner}))
     if out:     # what read as something else on the hub or the blades is the fan
         hits[:] = [h for h in hits if not any(math.hypot(h['x'] - f['x'], h['y'] - f['y']) < f['hw'] * 0.6 and h['cls'] not in ('switch', 'dimmer') for f in out)]
     return out
@@ -890,7 +917,11 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         if not m and len(rn) >= 4:       # a misread ending ('TANG' for TANDEM) is fine when the start is right
             m = [k for k in difflib.get_close_matches(rn, list(profile.room_names), n=1, cutoff=0.6) if k[:3] == rn[:3]]
         if m and w['size'] >= profile.room_text_min_size - 0.5:     # the text reader's box height wobbles a little
-            w['room'] = ('OPT. ' if opt else '') + profile.room_names[m[0]]; rooms.append(w)
+            name = profile.room_names[m[0]]
+            dr, dm = re.findall(r'\d+', rn), re.findall(r'\d+', m[0])
+            if len(dr) == 1 and dr != dm:     # its own number: 'Bath 4' is BATH 4, not the BATH 3 the builder has
+                name = re.sub(r'\d+', dr[0], name, count=1) if re.search(r'\d', name) else f'{name} {dr[0]}'
+            w['room'] = ('OPT. ' if opt else '') + name; rooms.append(w)
         else:
             # short labels next to a symbol (WP, GFI, GF, 220, Q, 3(T)...) describe the builder's symbol: drop them
             # (a real word or two, like PHOTO CELL by a coach light, is a note and stays)
@@ -1528,7 +1559,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         def info(seq):
             return (bent(seq), [end(seq, False), end(seq, True)], [loose(seq, False), loose(seq, True)])
         infos = [info(c) for c in chains]
-        reach = 2.5 * gap
+        reach = 3.5 * gap          # (across a word: a room name written over the wire, 'Tandem', is up to about 50 wide)
         while True:
             grid = {}
             for i, (_, ends_, lo) in enumerate(infos):
@@ -1642,6 +1673,20 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         else: res.lines.append(('wiring', [tx(*f[1]), tx(*f[2])], False))
     wired = set()                    # symbols a wire was drawn to
     _ch = join_free_ends(split_at_symbols(wiring.chain(wire_pieces, gap=16.0)))
+    # a wire that reaches the end of a switch's stem ends there: the chain can run on into the letters beside a
+    # gang (the D, T or 3 by an S) and down to the next switch's stem (American Legend: SSS at a patio door)
+    sw_stem = np.array([pt for pt, i in stems if hits[i]['cls'] in ('switch', 'dimmer')], float).reshape(-1, 2)
+    def stop_at_stem(seq):
+        if not len(sw_stem) or len(seq) < 2: return seq
+        def at_stem(v): return float(np.hypot(*(sw_stem - v).T).min()) <= 0.8
+        for _ in range(2):
+            for k in range(len(seq) - 1, 0, -1):
+                if at_stem(seq[k - 1][-1]):
+                    if sum(plen(q) for q in seq[k:]) < 12: seq = seq[:k]
+                    break
+            seq = [q[::-1] for q in seq[::-1]]           # then the other end
+        return seq
+    _ch = [stop_at_stem(seq) for seq in _ch]
     for seq in _ch:
         P = np.vstack([seq[0]] + [q[1:] if np.hypot(*(q[0] - seq[0][-1])) < 0.05 else q for q in seq[1:]])
         length = float(np.sum(np.hypot(*np.diff(P, axis=0).T)))
@@ -1653,8 +1698,8 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         if tiny and len(seq) == 1 and length < 15 and (ia >= 0) != (ib >= 0) and not solid_wire:
             removed['symbol parts'] += 1; continue           # a short tail on a symbol (a wire's hook at a fan's hub)
         if len(seq) == 1 and not solid_wire:     # (a solid curve from one symbol right to another is a wire drawn solid)
-            if length < 6 and ia < 0 and ib < 0:
-                removed['stray letters'] += 1; continue      # a lone tick (a bit of a label over the wire)
+            if length < 8 and ia < 0 and ib < 0:
+                removed['stray letters'] += 1; continue      # a lone tick (a bit of a label over the wire, an '=' of a scale line cut by the box)
             res.lines.append(('wiring', [tx(*v) for v in P], False)); continue   # a solid stroke, not a dashed wire: leave it
         # curved or dash-dot runs are wires; straight plain dashes are cabinet or soffit lines: keep them
         C = P[-1] - P[0]; Lc = float(np.hypot(*C))
@@ -1840,6 +1885,13 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
                 nrm = np.array([-(B - A)[1], (B - A)[0]]) / L
                 sym_wires.append((i, j, wiring.arc_through(tuple(A), tuple((A + B) / 2 + nrm * 0.2 * L), tuple(B))))
                 wired.update((i, j)); wired_any.update((i, j)); break
+    # one wire between two symbols: a builder who copied a fan with its wires a little off (American Legend: the
+    # loft fan drawn twice) gives each pair two near-identical runs
+    seen = set(); kept = []
+    for a, b, f in sym_wires:
+        if frozenset((a, b)) in seen: continue
+        seen.add(frozenset((a, b))); kept.append((a, b, f))
+    sym_wires[:] = kept
     # Wires from side-by-side symbols (a double switch) to one symbol bow the same way, as parallel arcs.
     groups = {}
     for k, (a, b, f) in enumerate(sym_wires):

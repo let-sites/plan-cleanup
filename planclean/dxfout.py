@@ -189,17 +189,27 @@ def write_dxf(res: Result, path, library_doc, block_for, text_room=3.0, text_not
                                                            'insert': (t.x, t.y), 'attachment_point': 5})
         if t.review:
             checks.append((t.x, t.y, 14, f'Note "{" ".join(t.lines)}": {t.review}'))
-    # a numbered list of what to double-check, beside the plan, with the same number on the spot (never prints)
+    # a numbered list of what to double-check, with the same number on the spot (never prints). Plans and options
+    # sit far apart on the board, so each part of the drawing gets the list of its own numbers right beside it.
     if checks:
         checks.sort(key=lambda c: not c[3].startswith('FLAG'))     # your own flags first
-        xs = [p[0] for _, pts, _ in res.lines for p in pts] or [c[0] for c in checks]
-        ys = [p[1] for _, pts, _ in res.lines for p in pts] or [c[1] for c in checks]
-        lx, ly = max(xs) + 36, max(ys)
-        msp.add_text('CHECK (does not print)', dxfattribs={'layer': 'REVIEW', 'height': 6.0, 'insert': (lx, ly)})
+        groups = []                                                   # checks near each other (within 50 feet)
+        for n, c in enumerate(checks, 1):
+            near = [g for g in groups if any(abs(c[0] - d[1][0]) < 600 and abs(c[1] - d[1][1]) < 600 for d in g)]
+            for g in near: groups.remove(g)
+            groups.append([d for g in near for d in g] + [(n, c)])
+        pts = [p for _, q, _ in res.lines for p in q]
+        for g in groups:
+            gx0, gx1 = min(c[0] for _, c in g), max(c[0] for _, c in g); gy1 = max(c[1] for _, c in g); gy0 = min(c[1] for _, c in g)
+            here = [p for p in pts if gx0 - 600 <= p[0] <= gx1 + 600 and gy0 - 600 <= p[1] <= gy1 + 600]
+            lx = max([p[0] for p in here] + [gx1]) + 48; ly = max([p[1] for p in here] + [gy1])
+            msp.add_text('CHECK (does not print)', dxfattribs={'layer': 'REVIEW', 'height': 18.0, 'insert': (lx, ly)})
+            for k, (n, (x, y, r, text)) in enumerate(sorted(g), 1):
+                msp.add_text(f'{n}. {text}', dxfattribs={'layer': 'REVIEW', 'height': 10.0, 'insert': (lx, ly - 14 - 16 * k)})
         for n, (x, y, r, text) in enumerate(checks, 1):
-            msp.add_circle((x, y), r, dxfattribs={'layer': 'REVIEW'})
-            msp.add_text(str(n), dxfattribs={'layer': 'REVIEW', 'height': 5.0, 'insert': (x + r + 2, y + r - 4)})
-            msp.add_text(f'{n}. {text}', dxfattribs={'layer': 'REVIEW', 'height': 4.0, 'insert': (lx, ly - 10 - 7 * n)})
+            msp.add_circle((x, y), 2 * r, dxfattribs={'layer': 'REVIEW'})
+            msp.add_circle((x, y), 2 * r + 2, dxfattribs={'layer': 'REVIEW'})
+            msp.add_text(str(n), dxfattribs={'layer': 'REVIEW', 'height': 12.0, 'insert': (x + 2 * r + 4, y + 2 * r - 6)})
     out.saveas(path)
     return sorted(m for m in missing if m)
 

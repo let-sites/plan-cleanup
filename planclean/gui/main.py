@@ -3464,7 +3464,7 @@ class MainWindow(QMainWindow):
         from planclean.heights import is_height
         miss = []
         for k, it in enumerate(self.plan.items):
-            if it.area_type != 'Electrical plan': continue
+            if it.area_type not in ('Electrical plan', 'Option'): continue
             try: res = self.plan.result(it)
             except Exception: continue
             ts = [t for t in res.texts if t.kind not in ('flag', 'title')]
@@ -3474,7 +3474,7 @@ class MainWindow(QMainWindow):
                 what = ' and '.join(w for w, m in (('room names', no_rooms), ('ceiling heights', no_heights)) if m)
                 miss.append(f'• {area_name(it)}: no {what}')
         if not miss: return True
-        box = QMessageBox(QMessageBox.Warning, 'Export DWGs', 'Some plans are missing room names or ceiling heights:\n\n' + '\n'.join(miss) +
+        box = QMessageBox(QMessageBox.Warning, 'Export DWGs', 'Some plans or options are missing room names or ceiling heights:\n\n' + '\n'.join(miss) +
                           '\n\nOpen the area to add them, or export anyway if that plan doesn\'t have any.', QMessageBox.NoButton, self)
         back = box.addButton('Go Back', QMessageBox.RejectRole); go = box.addButton('Export Anyway', QMessageBox.AcceptRole)
         box.setDefaultButton(back); box.exec()

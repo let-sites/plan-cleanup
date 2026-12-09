@@ -1,11 +1,11 @@
 """Zoomable sheet view with three modes: pan, draw a box, click a symbol."""
 from __future__ import annotations
 from PySide6.QtCore import Qt, QRectF, Signal, QPointF
-from PySide6.QtGui import QPen, QColor, QBrush, QPainterPath, QPainter, QFont
-from PySide6.QtWidgets import QGraphicsView, QGraphicsScene, QGraphicsRectItem
+from PySide6.QtGui import QPen, QColor, QBrush, QPainterPath, QPainter, QFont, QPixmap
+from PySide6.QtWidgets import QGraphicsView, QGraphicsScene, QGraphicsRectItem, QGraphicsPixmapItem
 
 CLASS_COLORS = {
-    'outlet': '#d62728', 'outlet_240': '#8c1c13', 'switch': '#1f77b4', 'dimmer': '#1f77b4', 'ceiling_light': '#9467bd', 'wall_light': '#ff7f0e',
+    'outlet': '#d62728', 'switched_outlet': '#e377c2', 'outlet_240': '#8c1c13', 'switch': '#1f77b4', 'dimmer': '#1f77b4', 'ceiling_light': '#9467bd', 'wall_light': '#ff7f0e',
     'recessed_can': '#2ca02c', 'disk_light': '#8c564b', 'fan': '#17becf', 'exhaust_fan': '#7f7f7f', 'smoke': '#bcbd22',
     'co_smoke': '#bcbd22', 'ceiling_outlet': '#e377c2', 'floor_outlet': '#e377c2', 'flood_light': '#ff7f0e',
 }
@@ -38,6 +38,45 @@ class SheetView(QGraphicsView):
         self.setBackgroundBrush(QColor('#e9e9e9'))
         self._zb = None; self._zoom_buttons()
         self.ex_markers = {}; self._drag = None; self.viewport().setMouseTracking(True)
+        self.detail_renderer = None; self._detail = None      # (scene rect, device px per scene unit) -> QImage: the page drawn sharp where you've zoomed in
+        from PySide6.QtCore import QTimer
+        self._detail_timer = QTimer(self); self._detail_timer.setSingleShot(True); self._detail_timer.setInterval(180)
+        self._detail_timer.timeout.connect(self._update_detail)
+
+    def _detail_later(self):
+        if getattr(self, 'detail_renderer', None) is not None: self._detail_timer.start()
+
+    # every zoom and move goes through these: the sharp redraw follows shortly after
+    def scale(self, sx, sy):
+        super().scale(sx, sy); self._detail_later()
+
+    def fitInView(self, *a):
+        super().fitInView(*a); self._detail_later()
+
+    def scrollContentsBy(self, dx, dy):
+        super().scrollContentsBy(dx, dy); self._detail_later()
+
+    def _update_detail(self):
+        """Zoomed in past the page picture's own detail: draw the part on screen again at screen sharpness
+        (like a PDF reader does), shortly after zooming or moving stops."""
+        page = self.page_item
+        if page is None or page.scene() is not self.scene_: self._detail = None; return
+        s = self.transform().m11() * self.viewport().devicePixelRatioF()       # device pixels per scene unit
+        base = page.pixmap().devicePixelRatio()                                  # the page picture's own
+        old = self._detail if (self._detail is not None and self._detail.parentItem() is page) else None
+        if s <= base * 1.15 or self.detail_renderer is None:
+            if old is not None: old.setVisible(False)
+            return
+        vis = self.mapToScene(self.viewport().rect()).boundingRect().intersected(page.sceneBoundingRect())
+        if vis.isEmpty(): return
+        try: img = self.detail_renderer(vis, s)
+        except Exception: img = None
+        if img is None: return
+        pm = QPixmap.fromImage(img); pm.setDevicePixelRatio(img.width() / max(vis.width(), 1e-6))
+        if old is None:
+            old = QGraphicsPixmapItem(page); old.setShapeMode(QGraphicsPixmapItem.BoundingRectShape)
+            old.setTransformationMode(Qt.SmoothTransformation); self._detail = old
+        old.setPixmap(pm); old.setPos(vis.topLeft()); old.setVisible(True)
 
     def set_sheet(self, pixmap):
         # Take every item out one by one rather than scene.clear(): clear() deletes the C++ items under
@@ -46,9 +85,11 @@ class SheetView(QGraphicsView):
             if it.parentItem() is None: self.scene_.removeItem(it)
         self.overlay = []; self.region_item = None; self._band = None; self.page_item = None; self.done_items = []
         self.ex_markers = {}; self._drag = None; self._mask = None; self.focused = False
+        self._detail = None                       # went with the old page
         self.page_item = self.scene_.addPixmap(pixmap)
-        self.scene_.setSceneRect(QRectF(pixmap.rect()))
-        self.fitInView(self.page_item, Qt.KeepAspectRatio)
+        self.page_item.setShapeMode(QGraphicsPixmapItem.BoundingRectShape)   # Qt's own shape ignores a finer image's pixel ratio (Fit came out tiny)
+        self.scene_.setSceneRect(QRectF(QPointF(0, 0), pixmap.deviceIndependentSize()))    # a finer image (small page) keeps the same size
+        self.fitInView(self.page_item.sceneBoundingRect(), Qt.KeepAspectRatio)
 
     def set_mode(self, mode, cursor=None):
         """cursor: for 'place' (one click to drop a symbol, note or flag), shown everywhere straight away,
@@ -67,20 +108,32 @@ class SheetView(QGraphicsView):
         self.modeChanged.emit(mode)
 
     def _zoom_buttons(self):
-        from PySide6.QtWidgets import QWidget, QHBoxLayout, QToolButton
+        """Rotate, zoom out, zoom in and Fit in one bar in the plan's corner, with a thin line between each."""
+        from PySide6.QtWidgets import QWidget, QHBoxLayout, QToolButton, QFrame
+        from PySide6.QtCore import QSize
         w = QWidget(self); w.setObjectName('zoombar')
-        w.setStyleSheet('#zoombar{background:white;border:1px solid #dfe3e7;border-radius:8px}'
-                        'QToolButton{border:none;padding:4px 10px;font-size:16px;font-weight:600;color:#1f2a33}'
-                        'QToolButton:hover{background:#edf3f7;border-radius:6px}')
-        h = QHBoxLayout(w); h.setContentsMargins(4, 2, 4, 2); h.setSpacing(2)
-        for text, tip, fn in (('⟳', 'Rotate this page a quarter turn (right-click a page in Sheets to rotate them all)', self.rotateRequested.emit),
-                              ('−', 'Zoom out', lambda: self.zoom(0.8)), ('+', 'Zoom in', lambda: self.zoom(1.25)),
-                              ('Fit', 'Show the whole sheet', self.fit)):
-            b = QToolButton(); b.setText(text); b.setToolTip(tip); b.clicked.connect(fn); h.addWidget(b)
+        w.setStyleSheet('#zoombar{background:white;border:1px solid #c9d3db;border-radius:8px}'
+                        'QToolButton{border:none;min-width:34px;min-height:32px;padding:0 6px;font-size:18px;font-weight:600;color:#1f2a33}'
+                        'QToolButton#fit{font-size:13px;padding:0 10px}'
+                        'QToolButton#rot{font-size:22px;font-weight:400}'
+                        'QToolButton:hover{background:#edf3f7;border-radius:6px}'
+                        'QFrame#sep{color:#dfe3e7}')
+        h = QHBoxLayout(w); h.setContentsMargins(3, 2, 3, 2); h.setSpacing(2)
+        items = (('↻', 'Turn this page a quarter turn (right-click a page in Sheets to rotate them all)', self.rotateRequested.emit),
+                 ('−', 'Zoom out', lambda: self.zoom(0.8)), ('+', 'Zoom in', lambda: self.zoom(1.25)),
+                 ('Fit', 'Show the whole sheet', self.fit))
+        for k, (text, tip, fn) in enumerate(items):
+            if k:
+                sep = QFrame(); sep.setObjectName('sep'); sep.setFrameShape(QFrame.VLine); sep.setFixedHeight(20); h.addWidget(sep)
+            b = QToolButton(); b.setToolTip(tip); b.clicked.connect(fn); b.setCursor(Qt.PointingHandCursor)
+            b.setText(text)
+            if text == '↻': b.setObjectName('rot')
+            if text == 'Fit': b.setObjectName('fit')
+            h.addWidget(b)
         w.adjustSize(); self._zb = w
 
     def resizeEvent(self, e):
-        super().resizeEvent(e)
+        super().resizeEvent(e); self._detail_later()
         if getattr(self, '_tr', None) is not None:
             self._tr.adjustSize(); self._tr.move(self.viewport().width() - self._tr.width() - 14, 14)
         if getattr(self, '_zb', None) is not None:
@@ -120,7 +173,7 @@ class SheetView(QGraphicsView):
 
     def fit(self):
         target = self.region_item if (self.region_item is not None and (self.mode == 'review' or getattr(self, 'focused', False))) else self.page_item
-        if target is not None: self.fitInView(target, Qt.KeepAspectRatio)
+        if target is not None: self.fitInView(target.sceneBoundingRect(), Qt.KeepAspectRatio)
 
     def _obj_at(self, pos):
         """What's under the mouse that stands for something (a symbol or a note), skipping the selection outline."""
@@ -198,7 +251,50 @@ class SheetView(QGraphicsView):
             self._eclick = (e.position(), bool(e.modifiers() & Qt.ShiftModifier))   # a line, maybe: picked on release if it wasn't a drag
         super().mousePressEvent(e)
 
+    @staticmethod
+    def red_cross_cursor():
+        """A thin red crosshair (with a white edge so it shows on black lines); the click point is its centre."""
+        from PySide6.QtGui import QPainter, QCursor
+        pm = QPixmap(41, 41); pm.fill(Qt.transparent); p = QPainter(pm); p.setRenderHint(QPainter.Antialiasing)
+        for col, w in (('white', 3.5), ('#e0263e', 1.5)):
+            p.setPen(QPen(QColor(col), w)); p.drawLine(20, 2, 20, 16); p.drawLine(20, 24, 20, 38); p.drawLine(2, 20, 16, 20); p.drawLine(24, 20, 38, 20)
+        p.end()
+        return QCursor(pm, 20, 20)
+
+    def set_hint(self, text, start=None):
+        """A bubble that follows the mouse with what to do next (None: gone). start: a scene point to draw a
+        line from, to the mouse (the first end of a measurement)."""
+        from PySide6.QtWidgets import QLabel
+        if getattr(self, '_hint', None) is None:
+            self._hint = QLabel(self.viewport()); self._hint.setAttribute(Qt.WA_TransparentForMouseEvents)
+            self._hint.setStyleSheet('QLabel{background:#e0263e;color:white;border-radius:8px;padding:5px 9px;font-size:13px;font-weight:600}')
+        if getattr(self, '_hint_line', None) is not None:
+            try: self.scene_.removeItem(self._hint_line)
+            except Exception: pass
+            self._hint_line = None
+        self._hint_from = start
+        if not text: self._hint.hide(); return
+        self._hint.setText(text); self._hint.adjustSize()
+        pos = self.viewport().mapFromGlobal(self.cursor().pos())
+        self._hint.move(pos.x() + 22, pos.y() + 18); self._hint.show(); self._hint.raise_()
+
+    def _follow_hint(self, e):
+        h = getattr(self, '_hint', None)
+        if h is None or not h.isVisible(): return
+        pt = e.position().toPoint(); h.move(pt.x() + 22, pt.y() + 18)
+        a = getattr(self, '_hint_from', None)
+        if a is not None:
+            b = self.mapToScene(pt)
+            dx, dy = abs(b.x() - a.x()), abs(b.y() - a.y())
+            if dy <= 0.15 * dx: b.setY(a.y())            # close to level or plumb: shown straight (and measured that way)
+            elif dx <= 0.15 * dy: b.setX(a.x())
+            if getattr(self, '_hint_line', None) is None or self._hint_line.scene() is not self.scene_:
+                pen = QPen(QColor('#e0263e')); pen.setCosmetic(True); pen.setWidth(2); pen.setStyle(Qt.DashLine)
+                self._hint_line = self.scene_.addLine(a.x(), a.y(), b.x(), b.y(), pen); self._hint_line.setZValue(10)
+            else: self._hint_line.setLine(a.x(), a.y(), b.x(), b.y())
+
     def mouseMoveEvent(self, e):
+        self._follow_hint(e)
         if getattr(self, '_pan', None) is not None:
             d = e.position() - self._pan; self._pan = e.position()
             self.horizontalScrollBar().setValue(int(self.horizontalScrollBar().value() - d.x()))

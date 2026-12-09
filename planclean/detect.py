@@ -1,5 +1,6 @@
 """Find builder symbols on a sheet by comparing against examples the user clicked once."""
 from __future__ import annotations
+import math
 import numpy as np, cv2
 from .vec import raster, polylines, draw_text
 
@@ -12,14 +13,26 @@ def symbol_image(paths, region, texts=()):
     img = img.astype(np.float32)
     return cv2.GaussianBlur(img, (0, 0), 1.2)
 
-def symbol_paths(paths, role):
+def symbol_paths(paths, role, tiny=frozenset()):
     """What a symbol can be drawn with: the electrical (and unsorted) pens, plus small solid dots whatever their
     pen (a pendant's black dot is often a fill the pens list calls a wall)."""
-    from .vec import is_filled, pen_key
+    from .vec import is_filled, pen_key, contours
+    # a sheet lettered in filled outlines (Koelbel): its symbols' letters are fills too (a switch's S), whatever pen
+    # the fill is listed as
+    lettered = [p for p in paths if is_filled(p) and pen_key(p) != 'fill #ffffff' and len(p['items']) >= 6
+                and 3 <= max(p['rect'].width, p['rect'].height) <= 12]
+    if sum(len(contours(p)) >= 2 for p in lettered[:400]) < 5: lettered = []
+    lettered = {id(p) for p in lettered}
+    # tiny: ids of the tiny strokes a drawing is made of on a sheet drawn that way (Koelbel; hatch.drawn_in_strokes):
+    # its letters (a switch's S) are symbols' too
     out = []
     for p in paths:
-        if role(p) in ('electrical', 'misc', 'opening'): out.append(p); continue
         r = p['rect']
+        if is_filled(p) and (pen_key(p) == 'fill #ffffff' or max(r.width, r.height) > 20): continue   # a room's background or a wall's fill, never a symbol
+        it = p['items']
+        if len(it) == 1 and it[0][0] == 'l' and not is_filled(p) and not 1.5 <= abs(it[0][1] - it[0][2]) <= 24 \
+                and id(p) not in tiny: continue   # a speck of a concrete or sand hatch, or a long line (a wall's edge): never a symbol
+        if role(p) in ('electrical', 'misc', 'opening') or id(p) in lettered: out.append(p); continue
         if is_filled(p) and pen_key(p) != 'fill #ffffff' and 1.5 < r.width < 10 and abs(r.width - r.height) < 0.25 * r.width:
             out.append(p)
     return out
@@ -53,11 +66,18 @@ def ring_centres(paths):
             if c is not None: out.append(c)
     return out
 
+# drawn any way round on the sheet: an exhaust fan's shaded quarters (American Legend) sit either way across, so its
+# picture is tried turned as well, whichever way round it was taught
+TURN_FREE = ('exhaust_fan',)
+
+def turns(ex):
+    return [0, 1, 2, 3] if ex.cls in TURN_FREE else ex.rotations
+
 def match_at_points(img, region, examples, points, threshold=0.8, search=2.0):
     """The best example match centred near each point (only matches of at least the threshold)."""
     out = []
     T = [(ex, np.ascontiguousarray(np.rot90(ex.image(), k))) for ex in distinct(examples) if float(ex.image().std()) >= 1.0
-         for k in ex.rotations]
+         for k in turns(ex)]
     for ax, ay in points:
         best = None
         for ex, t in T:
@@ -73,7 +93,7 @@ def match_at_points(img, region, examples, points, threshold=0.8, search=2.0):
         if best: out.append(best)
     return out
 
-def anchors(paths):
+def anchors(paths, tiny=frozenset()):
     """Candidate symbol centres: small circles, and compact glyph-like stroke groups."""
     out = []
     for p in paths:
@@ -88,7 +108,52 @@ def anchors(paths):
             out.append(('circle', (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2))     # a small solid dot (a pendant)
         elif len(p['items']) >= 4 and max(r.width, r.height) < 8 and min(r.width, r.height) > 2.5:
             out.append(('glyph', (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2))
+    # a sheet drawn in tiny strokes (Koelbel): a switch's S, a can's circle is a run of them joined end to end
+    out += [('glyph', x, y) for x, y, _ in stroke_glyphs(paths, tiny)]
     return out
+
+def stroke_glyphs(paths, tiny):
+    """On a sheet drawn in tiny strokes: each letter-sized run of them (a switch's S, a can's circle), as
+    (centre x, centre y, half its size)."""
+    return [((x0 + x1) / 2, (y0 + y1) / 2, max(x1 - x0, y1 - y0) / 2) for x0, y0, x1, y1 in stroke_glyph_boxes(paths, tiny)]
+
+def stroke_runs(paths, tiny):
+    """Each run of tiny strokes joined end to end, as a box (x0, y0, x1, y1), when it's 8 strokes or more."""
+    from .hatch import speck_groups
+    sp = [p for p in paths if id(p) in tiny]
+    return [(min(sp[i]['rect'].x0 for i in g), min(sp[i]['rect'].y0 for i in g), max(sp[i]['rect'].x1 for i in g),
+             max(sp[i]['rect'].y1 for i in g)) for g in (speck_groups(sp) if sp else []) if len(g) >= 8]
+
+def stroke_glyph_boxes(paths, tiny):
+    """The same runs as boxes (x0, y0, x1, y1): a switch's S lies along its stem, square to its wall."""
+    from .hatch import speck_groups
+    sp = [p for p in paths if id(p) in tiny]
+    boxes = []
+    for g in speck_groups(sp) if sp else []:
+        boxes.append([min(sp[i]['rect'].x0 for i in g), min(sp[i]['rect'].y0 for i in g),
+                      max(sp[i]['rect'].x1 for i in g), max(sp[i]['rect'].y1 for i in g), len(g)])
+    # a letter's strokes come in runs that don't meet (an S's two bowls, a few points apart): runs stacked that
+    # close are one, while it stays letter-sized
+    G = 4.0
+    boxes.sort(key=lambda b: b[1])
+    done = False
+    while not done:                   # (few runs: a sheet's letters and symbols, not its hatch)
+        done = True; out = []
+        for b in boxes:
+            for a in out[-40:]:
+                # (two runs each a whole letter already, an S beside an S in a gang, stay two)
+                if max(a[2] - a[0], a[3] - a[1]) >= 7.5 and max(b[2] - b[0], b[3] - b[1]) >= 7.5: continue
+                ov = min(a[2], b[2]) - max(a[0], b[0])    # stacked one over the other (a letter's parts)
+                oh = min(a[3], b[3]) - max(a[1], b[1])    # or side by side (an S written sideways, along a wall)
+                if ((ov >= 0.5 * min(a[2] - a[0], b[2] - b[0]) and a[1] - G <= b[3] and b[1] - G <= a[3]) or
+                        (oh >= 0.5 * min(a[3] - a[1], b[3] - b[1]) and a[0] - G <= b[2] and b[0] - G <= a[2])):
+                    u = [min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]), a[4] + b[4]]
+                    if max(u[2] - u[0], u[3] - u[1]) < 12:
+                        a[:] = u; done = False; break
+            else: out.append(b)
+        boxes = sorted(out, key=lambda b: b[1])
+    return [(x0, y0, x1, y1) for x0, y0, x1, y1, n in boxes
+            if n >= 4 and 2.5 < max(x1 - x0, y1 - y0) < 12.5]      # (an exhaust fan's inner curve: just over 12)
 
 def nearest_anchor(anc, x, y, maxd=8):
     best = None
@@ -128,7 +193,139 @@ def distinct(examples, same=0.92):
         if not dup: keep.append((ex, im))
     return [e for e, _ in keep]
 
-def classify(img, region, examples, anc, search=2.0, wall_bias=('wall_light', 'ceiling_light', 0.06), weak=0.0, weak_cls=()):
+def score_at(img, region, examples, cls, x, y, search=0.6, scan=False):
+    """The best match of a type's examples right at a spot (barely moved): (score, x, y, hw, hh) or None."""
+    best = None
+    for ex in distinct([e for e in examples if e.cls == cls and (scan or e.kind != 'scan')]):
+        t0 = ex.image()
+        if float(t0.std()) < 1.0: continue
+        for k in turns(ex):
+            t = np.ascontiguousarray(np.rot90(t0, k))
+            hx, hy = t.shape[1] / 2 / S, t.shape[0] / 2 / S
+            x0 = int(round((x - hx - search - region[0]) * S)); y0 = int(round((y - hy - search - region[1]) * S))
+            if x0 < 0 or y0 < 0: continue
+            win = img[y0:y0 + t.shape[0] + int(2 * search * S) + 1, x0:x0 + t.shape[1] + int(2 * search * S) + 1]
+            if win.shape[0] < t.shape[0] or win.shape[1] < t.shape[1]: continue
+            _, mx, _, loc = cv2.minMaxLoc(cv2.matchTemplate(win, t, cv2.TM_CCOEFF_NORMED))
+            if best is None or mx > best[0]:
+                best = (float(mx), region[0] + (x0 + loc[0]) / S + hx, region[1] + (y0 + loc[1]) / S + hy, hx, hy)
+    return best
+
+def gang_ends(img, region, examples, anc, hits, floor=0.3):
+    """A gang of switches (S's side by side a few points apart, each on its own stem) whose end S is crossed by
+    other lines (a revision triangle, a wire) matches less well and its match slides onto the S beside it: look
+    for it right where the gang's spacing puts it, on a letter found there."""
+    sw = [h for h in hits if h['cls'] in ('switch', 'dimmer')]
+    glyphs = [(x, y) for k, x, y in anc if k == 'glyph']
+    add = []
+    for a in sw:
+        for b in sw:
+            if b is a: continue
+            dx, dy = b['x'] - a['x'], b['y'] - a['y']; d = math.hypot(dx, dy)
+            if not (4.0 <= d <= 11.0) or min(abs(dx), abs(dy)) > 1.0: continue       # side by side, square to the sheet
+            px, py = a['x'] - dx, a['y'] - dy                                      # the next one past a, away from b
+            if any(math.hypot(h['x'] - px, h['y'] - py) < 0.6 * d for h in hits + add): continue
+            g = [(gx, gy) for gx, gy in glyphs if math.hypot(gx - px, gy - py) <= 0.45 * d]
+            if not g: continue
+            px, py = min(g, key=lambda q: math.hypot(q[0] - px, q[1] - py))         # (a gang's spacing isn't exact)
+            if math.hypot(px - a['x'], py - a['y']) < 4.0: continue
+            if abs((px - a['x']) * dy - (py - a['y']) * dx) / d > 1.2: continue      # in line with the gang
+            m = score_at(img, region, examples, a['cls'], px, py)
+            if m and m[0] >= floor and math.hypot(m[1] - px, m[2] - py) <= 1.0:
+                add.append(dict(cls=a['cls'], score=m[0], x=m[1], y=m[2], hw=m[3], hh=m[4], scores={a['cls']: round(m[0], 3)}))
+    return add
+
+def segment_rings(paths, tiny=frozenset()):
+    """Circles drawn as a ring of short straight strokes end to end (Koelbel's lights and outlets: each side its
+    own path): (x, y, r) of each."""
+    from collections import defaultdict
+    segs = []
+    for p in paths:
+        it = p['items']
+        if p['type'] != 's' or len(it) != 1 or it[0][0] != 'l' or id(p) in tiny: continue
+        a, b = it[0][1], it[0][2]
+        if 0.6 <= math.hypot(b.x - a.x, b.y - a.y) <= 4.5: segs.append(((a.x, a.y), (b.x, b.y)))
+    key = lambda q: (round(q[0] * 4), round(q[1] * 4))
+    at = defaultdict(list)
+    for k, (a, b) in enumerate(segs):
+        at[key(a)].append(k); at[key(b)].append(k)
+    seen, out = set(), []
+    for k in range(len(segs)):
+        if k in seen: continue
+        comp, todo = {k}, [k]
+        while todo and len(comp) <= 40:
+            j = todo.pop()
+            for q in segs[j]:
+                for i in at[key(q)]:
+                    if i not in comp: comp.add(i); todo.append(i)
+        seen |= comp
+        # (a light's ticks stick out of its ring: trim strokes with a loose end until only the loop is left)
+        cut = set()
+        while True:
+            deg = defaultdict(int)
+            for j in comp:
+                for q in segs[j]: deg[key(q)] += 1
+            spur = {j for j in comp if any(deg[key(q)] == 1 for q in segs[j])}
+            if not spur: break
+            comp -= spur; cut |= spur
+        if not 8 <= len(comp) <= 32: continue
+        if any(v != 2 for v in deg.values()): continue              # a closed loop, nothing branching off
+        xs = [q[0] for j in comp for q in segs[j]]; ys = [q[1] for j in comp for q in segs[j]]
+        w, h = max(xs) - min(xs), max(ys) - min(ys)
+        if 5 <= w <= 16 and abs(w - h) <= 0.12 * w:
+            cx, cy, r = (max(xs) + min(xs)) / 2, (max(ys) + min(ys)) / 2, w / 2
+            # its ticks: strokes straight out from the ring, pointing at its centre
+            ticks = 0
+            for j in cut:
+                (ax, ay), (bx, by) = segs[j]
+                da, db = math.hypot(ax - cx, ay - cy), math.hypot(bx - cx, by - cy)
+                (nx, ny), (fx, fy) = ((ax, ay), (bx, by)) if da < db else ((bx, by), (ax, ay))
+                L = math.hypot(fx - nx, fy - ny)
+                if abs(min(da, db) - r) <= 1.0 and L > 0 and ((fx - nx) * (nx - cx) + (fy - ny) * (ny - cy)) / (L * min(da, db)) > 0.94: ticks += 1
+            out.append((cx, cy, r, ticks))
+    return out
+
+def ring_symbols(img, region, examples, rings, hits, classes):
+    """At a drawn ring nothing was found at, the best of these types that still matches well enough there."""
+    add = []
+    for x, y, r, ticks in rings:
+        if any(math.hypot(h['x'] - x, h['y'] - y) < r + 2 for h in hits + add): continue
+        if ticks >= 4:          # a ring with four ticks round it is a light (on a wall, a wall light), whatever its size
+            add.append(dict(cls='ceiling_light', score=0.8, x=x, y=y, hw=r + 3, hh=r + 3, scores={})); continue
+        best = None
+        for c in classes:
+            thr = min([e.threshold for e in examples if e.cls == c] or [1.0])
+            m = score_at(img, region, examples, c, x, y, search=1.5, scan=True)
+            if m and m[0] >= thr and math.hypot(m[1] - x, m[2] - y) <= 2.5 and (best is None or m[0] > best[0]): best = m + (c,)
+        if best:
+            add.append(dict(cls=best[5], score=best[0], x=x, y=y, hw=best[3], hh=best[4], scores={best[5]: round(best[0], 3)}))
+    return add
+
+def wired_letters(img, region, examples, anc, hits, paths, floor=0.44):
+    """A switch's S crossed by a wire or a label matches less well. One that a wire runs right up to (a solid wire's
+    loose end at the letter) is a switch when it still looks like one."""
+    from collections import Counter
+    sw = [e for e in examples if e.cls == 'switch']
+    if not sw: return []
+    ends = Counter()
+    for p in paths:
+        if p['type'] != 's' or (p.get('width') or 0) < 0.3: continue
+        it = [i for i in p['items'] if i[0] in ('l', 'c')]
+        if not it: continue
+        for q in (it[0][1], it[-1][-1]): ends[(round(q.x, 1), round(q.y, 1))] += 1
+    free = [k for k, n in ends.items() if n == 1]
+    if not free: return []
+    F = np.array(free)
+    add = []
+    for k, x, y in anc:
+        if k != 'glyph' or any(math.hypot(h['x'] - x, h['y'] - y) < 6 for h in hits + add): continue
+        if not (np.hypot(F[:, 0] - x, F[:, 1] - y) <= 6.5).any(): continue
+        m = score_at(img, region, examples, "switch", x, y, search=2.5)
+        if m and m[0] >= floor:
+            add.append(dict(cls='switch', score=m[0], x=m[1], y=m[2], hw=m[3], hh=m[4], scores={'switch': round(m[0], 3)}))
+    return add
+
+def classify(img, region, examples, anc, search=2.0, wall_bias=('wall_light', 'ceiling_light', 0.06), weak=0.0, weak_cls=(), glyph_reach=0.0):
     """Return detections: dicts with cls, score, x, y (page pts), per-class scores.
     weak: at a circle or glyph, a weak_cls match this far under its threshold is returned too, marked 'weak'
     (a cluttered outlet: its GFI label can vouch for it)."""
@@ -136,7 +333,7 @@ def classify(img, region, examples, anc, search=2.0, wall_bias=('wall_light', 'c
     for ex in distinct(examples):
         t = ex.image()
         if float(t.std()) < 1.0: continue               # a blank picture (taught where nothing was drawn): it would match anything
-        for k in ex.rotations:
+        for k in turns(ex):
             T.append((ex, k, np.ascontiguousarray(np.rot90(t, k))))
     found = []
     def match_at(ax, ay, kind):
@@ -144,6 +341,7 @@ def classify(img, region, examples, anc, search=2.0, wall_bias=('wall_light', 'c
         for ex, k, t in T:
             if ex.kind != kind: continue
             m = max(ex.half, getattr(ex, 'half_y', 0) or ex.half) + search      # turned, a tall box is a wide one
+            if kind == 'glyph': m += glyph_reach     # a letter of tiny strokes is often found by one of its parts (an S's bowl)
             x0 = int(round((ax - m - region[0]) * S)); y0 = int(round((ay - m - region[1]) * S)); n = int(round(2 * m * S))
             if x0 < 0 or y0 < 0: continue
             win = img[y0:y0 + n, x0:x0 + n]
@@ -210,5 +408,8 @@ def classify(img, region, examples, anc, search=2.0, wall_bias=('wall_light', 'c
     found.sort(key=lambda h: -h['score'])
     keep = []
     for h in found:
-        if all((h['x'] - k['x']) ** 2 + (h['y'] - k['y']) ** 2 > 16 for k in keep): keep.append(h)
+        # (and one symbol found again from another of its anchors: a yin-yang's two halves, inside the first's box)
+        if all((h['x'] - k['x']) ** 2 + (h['y'] - k['y']) ** 2 > 16 and not (
+                h['cls'] == k['cls'] and abs(h['x'] - k['x']) < k.get('hw', 0) and abs(h['y'] - k['y']) < k.get('hh', 0))
+               for k in keep): keep.append(h)
     return keep

@@ -1,9 +1,9 @@
 """Plan Cleanup main window."""
 from __future__ import annotations
-import os, re, sys, math, traceback, tempfile
+import os, re, sys, json, math, traceback, tempfile
 from pathlib import Path
 import pymupdf
-from PySide6.QtCore import Qt, QThread, Signal, QObject, QPointF, QRectF, QTimer, QSize
+from PySide6.QtCore import Qt, QThread, Signal, QObject, QPointF, QRectF, QTimer, QSize, QEvent
 from PySide6.QtGui import QFont, QAction, QColor, QPixmap, QImage, QIcon, QKeySequence, QTransform
 from PySide6.QtWidgets import (QApplication, QMainWindow, QFileDialog, QListWidget, QListWidgetItem, QDockWidget,
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QComboBox, QTabWidget, QTableWidget, QTableWidgetItem,
@@ -32,6 +32,18 @@ TEACH_HELP = ('<b>Teaching symbols</b><br>'
               '• Click a line type to highlight it on the plan, and set what it is.<br>'
               '• Esc lets go of a selection.')
 
+def shown_version():
+    """The number to show. On the admin's own copy (run from git) the code's number is never bumped (publishing
+    numbers only the copy sent out), so show the last published one, marked as this Mac's newer copy."""
+    try:
+        import pc_update
+        if pc_update.from_source():
+            last = (pc_update.latest() or {}).get('version', '')
+            if last: return f'{max(__version__, last, key=pc_update._vt)}+'
+    except Exception: pass
+    return __version__
+
+
 def _trash_icon():
     from PySide6.QtGui import QPainter, QPen
     pm = QPixmap(36, 36); pm.fill(Qt.transparent); p = QPainter(pm); p.setRenderHint(QPainter.Antialiasing)
@@ -40,7 +52,7 @@ def _trash_icon():
     p.drawLine(10, 10, 12, 30); p.drawLine(12, 30, 24, 30); p.drawLine(24, 30, 26, 10)
     p.drawLine(15, 14, 15.5, 26); p.drawLine(21, 14, 20.5, 26); p.end()
     return QIcon(pm)
-from .sources import PdfSheet, DwgSheet
+from .sources import PdfSheet, DwgSheet, PX_PER_PT
 from .start import StartDialog, _big, DropOverlay, _plan_url, _plan_urls, BuilderSettingsDialog, OpenPlanDialog, BuildersPage, edit_builder_settings
 THUMB_W = 200
 AREA_TYPES = ['Electrical plan', 'Option', 'Exterior elevation', 'Interior elevation']
@@ -50,6 +62,7 @@ def area_name(it):
     """How an area is named in the In this plan list and on its green box: Pg. 46 - Main, Pg. 46 - Option,
     Pg. 12 - Exterior elevation (Modern)."""
     import re
+    if getattr(it, 'name', ''): return it.name          # renamed by the user
     where = re.sub(r'\bPage (\d+)', r'Pg. \1', it.label or '')
     what = (it.level or 'Electrical plan') if it.area_type == 'Electrical plan' else it.area_type
     if it.area_type == 'Option' and getattr(it, 'title', None): what = it.title       # its own name from the sheet
@@ -63,12 +76,47 @@ def _scale_k(text):
     k = round(12 * int(m.group(2)) / int(m.group(1)))
     return k if k in [v for _, v in SCALES] else 0
 
+def _parse_length(text):
+    """'12\'-0"', "12' 6", '150"', '12.5\'', '12' (feet) -> inches, or 0."""
+    t = text.strip().replace('’', "'").replace('”', '"').replace("''", '"')
+    m = re.fullmatch(r"(?:(\d+(?:\.\d+)?)\s*'\s*-?\s*)?(?:(\d+(?:\.\d+)?)\s*(?:(\d+)/(\d+))?\s*\"?)?", t)
+    if not t or not m: return 0
+    ft, inch, a, b = m.groups()
+    if ft is None and inch is not None and not t.endswith('"'): return float(inch) * 12      # a bare number: feet
+    v = float(ft or 0) * 12 + float(inch or 0) + (int(a) / int(b) if a and int(b) else 0)
+    return v
+
+def _scale_name(k):
+    """48 -> '1/4" = 1'-0"'; 157 -> '1" = 13'-1"'."""
+    n = next((n for n, x in SCALES if x == k), None)
+    if n: return n
+    ft, inch = divmod(round(k), 12)
+    return f'1" = {ft}\'-{inch}"'
+
 SCALES = [('1/4" = 1\'-0"', 48), ('1/8" = 1\'-0"', 96), ('3/16" = 1\'-0"', 64), ('3/8" = 1\'-0"', 32), ('1/2" = 1\'-0"', 24)]
+
+
+ALL_ELEVATIONS = 'All Elevations'     # an option that goes with every elevation (asked once, not at every save)
+
+
+def with_elevation(res, elev):
+    """A copy of an option whose sheet title ends with its elevation: 'OPT. BED 4 W/ BATH 3 (MODERN)'."""
+    import copy as _copy
+    out = _copy.copy(res); out.texts = [_copy.copy(t) for t in res.texts]
+    tag = f'({elev.strip().upper()})'
+    titles = [t for t in out.texts if t.kind == 'title']
+    if titles:
+        t = titles[0]; t.lines = list(t.lines)
+        if t.lines and not t.lines[-1].upper().endswith(tag): t.lines[-1] = f'{t.lines[-1]} {tag}'
+    else:
+        pts = [v for _, q, _ in res.lines for v in q]
+        if pts: out.texts.append(Text('title', [f'OPTION {tag}'], sum(v[0] for v in pts) / len(pts), min(v[1] for v in pts)))
+    return out
 
 
 def upright(res, item):
     """An elevation on a sideways sheet comes out of the cleanup sideways: turn it the way it reads on screen."""
-    if item.kind != 'pdf': return res
+    if item.kind != 'pdf' or res.stats.get('sheet_map'): return res     # cleaned from the sheet turned upright already
     try:
         with pymupdf.open(item.file) as d: rot = d[item.page].rotation
     except Exception: return res
@@ -126,6 +174,49 @@ def run_in_thread(parent, fn, on_done, title):
     w.failed.connect(lambda msg: QTimer.singleShot(0, dlg, lambda: err(msg)))
     parent._threads = getattr(parent, '_threads', []) + [(th, w)]
     th.start()
+
+class UpdateNotes:
+    """The What's new box of Publish Update, one draft for Stable and one for Everything. Claude keeps a running
+    list in update_notes.json (in the code); the admin's edits are kept on this Mac, and once a line is published
+    it isn't offered again. Every publish is kept in the history too."""
+    def __init__(self):
+        from planclean.profile import config_dir
+        self.f = config_dir() / 'update_notes.json'
+        try: self.d = json.loads(self.f.read_text())
+        except Exception: self.d = {}
+        try: self.repo = json.loads((Path(__file__).resolve().parents[2] / 'update_notes.json').read_text())
+        except Exception: self.repo = {}
+
+    def text(self, track):
+        mine = self.d.get('drafts', {}).get(track, '')
+        have = {l.strip().lstrip('-•* ').strip() for l in mine.splitlines()}
+        done = set(self.d.get('published', {}).get(track, [])) | set(self.d.get('offered', {}).get(track, []))
+        new = [l for l in self.repo.get(track, []) if l not in have and l not in done]
+        if new:          # offered once: deleting a line from the box keeps it gone
+            self.d.setdefault('offered', {}).setdefault(track, []).extend(new)
+            mine = (mine.rstrip() + '\n' if mine.strip() else '') + '\n'.join(f'- {l}' for l in new)
+            self.keep(track, mine)
+        return mine
+
+    def keep(self, track, txt):
+        self.d.setdefault('drafts', {})[track] = txt; self._save()
+
+    def published(self, track, txt, version):
+        import time
+        lines = [l.strip().lstrip('-•* ').strip() for l in txt.splitlines() if l.strip()]
+        # what went out went out on both tracks (Everything includes Stable's fixes): neither offers it again
+        for t in ('stable', 'everything'):
+            self.d.setdefault('published', {}).setdefault(t, []).extend(lines)
+            if t != track:
+                left = [l for l in self.d.get('drafts', {}).get(t, '').splitlines() if l.strip().lstrip('-•* ').strip() not in lines]
+                self.d.setdefault('drafts', {})[t] = '\n'.join(left)
+        self.d.setdefault('history', []).append({'version': version, 'track': track, 'when': time.strftime('%Y-%m-%d %H:%M'), 'notes': txt})
+        self.d['drafts'][track] = ''; self._save()
+
+    def _save(self):
+        try: self.f.parent.mkdir(parents=True, exist_ok=True); self.f.write_text(json.dumps(self.d, indent=1))
+        except Exception: pass
+
 
 class SettingsDialog(QDialog):
     def __init__(self, settings: Settings, parent=None):
@@ -233,7 +324,7 @@ class SettingsDialog(QDialog):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle(f'Plan Cleanup {__version__}')
+        self.setWindowTitle(f'Plan Cleanup {shown_version()}')
         self.settings = Settings.load()
         self.sheet = None; self.sheets = []; self.region = None; self.profile = None
         self.teacher = None; self.result: Result | None = None; self.dwg_doc = None; self._lib = None
@@ -241,7 +332,7 @@ class MainWindow(QMainWindow):
         QApplication.instance().installEventFilter(self)          # Space to move around works from anywhere in the window
         self.view.regionDrawn.connect(self.on_region); self.view.clicked.connect(self.on_teach_click); self.view.itemPicked.connect(self.on_pick)
         self.view.noteSelected.connect(lambda o: self.on_pick(o, ask=False)); self.view.noteEdit.connect(lambda o: (self.on_pick(o, ask=False), self.edit_note(o)))
-        self.view.emptyClicked.connect(self.on_line_click); self.view.rotateRequested.connect(lambda: self.rotate_pages([self.pages.currentRow()]))
+        self.view.emptyClicked.connect(self.on_line_click); self.view.rotateRequested.connect(self.ask_rotate)
         self.view.doneClicked.connect(lambda n: self.plan and n < len(self.plan.items) and self.open_item(n))
         self.view.exampleMoved.connect(self.example_moved); self.view.examplePicked.connect(self.example_picked)
         self.view.symbolMoved.connect(self.move_symbol); self.view.arrowKey.connect(self._arrow); self.view.exampleResized.connect(self.example_resized); self.view.exampleSized.connect(self.example_sized)
@@ -259,10 +350,13 @@ class MainWindow(QMainWindow):
                                     '#origbtn:hover{background:#edf3f7}'
                                     '#origbtn:checked{background:#4a90b8;border-color:#4a90b8;color:white}')
         self.orig_btn.toggled.connect(self._orig_toggled)
-        self.undo_btn = QPushButton('↶'); self.undo_btn.setObjectName('undobtn'); self.undo_btn.setToolTip('Undo  (⌘Z)')
+        from .icons import undo_icon
+        self.undo_btn = QPushButton(); self.undo_btn.setObjectName('undobtn'); self.undo_btn.setToolTip('Undo  (⌘Z)')
+        ic = undo_icon(22); ic.addPixmap(undo_icon(22, '#b8c2ca').pixmap(22, 22), QIcon.Disabled)
+        self.undo_btn.setIcon(ic); self.undo_btn.setIconSize(QSize(22, 22))
         self.undo_btn.setCursor(Qt.PointingHandCursor); self.undo_btn.clicked.connect(self.undo)
-        self.undo_btn.setStyleSheet('#undobtn{background:white;border:1px solid #c9d3db;border-radius:8px;padding:2px 12px;'
-                                    'font-size:22px;color:#1f2a33}#undobtn:hover{background:#edf3f7}#undobtn:disabled{color:#b8c2ca}')
+        self.undo_btn.setStyleSheet('#undobtn{background:white;border:1px solid #c9d3db;border-radius:8px;padding:2px 12px}'
+                                    '#undobtn:hover{background:#edf3f7}')
         corner = QWidget(); ch = QHBoxLayout(corner); ch.setContentsMargins(0, 0, 0, 0); ch.setSpacing(8)
         ch.addWidget(self.undo_btn); ch.addWidget(self.orig_btn); self._corner = corner
         self.undo_btn.setFixedHeight(self.orig_btn.sizeHint().height())
@@ -322,7 +416,7 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         act(m, 'Settings…', self.open_settings, QKeySequence.Preferences, QAction.NoRole)     # stays in File, also on a Mac
         act(m, 'Settings…', self.open_settings, None, QAction.PreferencesRole)                # the Mac's app menu (moved there, so not shown twice)
-        act(m, 'Quit', self.close, QKeySequence.Quit, QAction.QuitRole)
+        act(m, 'Quit', self.quit_app, QKeySequence.Quit, QAction.QuitRole)
         m = mb.addMenu('Edit')
         act(m, 'Undo', self.undo, QKeySequence.Undo, tip='Undo the last change in the review (Looks right, a symbol type, a delete)')
         m = mb.addMenu('View')
@@ -346,6 +440,16 @@ class MainWindow(QMainWindow):
         if not saved: a = self.recent_menu.addAction('(no saved plans yet)'); a.setEnabled(False); return
         for name, folder, _, builder in saved:
             a = self.recent_menu.addAction(f'{name}  ({builder})' if builder else name); a.triggered.connect(lambda *_, f=folder: self.open_plan(f))
+
+    def quit_app(self):
+        """Quit, even with a window like New plan open: close it first, then the app."""
+        from PySide6.QtWidgets import QApplication
+        from PySide6.QtCore import QTimer
+        for w in QApplication.topLevelWidgets():
+            if isinstance(w, QDialog) and w.isVisible(): w.reject()
+        def _close():
+            if self.close(): QApplication.instance().quit()     # (a window's own wait loop could hold the app open)
+        QTimer.singleShot(0, _close)
 
     def manage_builders(self):
         self._settings_tab = 2
@@ -383,12 +487,20 @@ class MainWindow(QMainWindow):
         self.pages.itemClicked.connect(lambda it: (self.result is not None or self.editing is not None or self.tabs.currentIndex() != 0)
                                        and self.on_page(self.pages.row(it)))
         side = QWidget(); sv = QVBoxLayout(side); sv.setContentsMargins(10, 10, 6, 10)
-        hdr = QLabel('<b>Sheets</b>'); hdr.setStyleSheet('font-size:15px'); sv.addWidget(hdr)
+        hdr = QLabel('<b>Sheets</b>'); hdr.setStyleSheet('font-size:15px')
+        xb = QToolButton(); xb.setText('✕'); xb.setFixedSize(22, 22); self.remove_pdf_btn = xb
+        xb.setToolTip('Remove the selected sheet\'s file from this plan (added by mistake). Areas already cleaned from it stay.')
+        xb.setStyleSheet('QToolButton{border:1px solid #c9d3db;border-radius:11px;background:white;color:#b5541c;font-weight:700;font-size:11px}'
+                         'QToolButton:hover{background:#fbeee6}')
+        xb.clicked.connect(lambda: self.remove_file_of(self.pages.currentRow()))
+        hr = QHBoxLayout(); hr.setContentsMargins(0, 0, 0, 0); hr.addWidget(hdr); hr.addStretch(1); hr.addWidget(xb); sv.addLayout(hr)
         sv.addWidget(self.pages, 3)
         hdr = QLabel('<b>Cleaned Up Plans</b>'); hdr.setStyleSheet('font-size:15px;margin-top:8px'); sv.addWidget(hdr)
         self.items = QListWidget(); self.items.setObjectName('planitems')
         self.items.itemClicked.connect(lambda it: it.data(Qt.UserRole) is not None and it.data(Qt.UserRole) != self.editing
                                        and self.open_item(it.data(Qt.UserRole)))
+        self.items.setContextMenuPolicy(Qt.CustomContextMenu); self.items.customContextMenuRequested.connect(self._items_menu)
+        self.items.itemDoubleClicked.connect(lambda it: it.data(Qt.UserRole) is not None and self.rename_item(it.data(Qt.UserRole)))
         sv.addWidget(self.items, 2)
         from PySide6.QtWidgets import QAbstractItemView
         self.items.setDragDropMode(QAbstractItemView.InternalMove)        # drag an area up or down to reorder
@@ -434,16 +546,32 @@ class MainWindow(QMainWindow):
         self.area_lbl = QLabel(''); self.area_lbl.setWordWrap(True); v.addWidget(self.area_lbl)
         grid = QGridLayout(); grid.setColumnStretch(1, 1); grid.setHorizontalSpacing(8)     # both dropdowns the same width
         grid.addWidget(QLabel('This is'), 0, 0)
-        self.mode_cb = QComboBox(); self.mode_cb.addItem('found automatically', 'auto'); self.mode_cb.addItem('a plan or option', 'plan')
-        self.mode_cb.addItem('an elevation', 'elevation')
+        self.mode_cb = QComboBox(); self.mode_cb.addItem('Found automatically', 'auto')
+        self.mode_cb.addItem('An electrical plan', 'plan'); self.mode_cb.addItem('An option', 'option')
+        self.mode_cb.addItem('A blank plan (no electrical)', 'blank'); self.mode_cb.addItem('An elevation', 'elevation')
         self.mode_cb.setToolTip('An elevation is recognised by its title (FRONT ELEVATION...). Pick it yourself if the title isn\'t in your box.')
         grid.addWidget(self.mode_cb, 0, 1)
         grid.addWidget(QLabel('Scale'), 1, 0)
         self.scale_area = QComboBox(); self.scale_area.addItem('From the sheet', 0)
         for n, k in SCALES: self.scale_area.addItem(n, k)
+        self.scale_area.addItem('Measure from a dimension…', -1)        # always last: starts Measure the Scale
+        self._scale_prev = 0
+        self.scale_area.activated.connect(self._scale_picked)
         self.scale_area.setToolTip('Read from the SCALE note inside your box. With no note there, the builder\'s usual scale is used. '
                                    'Pick one to set it for this area yourself.')
-        grid.addWidget(self.scale_area, 1, 1); v.addLayout(grid)
+        grid.addWidget(self.scale_area, 1, 1)
+        self.measure_btn = QPushButton('Measure the Scale…'); self.measure_btn.setStyleSheet('font-size:12px')
+        self.measure_btn.setToolTip('For sheets printed smaller than their scale says: click both ends of a dimension '
+                                    'on the plan and type its length, and the true scale is worked out.')
+        self.measure_btn.clicked.connect(self.start_measure); grid.addWidget(self.measure_btn, 2, 1, Qt.AlignLeft)
+        self.measure_btn.hide()                                          # shown with the printed-small warning; else in the Scale list
+        self.shrunk_lbl = QLabel(''); self.shrunk_lbl.setWordWrap(True); self.shrunk_lbl.hide()
+        self.shrunk_lbl.setStyleSheet('color:#b5541c;font-size:12px'); grid.addWidget(self.shrunk_lbl, 3, 0, 1, 2); v.addLayout(grid)
+        self.mode_cb.currentIndexChanged.connect(lambda _: self._check_shrunk())
+        self._mode_picked = False                 # This is picked by you (not guessed from the title)
+        self.mode_cb.activated.connect(lambda _: setattr(self, '_mode_picked', True))
+        self.scale_area.currentIndexChanged.connect(lambda _: self._check_shrunk())
+        for cb in (self.mode_cb, self.scale_area): cb.setStyleSheet('QComboBox{font-size:12px;padding:5px 22px 5px 8px}')
         self.clean_btn = _big('Clean up this area', primary=True); self.clean_btn.setEnabled(False)
         self.clean_btn.clicked.connect(self.clean_clicked); v.addWidget(self.clean_btn)
         self.prog = QWidget(); pv = QVBoxLayout(self.prog); pv.setContentsMargins(0, 8, 0, 0)
@@ -500,7 +628,8 @@ class MainWindow(QMainWindow):
         self.examples.setSelectionBehavior(QTableWidget.SelectRows)
         self.examples.setIconSize(QPixmap(56, 56).size()); sv.addWidget(self.examples, 1)
         self.teach_tabs.addTab(sym_w, 'Symbols'); self.teach_tabs.addTab(role_w, 'Lines && Layers')
-        self.teach_tabs.currentChanged.connect(lambda i: i == 0 and self.roles.clearSelection())   # leaving line types: stop highlighting
+        self.teach_tabs.currentChanged.connect(lambda i: i == 0 and self.roles.clearSelection())
+        self.teach_tabs.currentChanged.connect(lambda i: i == 1 and getattr(self, '_roles_stale', False) and self._fill_roles_now())   # leaving line types: stop highlighting
         v.addWidget(self.teach_tabs, 1)
         self.examples.cellClicked.connect(self.goto_example)
         self.examples.itemSelectionChanged.connect(lambda: self.view.select_ex_marker(
@@ -532,7 +661,7 @@ class MainWindow(QMainWindow):
     def about(self):
         team = self.settings.team_dir()
         QMessageBox.about(self, 'About Plan Cleanup',
-                          f'<b>Plan Cleanup {__version__}</b> ({self.build_info()})<br><br>'
+                          f'<b>Plan Cleanup {shown_version()}</b> ({self.build_info()})<br><br>'
                           f'{"Admin: teaches builders and publishes updates." if self.admin() else "Builders are set up by the admin."}<br>'
                           f'Team folder: {team if team else "not set (Settings ▸ General)"}<br><br>'
                           f'Last update check: {self._last_check()}<br><br>'
@@ -608,7 +737,7 @@ class MainWindow(QMainWindow):
         words = re.sub(r'[^A-Za-z0-9 ]+', '', what.toPlainText().strip().split('\n')[0])[:40].strip()
         folder = base / f'{time.strftime("%Y-%m-%d %H%M")} {who} - {words}'.strip(' -'); folder.mkdir(parents=True, exist_ok=True)
         info = {'what': what.toPlainText().strip(), 'expected': exp.toPlainText().strip(), 'from': who,
-                'when': time.strftime('%Y-%m-%d %H:%M'), 'version': __version__, 'build': self.build_info(),
+                'when': time.strftime('%Y-%m-%d %H:%M'), 'version': shown_version(), 'build': self.build_info(),
                 'computer': f'{platform.system()} {platform.release()}', 'admin': self.admin(), 'libraries': self._libs(),
                 'builder': self.profile.name if self.profile else '', 'plan': self.plan.name if self.plan else '',
                 'sheet': getattr(self.sheet, 'title', '') if self.sheet else '', 'box': list(self.region) if self.region else None}
@@ -655,16 +784,28 @@ class MainWindow(QMainWindow):
         if not (self.admin() and self.settings.team_dir()): return
         d = QDialog(self); d.setWindowTitle('Publish Update'); v = QVBoxLayout(d)
         v.addWidget(QLabel(f'<b>Send Plan Cleanup {pc_update.next_version()} to everyone on the team</b>'))
-        v.addWidget(QLabel('What\'s new (everyone sees this the next time they open the app):'))
+        from PySide6.QtWidgets import QRadioButton
+        stable_rb = QRadioButton('Stable: what everyone has now, plus fixes only'); stable_rb.setChecked(True)
+        all_rb = QRadioButton('Everything on this Mac, new features included')
+        for b in (stable_rb, all_rb): v.addWidget(b)
+        v.addWidget(QLabel('What\'s new (everyone sees this the next time they open the app). Kept for next time as you edit it:'))
         from PySide6.QtWidgets import QPlainTextEdit
         notes = QPlainTextEdit(); notes.setPlaceholderText('e.g. Wires that run under a room name now reach their light.'); v.addWidget(notes)
+        drafts = UpdateNotes()
+        track = lambda: 'stable' if stable_rb.isChecked() else 'everything'
+        shown = {'t': track()}; notes.setPlainText(drafts.text(shown['t']))
+        def swap():
+            drafts.keep(shown['t'], notes.toPlainText()); shown['t'] = track(); notes.setPlainText(drafts.text(shown['t']))
+        stable_rb.toggled.connect(lambda _on: swap())
+        notes.textChanged.connect(lambda: drafts.keep(shown['t'], notes.toPlainText()))
         bb = QDialogButtonBox(); go = bb.addButton('Publish', QDialogButtonBox.AcceptRole); go.setProperty('kind', 'primary')
         bb.addButton(QDialogButtonBox.Cancel); bb.accepted.connect(d.accept); bb.rejected.connect(d.reject); v.addWidget(bb)
         d.resize(520, 300)
         if d.exec() != QDialog.Accepted: return
-        try: info = pc_update.publish(notes.toPlainText())
+        try: info = pc_update.publish(notes.toPlainText(), stable=stable_rb.isChecked())
         except Exception as e: QMessageBox.critical(self, 'Publish Update', f'Could not publish:\n{e}'); return
-        QMessageBox.information(self, 'Publish Update', f'Published {info["version"]} ({info["stamp"]}).\n\n'
+        drafts.published(track(), notes.toPlainText(), info.get('version', ''))
+        QMessageBox.information(self, 'Publish Update', f'Published {info["version"]} ({"stable: fixes only" if stable_rb.isChecked() else "everything on this Mac"}).\n\n'
                                 'Once OneDrive has synced, anyone with Plan Cleanup open sees a bar saying an update is ready, and everyone else gets it the next time they open it.')
 
     def watch_updates(self):
@@ -737,6 +878,48 @@ class MainWindow(QMainWindow):
         if self._can_teach(): self.view.clear_overlay(); self.view.page_item and self.view.page_item.setOpacity(1.0); self.view.set_mode('teach')
         self.show_ex_markers()
         self.statusBar().showMessage('Click the centre of a builder symbol to teach it. Green boxes are ones already taught.')
+        QTimer.singleShot(0, self._offer_measure_first)
+
+    def _offer_measure_first(self):
+        """Teaching a builder whose sheets look printed small (a 24x36 sheet on letter paper): measure the true scale
+        first, so the symbols are learned at full size. Asked once per PDF."""
+        if not (self._can_teach() and self.profile) or self._print_factor() != 1.0: return
+        asked = self.__dict__.setdefault('_asked_shrunk', set())
+        if self.sheet.path in asked: return
+        r = self.sheet.page.rect
+        from planclean.vec import printed_small
+        try: found = printed_small(self.sheet.page)
+        except Exception: found = None
+        if found is None and max(r.width, r.height) / 72 * self.profile.inches_per_pt * 72 / 12 >= 50: return    # big enough for a house at its scale
+        asked.add(self.sheet.path)
+        W, H = sorted((r.width / 72, r.height / 72))
+        if found:                    # the sheet's own border has a standard sheet's shape: how much it was shrunk is known
+            f, (a, c) = found
+            b = QMessageBox(QMessageBox.Question, 'Sheets Printed Small',
+                            f'{self.profile.name}\'s sheets are {a}" × {c}" drawings shrunk onto {W:.1f}" × {H:.1f}" paper '
+                            f'({100 / f:.0f}% of full size), so the scale printed on them isn\'t true.\n\n'
+                            f'Scale them back up to {a}" × {c}" so symbols and sizes come out right?', parent=self)
+            use = b.addButton(f'Scale Up to {a}" × {c}"', QMessageBox.AcceptRole); go = b.addButton('Measure a Dimension', QMessageBox.ActionRole)
+            b.addButton('Not Now', QMessageBox.RejectRole); b.setDefaultButton(use); b.exec()
+            if b.clickedButton() is use:
+                self.profile.print_factor = round(f, 4); self.save_profile(); self.teacher = None
+                self._show_sheet_scale(); self._check_shrunk()
+                self.statusBar().showMessage(f'{self.profile.name}\'s sheets are read at full size ({100 / f:.0f}% prints).', 8000)
+            elif b.clickedButton() is go: self._measure_keep_default = True; self.start_measure()
+            return
+        f = 1 / min(W / 24, H / 36)                                   # a 24x36 (ARCH D) sheet shrunk to fit this paper
+        b = QMessageBox(QMessageBox.Question, 'Sheets Printed Small',
+                        f'These sheets look printed smaller than full size, perhaps a 24" × 36" sheet shrunk onto {W:.1f}" × {H:.1f}" paper '
+                        f'(to {100 / f:.0f}%).\n\nBefore teaching symbols, measure one dimension so the app reads {self.profile.name}\'s sheets '
+                        'at their true size. Short dimensions are fine: your clicks snap to its tick marks.', parent=self)
+        go = b.addButton('Measure a Dimension', QMessageBox.AcceptRole); arch = b.addButton('Guess 24" × 36"', QMessageBox.ActionRole)
+        b.addButton('Not Now', QMessageBox.RejectRole); b.setDefaultButton(go)
+        b.exec()
+        if b.clickedButton() is arch:
+            self.profile.print_factor = round(f, 3); self.save_profile(); self.teacher = None
+            self._show_sheet_scale(); self._check_shrunk()
+            self.statusBar().showMessage(f'{self.profile.name}\'s sheets are read at full size ({100 / f:.0f}% prints). Change it any time with Measure the Scale.', 8000)
+        elif b.clickedButton() is go: self._measure_keep_default = True; self.start_measure()
 
     def _can_teach(self):
         return bool(self.sheet is not None and getattr(self.sheet, 'kind', '') == 'pdf' and getattr(self.sheet, 'page', None) is not None)
@@ -770,7 +953,7 @@ class MainWindow(QMainWindow):
                                'To get rid of an extra line or arrow, click it on the plan and press Delete.'))
         # what the area is, on one line: Electrical plan · Main (· which elevation, when the plan has more than one)
         row = QHBoxLayout()
-        self.area_type = QComboBox(); self.area_type.addItems(AREA_TYPES); self.area_type.setToolTip('What this area is on the master template'); row.addWidget(self.area_type, 3)
+        self.area_type = QComboBox(); self.area_type.addItems(AREA_TYPES[:1] + ['Blank plan'] + AREA_TYPES[1:]); self.area_type.setToolTip('What this area is on the master template'); row.addWidget(self.area_type, 3)
         for cb in (self.area_type,):
             cb.setStyleSheet('QComboBox{font-size:12px;padding:5px 22px 5px 8px}')
         self.area_type.activated.connect(self.area_type_changed)
@@ -782,10 +965,13 @@ class MainWindow(QMainWindow):
         for cb in (self.level_cb, self.elev_cb if hasattr(self, 'elev_cb') else None):
             if cb is not None: cb.setStyleSheet('QComboBox{font-size:12px;padding:5px 22px 5px 8px}')
         self.for_lbl = QLabel('')
-        self.elev_cb = QComboBox(); self.elev_cb.setToolTip('Which elevation\'s box it goes in on the master template. '
-                     'Include the elevation name in your box and it\'s picked for you.'); row.addWidget(self.elev_cb, 2); v.addLayout(row)
+        self.elev_cb = QComboBox(); self.elev_cb.setToolTip('Which elevation it goes with on the master template. It\'s set from the PDF\'s '
+                     'elevation (right-click a sheet: Set Elevation of This PDF), or from an elevation name inside your box. '
+                     'Not set: a plan goes in the first empty elevation box.')
+        v.addLayout(row); v.addWidget(self.elev_cb)
         self.elev_cb.setStyleSheet('QComboBox{font-size:12px;padding:5px 22px 5px 8px}')
-        self.area_type.currentTextChanged.connect(lambda t: self.level_cb.setVisible(t == 'Electrical plan'))
+        self.area_type.currentTextChanged.connect(lambda t: self.level_cb.setVisible(t in ('Electrical plan', 'Blank plan')))
+        self.area_type.currentTextChanged.connect(lambda t: hasattr(self, 'copy_btn') and self.copy_btn.setVisible(t == 'Blank plan'))
         self.summary = QLabel(''); self.summary.setWordWrap(True); v.addWidget(self.summary)
         self.summary.setProperty('kind', 'muted')
         self.show_removed = QCheckBox('Show what was removed (faded red)'); self.show_removed.toggled.connect(self.draw_result); self.show_removed.hide()   # state only: View ▸ Show what was removed (X)
@@ -817,8 +1003,20 @@ class MainWindow(QMainWindow):
         self.heights_btn = QPushButton('Ceiling Heights'); self.heights_btn.clicked.connect(self.heights_from_sheet)
         self.heights_btn.setToolTip('Finds the floor plan sheet that matches this area and copies its ceiling heights across')
         grid.addWidget(self.heights_btn, 1, 0)
+        self.rooms_btn = QPushButton('Room Names'); self.rooms_btn.clicked.connect(lambda: self.rooms_from_sheet())
+        self.rooms_btn.setToolTip('Finds the floor plan sheet that matches this area and copies its room names across '
+                                  '(for a ceiling plan, which has none)')
+        grid.addWidget(self.rooms_btn, 2, 0)
+        self.fixtures_btn = QPushButton('Fixtures'); self.fixtures_btn.clicked.connect(self.fixtures_from_sheet)
+        self.fixtures_btn.setToolTip('Finds the floor plan sheet that matches this area and copies its toilets, sinks, counters, tubs, '
+                                     'showers and stairs across (for a sheet that leaves them off)')
+        grid.addWidget(self.fixtures_btn, 2, 1)
+        self.copy_btn = QPushButton('Copy Electrical From…'); self.copy_btn.clicked.connect(self.copy_electrical_from); self.copy_btn.hide()
+        self.copy_btn.setToolTip('For a blank plan: copies the symbols, wires and notes from a cleaned plan of the same house and level '
+                                 '(another elevation), lined up by the walls')
+        grid.addWidget(self.copy_btn, 3, 0, 1, 2)
         for b in (self.sym_btn, self.note_btn, self.flag_btn): b.setCheckable(True)
-        for b in (self.sym_btn, self.note_btn, self.flag_btn, self.heights_btn): b.setProperty('round', True)
+        for b in (self.sym_btn, self.note_btn, self.flag_btn, self.heights_btn, self.rooms_btn, self.fixtures_btn, self.copy_btn): b.setProperty('round', True)
         self.view.modeChanged.connect(lambda m: [b.setChecked(m == 'place' and getattr(self, '_placing', '') == k)
                                                  for k, b in (('symbol', self.sym_btn), ('note', self.note_btn), ('flag', self.flag_btn))])
         v.addLayout(grid)
@@ -890,6 +1088,12 @@ class MainWindow(QMainWindow):
         if d.open_folder: self.open_plan(d.open_folder); return
         self.plan = Plan.create(d.plan_name.text().strip(), d.builder_name(), d.paths)
         self.plan.project = d.project.text().strip(); self.plan.elevations = [e.strip() for e in d.elevations.text().split(',') if e.strip()]
+        from planclean.plan import elevation_name
+        for f, e in d.file_elevations().items():         # set beside each PDF in the New Plan window
+            e = elevation_name(e, self.plan.elevations)
+            if not e: continue
+            if e not in self.plan.elevations: self.plan.elevations.append(e)
+            self.plan.file_elevations[f] = e
         self.plan.save()
         self.set_builder(d.builder_name())
         self.load(d.paths, d.sheet_index); self.fill_items()
@@ -904,13 +1108,38 @@ class MainWindow(QMainWindow):
         try: plan = Plan.load(folder)
         except Exception as e: QMessageBox.warning(self, 'Open plan', f'Could not open that plan:\n{e}'); return
         missing = [f for f in plan.files if not Path(f).exists()]
-        if missing:
-            QMessageBox.warning(self, 'Files moved', 'These files aren\'t where they were, so their sheets aren\'t shown. '
-                                'The areas you already cleaned are still in the plan.\n\n' + '\n'.join(missing) +
-                                '\n\nUse Add files… to add them again from their new place.')
+        if missing: self._find_moved(plan, missing)
         self.plan = plan
         if plan.builder and plan.builder in self.settings.list_profiles(): self.set_builder(plan.builder)
         self.load([f for f in plan.files if Path(f).exists()]); self.fill_items()
+
+    def _find_moved(self, plan, missing):
+        """A builder's PDF was moved or renamed: let the user point to where it is now. Other missing files
+        that sit in that same new folder under their old names are found with it."""
+        moved = {}
+        for f in missing:
+            if f in moved: continue
+            box = QDialog(self); box.setWindowTitle('File Moved'); v = QVBoxLayout(box)
+            msg = QLabel(f'<b>This file isn\'t where it was:</b><br>{Path(f).name}<br><span style="color:#777">{Path(f).parent}</span>'
+                         '<br><br>The areas you already cleaned are still in the plan. Find the file to show its sheets again.')
+            msg.setWordWrap(True); msg.setMinimumWidth(460); msg.setTextInteractionFlags(Qt.TextSelectableByMouse); v.addWidget(msg)
+            bb = QDialogButtonBox(); find = bb.addButton('Find File…', QDialogButtonBox.AcceptRole); find.setProperty('kind', 'primary')
+            bb.addButton('Skip', QDialogButtonBox.RejectRole); bb.accepted.connect(box.accept); bb.rejected.connect(box.reject); v.addWidget(bb)
+            if box.exec() != QDialog.Accepted: continue
+            ext = Path(f).suffix.lower() or '.pdf'
+            new, _ = QFileDialog.getOpenFileName(self, f'Where is {Path(f).name} now?', '', f'Plans (*{ext} *.pdf *.dwg)')
+            if not new: continue
+            moved[f] = new
+            for g in missing:                       # the rest of the plan's files often moved with it
+                cand = Path(new).parent / Path(g).name
+                if g not in moved and cand.exists(): moved[g] = str(cand)
+        if not moved: return
+        plan.files = [moved.get(f, f) for f in plan.files]
+        for it in plan.items:
+            if it.file in moved: it.file = moved[it.file]
+        plan.file_elevations = {moved.get(f, f): e for f, e in plan.file_elevations.items()}
+        try: plan.save()
+        except Exception: pass
 
     def add_files(self):
         if not self.plan: self.new_cleanup(); return
@@ -922,6 +1151,7 @@ class MainWindow(QMainWindow):
         if not fs: return
         self.plan.add_files(fs); keep = self.pages.currentRow()
         self.load([f for f in self.plan.files if Path(f).exists()], max(keep, 0))
+        if len(self.plan.files) > 1: self.ask_file_elevations([f for f in fs if f in self.plan.files])
 
     def edit_names(self):
         if not self.plan: return
@@ -966,7 +1196,7 @@ class MainWindow(QMainWindow):
         t = self.settings.master_template
         self.tpl_lbl.setText(f'Template: {Path(t).name} (change it in Settings)' if t else 'Template: none, set one in Settings')
         self.save_btn.setEnabled(True); self._mark_where()
-        self.setWindowTitle(f'Plan Cleanup {__version__} — {self.plan.name}'); self.update_info()
+        self.setWindowTitle(f'Plan Cleanup {shown_version()} — {self.plan.name}'); self.update_info()
 
     def _sheet_index(self, file, page):
         for i, sh in enumerate(self.sheets):
@@ -975,29 +1205,52 @@ class MainWindow(QMainWindow):
 
     def add_to_plan(self):
         if not (self.result and self.sheet): return
+        self._dirty = False
         if not self.plan:
             self.plan = Plan.create(Path(self.file_name).stem or 'Plan', self.profile.name if self.profile else '',
                                     sorted({sh.path for sh in self.sheets}))
+        if self.editing is None:
+            # the same box cleaned again (to fix it up, say) replaces the area already in the plan: two copies of it
+            # would both go in the drawing, the first with its labels where they started
+            def overlap(a, b):
+                w = min(a[2], b[2]) - max(a[0], b[0]); h = min(a[3], b[3]) - max(a[1], b[1])
+                if w <= 0 or h <= 0: return 0.0
+                return w * h / max(1e-6, min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1])))
+            same = [k for k, it in enumerate(self.plan.items) if it.file == self.sheet.path and it.kind == self.sheet.kind
+                    and it.page == getattr(self.sheet, 'index', 0) and self.region and overlap(tuple(it.region), tuple(self.region)) >= 0.7]
+            if same:
+                k = same[-1]
+                r = QMessageBox.question(self, 'Add to plan', f'Area {k + 1} ({area_name(self.plan.items[k])}) is this same box, already in the plan.\n\n'
+                                         'Replace it with this one? (No adds this as another area: both go in the drawing.)',
+                                         QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel, QMessageBox.Yes)
+                if r == QMessageBox.Cancel: self._dirty = True; return
+                if r == QMessageBox.Yes: self.editing = k
         if self.editing is not None and self.editing < len(self.plan.items):
             self.plan.replace(self.editing, self.result, self.region); n = self.editing
-            self.plan.items[n].area_type = self.area_type.currentText(); self.plan.items[n].elevation = self.elev_cb.currentData() or ''
+            self.plan.items[n].area_type = self._area_type(); self.plan.items[n].elevation = self.elev_cb.currentData() or ''
             self.plan.items[n].level = self.level_cb.currentData() or ''; self.plan.save()
             msg = f'Updated area {n + 1} in the plan.'
         else:
             if self.profile and self.result.stats.get('kind') != 'elevation':
                 self.profile.learn_turns(self.result.symbols); self._save_quietly()   # the turns you fixed: next time it knows
             lab = getattr(self.sheet, 'label', self.sheet.title)
-            self.plan.add(self.result, self.sheet.path, getattr(self.sheet, 'index', 0), self.sheet.kind, self.region, lab, self.area_type.currentText(),
+            self.plan.add(self.result, self.sheet.path, getattr(self.sheet, 'index', 0), self.sheet.kind, self.region, lab, self._area_type(),
                           self.elev_cb.currentData() or '', self.level_cb.currentData() if not is_elev(self.area_type.currentText()) else '')
             msg = f'Added to the plan ({len(self.plan.items)} area{"s" if len(self.plan.items) != 1 else ""}). Box the next area, or Export DWGs when you\'re done.'
         self.editing = None; self.fill_items(); self.redraw_box(); self.statusBar().showMessage(msg, 8000)
         QTimer.singleShot(0, self.view.fit)            # back out to the whole page for the next box
 
     def open_item(self, i):
+        self._keep_changes()
         it = self.plan.items[i]; si = self._sheet_index(it.file, it.page)
         if it.kind == 'pdf' and not self.profile: QMessageBox.information(self, 'Redo area', 'Choose the builder first (New plan).'); return
         if si < 0:
-            QMessageBox.information(self, 'Redo area', f'The file this area came from isn\'t in the plan any more:\n{it.file}\n\nUse Add files… to add it again.'); return
+            if not Path(it.file).exists():
+                self._find_moved(self.plan, [it.file]); keep = self.pages.currentRow()
+                self.load([f for f in self.plan.files if Path(f).exists()], max(keep, 0)); self.fill_items()
+                it = self.plan.items[i]; si = self._sheet_index(it.file, it.page)
+            if si < 0:
+                QMessageBox.information(self, 'Redo area', f'The file this area came from isn\'t in the plan any more:\n{it.file}\n\nUse Add files… to add it again.'); return
         self.pages.setCurrentRow(si); self.on_page(si)
         self.region = tuple(it.region); self.editing = i
         self.view.show_done([])                 # just this cleaned area, fit to the window: no boxes
@@ -1102,12 +1355,41 @@ class MainWindow(QMainWindow):
                 self.dwg_doc = dwgin.open_drawing(dxf)
                 sh = DwgSheet(self.dwg_doc, Path(f).name); sh.path = f; sh.label = Path(f).stem; self.sheets.append(sh)
         self.file_name = Path(files[0]).name if files else ''
-        self.setWindowTitle(f'Plan Cleanup {__version__} — {self.plan.name if self.plan else self.file_name}')
+        self.setWindowTitle(f'Plan Cleanup {shown_version()} — {self.plan.name if self.plan else self.file_name}')
         for sh in self.sheets:
             it = QListWidgetItem(sh.label); it.setSizeHint(QSize(160, 34)); self.pages.addItem(it)
+        self._label_sheets()
         self.pages.blockSignals(False)
         if self.sheets: self.pages.setCurrentRow(min(index, len(self.sheets) - 1)); self.pages.setFocus()
         else: self.view.clear_overlay(); self.update_info()
+
+    def _label_sheets(self):
+        """Each sheet by its own name only (the elevation shows in step 2, not on every page)."""
+        for i, sh in enumerate(self.sheets):
+            it = self.pages.item(i)
+            if it is not None: it.setText(sh.label)
+
+    def _items_menu(self, pos):
+        w = self.items.itemAt(pos)
+        if not w or w.data(Qt.UserRole) is None or not self.plan: return
+        i = w.data(Qt.UserRole); m = QMenu(self)
+        m.addAction('Rename…', lambda: self.rename_item(i))
+        if getattr(self.plan.items[i], 'name', ''):
+            m.addAction('Use Original Name', lambda: self._set_item_name(i, ''))
+        m.exec(self.items.mapToGlobal(pos))
+
+    def rename_item(self, i):
+        """Give an area your own name in the Cleaned Up Plans list (just for organizing; exports are unchanged)."""
+        from PySide6.QtWidgets import QInputDialog
+        it = self.plan.items[i]
+        txt, ok = QInputDialog.getText(self, 'Rename', 'Name in the list (leave empty for the original name):', text=area_name(it))
+        if ok: self._set_item_name(i, txt.strip())
+
+    def _set_item_name(self, i, txt):
+        it = self.plan.items[i]
+        it.name = ''
+        it.name = '' if txt == area_name(it) else txt
+        self.plan.save(); self.fill_items()
 
     def _pages_menu(self, pos):
         row = self.pages.indexAt(pos).row()
@@ -1116,7 +1398,104 @@ class MainWindow(QMainWindow):
         m.addAction('Rotate This Page', lambda: self.rotate_pages([row]))
         same = [i for i, sh in enumerate(self.sheets) if getattr(sh, 'path', None) == self.sheets[row].path]
         m.addAction('Rotate All Pages', lambda: self.rotate_pages(same))
+        if self.plan:
+            if len(self.plan.files) > 1:
+                m.addSeparator(); m.addAction('Set Elevation of This PDF…', lambda: self.ask_file_elevations([self.sheets[row].path]))
+        m.addSeparator(); m.addAction('Remove This PDF from the Plan…', lambda: self.remove_file_of(row))
         m.exec(self.pages.mapToGlobal(pos))
+
+    def remove_file_of(self, row):
+        """Take the file a sheet came from out of the plan: a PDF added by mistake. Its sheets leave the list; areas
+        already cleaned from it stay in Cleaned Up Plans (exports don't need the file)."""
+        if row < 0 or row >= len(self.sheets): QMessageBox.information(self, 'Remove file', 'Click a sheet of the file to remove first.'); return
+        f = getattr(self.sheets[row], 'path', None)
+        if not f: return
+        files = self.plan.files if self.plan else list(dict.fromkeys(getattr(sh, 'path', '') for sh in self.sheets))
+        n = sum(1 for it in self.plan.items if it.file == f) if self.plan else 0
+        msg = f'Remove {Path(f).name} from this plan?\n\nIts sheets leave the list. The file itself isn\'t deleted, and you can add it again with Add Files.'
+        if n: msg += f'\n\nThe {n} area{"s" if n != 1 else ""} already cleaned from it stay{"" if n != 1 else "s"} in Cleaned Up Plans.'
+        if self.result is not None and self.editing is None: msg += '\n\nThe area you just cleaned isn\'t in the plan yet: it will be cleared.'
+        if QMessageBox.question(self, 'Remove file', msg, QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes: return
+        keep_sheet = self.sheet if self.sheet is not None and getattr(self.sheet, 'path', None) != f else None
+        if self.plan: self.plan.remove_file(f)
+        rest = [x for x in files if x != f and Path(x).exists()]
+        self.load(rest, 0)
+        if keep_sheet is not None:
+            i = self._sheet_index(keep_sheet.path, getattr(keep_sheet, 'index', 0))
+            if i >= 0: self.pages.setCurrentRow(i)
+        if self.plan: self.fill_items()
+        self.statusBar().showMessage(f'Removed {Path(f).name} from the plan.', 6000)
+
+    def _guess_file_elevation(self, f):
+        return ''          # never guessed from the file name
+
+    def _page_key(self, sh):
+        return f'{getattr(sh, "path", "")}#{getattr(sh, "index", 0)}'
+
+    def page_elevation(self, sh):
+        """The elevation a sheet is for: set on the page, else on its PDF, else read from the sheet's title ('' = none)."""
+        if not self.plan or sh is None: return ''
+        fe = self.plan.file_elevations
+        e = fe.get(self._page_key(sh)) or fe.get(getattr(sh, 'path', ''), '')
+        if e or sh.kind != 'pdf': return e if e != '-' else ''
+        from planclean.plan import guess_page_elevation
+        try: return guess_page_elevation(sh.page.get_text(), self.plan.elevations)
+        except Exception: return ''
+
+    def ask_file_elevations(self, files=None):
+        """Which elevation each of the plan's PDFs is for: every area cleaned from it (options too) goes with that elevation."""
+        if not self.plan: return
+        files = [f for f in (files or self.plan.files) if Path(f).suffix.lower() != '.dwg']
+        if not files: return
+        d = QDialog(self); d.setWindowTitle('Elevation of Each PDF'); v = QVBoxLayout(d)
+        v.addWidget(QLabel('<b>Which elevation is each PDF for?</b><br>Everything you clean from a PDF, options too, goes with its '
+                           'elevation on the DWG. Pick one, type a new name, or leave it blank if a PDF has every elevation.'))
+        v.itemAt(v.count() - 1).widget().setWordWrap(True); d.setMinimumWidth(480)
+        from PySide6.QtWidgets import QFormLayout
+        form = QFormLayout(); combos = {}
+        for f in files:
+            cb = QComboBox(); cb.setEditable(True); cb.addItem('')
+            for n in self.plan.elevations: cb.addItem(n)
+            cur = self.plan.file_elevations.get(f) or self._guess_file_elevation(f)
+            cb.setCurrentText(cur); cb.setMinimumWidth(200); combos[f] = cb
+            form.addRow(Path(f).name, cb)
+        v.addLayout(form)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel); bb.accepted.connect(d.accept); bb.rejected.connect(d.reject); v.addWidget(bb)
+        if d.exec() != QDialog.Accepted: return
+        import re
+        for f, cb in combos.items():
+            n = cb.currentText().strip()
+            from planclean.plan import elevation_name
+            n = elevation_name(n, self.plan.elevations)            # 'A' is saved as Elevation A
+            if n and n.upper() not in [e.upper() for e in self.plan.elevations]: self.plan.elevations.append(n)
+            n = next((e for e in self.plan.elevations if e.upper() == n.upper()), n)
+            if n: self.plan.file_elevations[f] = n
+            else: self.plan.file_elevations.pop(f, None)
+            for it in self.plan.items:                     # areas already cleaned from it go with it too
+                if it.file == f and not is_elev(it.area_type): it.elevation = n
+        self.plan.save(); keep = self.pages.currentRow()
+        if self.result is None: self.load([f for f in self.plan.files if Path(f).exists()], max(keep, 0))
+        else: self._label_sheets()
+        self.fill_items()
+
+    def ask_rotate(self):
+        """The rotate button: this page or every page of its PDF, and which way."""
+        row = self.pages.currentRow()
+        if not (0 <= row < len(self.sheets)) or self.sheets[row].kind != 'pdf': return
+        from PySide6.QtWidgets import QRadioButton
+        d = QDialog(self); d.setWindowTitle('Rotate'); v = QVBoxLayout(d)
+        v.addWidget(QLabel('<b>Turn the sheet the right way up</b>'))
+        one = QRadioButton('This page'); one.setChecked(True)
+        same = [i for i, sh in enumerate(self.sheets) if getattr(sh, 'path', None) == self.sheets[row].path]
+        every = QRadioButton(f'All {len(same)} pages of this PDF'); v.addWidget(one); v.addWidget(every)
+        every.setVisible(len(same) > 1)
+        h = QHBoxLayout(); pick = {}
+        for txt, q in (('↺ Left', 270), ('↻ Right', 90), ('Upside Down', 180)):
+            b = QPushButton(txt); b.setProperty('round', True); b.clicked.connect(lambda _=False, q=q: (pick.update(q=q), d.accept())); h.addWidget(b)
+        v.addLayout(h)
+        bb = QDialogButtonBox(QDialogButtonBox.Cancel); bb.rejected.connect(d.reject); v.addWidget(bb)
+        if d.exec() != QDialog.Accepted or 'q' not in pick: return
+        self.rotate_pages(same if every.isChecked() else [row], pick['q'])
 
     def rotate_pages(self, rows, quarter=90):
         """Turn sideways pages the right way up. The builder's own file isn't touched: the plan keeps a turned copy
@@ -1134,6 +1513,9 @@ class MainWindow(QMainWindow):
             for r in rows:
                 pg = d[self.sheets[r].index]; pg.set_rotation((pg.rotation + quarter) % 360)
             data = d.tobytes(garbage=0); d.close()
+            for dd in (self.__dict__.pop('_ex_docs', None) or {}).values():     # the Teach list's pictures too
+                try: dd and dd.close()
+                except Exception: pass
             for sh in self.sheets:                       # let go of the open file before it's replaced
                 if getattr(sh, 'path', None) in (src, str(dest)):
                     try: sh.doc.close()
@@ -1146,23 +1528,57 @@ class MainWindow(QMainWindow):
             self.plan.files = [str(dest) if f == src else f for f in self.plan.files]
             for it in self.plan.items:
                 if it.file == src: it.file = str(dest)
+            if src in self.plan.file_elevations: self.plan.file_elevations[str(dest)] = self.plan.file_elevations.pop(src)
             self.plan.save()
         self.load(files, keep); self.fill_items()
         self.statusBar().showMessage('Rotated. The builder\'s original file is unchanged.', 5000)
 
+    def _keep_changes(self):
+        """Moving on from an area: what you changed in it (a room name or height moved, a symbol fixed) isn't lost.
+        One reopened from the plan is updated there; a new one not yet added is offered to the plan."""
+        if self.result is None or not getattr(self, '_dirty', False): return
+        self._dirty = False
+        if self.editing is not None and self.plan and self.editing < len(self.plan.items):
+            self.plan.replace(self.editing, self.result, self.region)
+            self.statusBar().showMessage(f'Your changes to area {self.editing + 1} were saved in the plan.', 6000)
+        elif self.editing is None and QMessageBox.question(
+                self, 'Add to plan', 'The area you were reviewing isn\'t in the plan yet. Add it to the plan now, with your changes?',
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) == QMessageBox.Yes:
+            self.add_to_plan()
+
     def on_page(self, i):
         if i < 0 or i >= len(self.sheets): return
+        self._keep_changes()
         self.sheet = self.sheets[i]; self.region = None; self.result = None; self.teacher = None; self.editing = None
-        self._hide_orig_btn(); self.view.set_sheet(self.sheet.pixmap()); self.view.set_mode('box')
+        self._hide_orig_btn(); self.view.detail_renderer = getattr(self.sheet, 'render_clip', None); self.view.set_sheet(self.sheet.pixmap()); self.view.set_mode('box')
         teaching = self.tabs.currentIndex() == 1
         self.area_lbl.setText(''); self.clean_btn.setEnabled(False)
         if not teaching: self.tabs.setCurrentIndex(0)
-        self.fill_setup(); self.update_info()
+        self.fill_setup(); self.update_info(); self._show_sheet_scale()
+        QTimer.singleShot(700, lambda i=i: self.pages.currentRow() == i and self._draw_ahead(i))   # once it's on screen
         self.show_done_boxes(); self._mark_where()
         if teaching and self._can_teach():          # flipping sheets while teaching: stay on the Teach page, ready to click
             self.view.set_mode('teach'); self.show_ex_markers()
             self.statusBar().showMessage('Click the centre of a builder symbol to teach it. Green boxes are ones already taught.'); return
         self.statusBar().showMessage('Find the electrical sheet (↑ ↓), then drag a box around the floor plan. To move around: two-finger scroll, or hold Space and drag.')
+
+    def _draw_ahead(self, i):
+        """Draw the sheets just after and before this one beside the window, so flipping to them is instant."""
+        import threading
+        todo = [self.sheets[j] for j in (i + 1, i + 2, i - 1) if 0 <= j < len(self.sheets)
+                and self.sheets[j].kind == 'pdf' and self.sheets[j]._pix is None and getattr(self.sheets[j], '_ahead', None) is None]
+        if not todo or getattr(self, '_ahead_busy', False): return
+        self._ahead_busy = True
+        def work():
+            try:
+                docs = {}
+                for sh in todo:
+                    d = docs.get(sh.path) or docs.setdefault(sh.path, pymupdf.open(sh.path))
+                    if sh._pix is None: sh._ahead = sh.render(d[sh.index])
+                for d in docs.values(): d.close()
+            except Exception: pass
+            finally: self._ahead_busy = False
+        threading.Thread(target=work, daemon=True).start()
 
     def show_done_boxes(self):
         """Areas already in the plan stay outlined on their sheet (green), so nothing is boxed twice."""
@@ -1174,17 +1590,79 @@ class MainWindow(QMainWindow):
             boxes.append((QRectF(min(ax, bx), min(ay, by), abs(bx - ax), abs(by - ay)), area_name(it), n))
         self.view.show_done(boxes)
 
+    def _guess_mode(self):
+        """Step 1's This is, filled in as soon as a box is drawn (from the typed sheet title), so a wrong guess
+        can be put right before cleaning. With no typed title to go by it stays on found automatically."""
+        if not (self.sheet and self.sheet.kind == 'pdf' and self.region): return
+        from planclean import elevation
+        from planclean.jobs import looks_blank
+        try:
+            reg = self._title_region()
+            e = elevation.looks_like_elevation(self.sheet.page, reg, quick=True)
+            mode = 'elevation' if e else 'option' if self._title_says_option(reg) else \
+                'blank' if looks_blank(self.sheet.page, reg) else 'plan' if e is False else 'auto'
+        except Exception: mode = 'auto'
+        self.mode_cb.setItemText(0, 'Found automatically')
+        self.mode_cb.setCurrentIndex(max(0, self.mode_cb.findData(mode)))
+        if mode == 'auto': self._read_drawn_title()
+
+    def _read_drawn_title(self):
+        """No typed title to go by: read the drawn one with OCR beside the window (a second or two), then fill
+        in This is, unless you've picked one yourself by then."""
+        import threading
+        from planclean.jobs import read_title, kind_from_title
+        key = (getattr(self.sheet, 'index', 0), tuple(self.region)); path = self.sheet.doc.name
+        out = {}
+        def work():
+            try: out['t'] = read_title(path, key[0], key[1])
+            except Exception: out['t'] = ''
+        th = threading.Thread(target=work, daemon=True); th.start()
+        self.mode_cb.setItemText(0, 'Reading the title…')
+        timer = QTimer(self)
+        def check():
+            if th.is_alive(): return
+            timer.stop(); timer.deleteLater()
+            here = self.sheet is not None and (getattr(self.sheet, 'index', 0), tuple(self.region or ())) == key
+            self.mode_cb.setItemText(0, 'Found automatically')
+            if here and self.mode_cb.currentIndex() == 0:
+                k = kind_from_title(out.get('t', ''))
+                if k: self.mode_cb.setCurrentIndex(max(0, self.mode_cb.findData(k)))
+            if here and self.scale_area.currentIndex() == 0:          # its drawn SCALE line too (I/4" is 1/4")
+                t = re.sub(r'(SCALE:?\s*)[IL|](?=/)', r'\g<1>1', out.get('t', ''))
+                sk = _scale_k(re.sub(r'(?<![A-Z0-9])[IL|](?=/)', '1', t))
+                if sk: self._scale_seen = (key, sk); self._show_sheet_scale()
+        timer.timeout.connect(check); timer.start(150)
+
+    def _title_region(self):
+        """The box and a strip under it: the title (and its SCALE line) often sits just under the drawing, and a
+        box drawn tight around the plan leaves it out."""
+        x0, y0, x1, y1 = self.region; h = y1 - y0
+        return (x0, y0, x1, min(y1 + max(0.2 * h, 60), self.sheet.page.rect.y1))
+
+    def _title_says_option(self, reg=None):
+        """The biggest typed words in the box (its title) call it an option: OPT. CHEF'S KITCHEN. A room named
+        OPT. DEN inside a plan isn't its title."""
+        from planclean.vec import page_text
+        ls = page_text(self.sheet.page, reg or self.region)
+        if not ls: return False
+        big = max(l.get('size', 0) for l in ls)
+        title = ' '.join(l['text'] for l in ls if l.get('size', 0) >= 0.8 * big and big >= 16).upper()
+        return bool(re.search(r"\bOPT(\.|ION|IONAL)?\b", title))
+
     def on_region(self, rect: QRectF):
         self.region = self.sheet.region_from_view(rect); self.view.set_mode('pan'); self.teacher = None
         if hasattr(self, 'scale_area'): self.scale_area.setCurrentIndex(0)      # a new box: its scale from the sheet again
+        mk = getattr(self, '_measured', {}).get(getattr(self.sheet, 'path', None))
+        if mk: self._set_measured(mk[0], quiet=True)                               # ... or the one measured on this PDF
+        self._show_sheet_scale()
 
-        if self.profile and self.sheet.kind == 'pdf' and not self.profile.pen_roles:
-            paths = [p for p in self.sheet.page.get_drawings() if in_region(p, self.region)]
-            self.profile.pen_roles = guess_roles(paths)
+        if self.profile and self.sheet.kind == 'pdf': self._guess_pens([p for p in self.sheet.page.get_drawings() if in_region(p, self.region)])
         self.fill_setup()
         if self.profile is None:
             QMessageBox.information(self, 'Builder', 'Choose a builder with New cleanup first.'); return
         self.view.set_mode('box')              # dragging again replaces the box
+        self._mode_picked = False
+        self._guess_mode()
         self.clean_btn.setEnabled(True)
         self.area_lbl.setText('Box drawn. Click <b>Clean up this plan</b>, or drag a new box if it\'s not right.')
         self.statusBar().showMessage('Box drawn. Click Clean up this plan.')
@@ -1206,6 +1684,22 @@ class MainWindow(QMainWindow):
             for ex in self.profile.symbols: self._example_row(ex)          # all of the builder's, box or no box
             self._update_todo()
             self.teach_btn.setEnabled(True)
+            self._roles_stale = True
+            if self.teach_tabs.currentIndex() == 1: self._fill_roles_now()
+        else:
+            layers, blocks = dwgin.inventory(self.sheet.doc)
+            self.roles_lbl.setText('Layers in this drawing'); self.teach_tabs.setTabText(1, 'Layers')
+            for k, n in layers.most_common(): self._role_row(k, n, self.profile.dwg_layer_roles, PEN_ROLES, default='misc')
+            self.sym_lbl.setText('Builder blocks: choose what each one is (leave blank to keep as lines)'); self.teach_tabs.setTabText(0, 'Blocks')
+            for k, n in blocks.most_common(): self._block_row(k, n)
+            self.teach_btn.setEnabled(False)
+
+    def _fill_roles_now(self):
+        """The Lines & Layers list of a PDF sheet: it reads every line on the sheet, so it's built only when shown."""
+        self._roles_stale = False
+        if not (self.profile and self.sheet and self.sheet.kind == 'pdf'): return
+        self.roles.setRowCount(0)
+        if True:
             area = self.region or tuple(self.sheet.page.rect)        # no box yet: the whole sheet
             paths = [p for p in self.sheet.page.get_drawings() if in_region(p, area)]
             st = sorted(pens_in(paths).items(), key=lambda kv: -kv[1]['count'])
@@ -1224,17 +1718,11 @@ class MainWindow(QMainWindow):
                 wires = option_wire_layers(self.sheet.page.get_drawings())     # the options' own wiring: left off too
                 for k, n in lay.most_common(): self._role_row(k, n, self.profile.pdf_layer_roles, LAYER_ROLES,
                                                               default='remove' if k in wires else layer_default(k), layer=True)
-        else:
-            layers, blocks = dwgin.inventory(self.sheet.doc)
-            self.roles_lbl.setText('Layers in this drawing'); self.teach_tabs.setTabText(1, 'Layers')
-            for k, n in layers.most_common(): self._role_row(k, n, self.profile.dwg_layer_roles, PEN_ROLES, default='misc')
-            self.sym_lbl.setText('Builder blocks: choose what each one is (leave blank to keep as lines)'); self.teach_tabs.setTabText(0, 'Blocks')
-            for k, n in blocks.most_common(): self._block_row(k, n)
-            self.teach_btn.setEnabled(False)
 
     def _role_row(self, key, count, store, roles, default='misc', layer=False):
         r = self.roles.rowCount(); self.roles.insertRow(r)
-        it = QTableWidgetItem((key.split('|')[-1] + ('  (' + key.split('|')[0].split(' - ')[0].strip() + ')' if '|' in key else '')) if layer else key)   # 'A-FP-OPTION  (Plan 1)'; it.setData(Qt.UserRole, ('layer:' + key) if layer else key)
+        it = QTableWidgetItem((key.split('|')[-1] + ('  (' + key.split('|')[0].split(' - ')[0].strip() + ')' if '|' in key else '')) if layer else key)   # 'A-FP-OPTION  (Plan 1)'
+        it.setData(Qt.UserRole, ('layer:' + key) if layer else key)
         it.setToolTip(key); self.roles.setItem(r, 0, it)
         self.roles.setItem(r, 1, QTableWidgetItem(str(count)))
         cb = QComboBox(); cb.addItems(list(roles.values()))
@@ -1321,7 +1809,7 @@ class MainWindow(QMainWindow):
 
     def on_teach_click(self, p: QPointF):
         if self.view.mode == 'place':
-            {'symbol': self.place_symbol, 'flag': self.place_flag}.get(getattr(self, '_placing', 'note'), self.place_note)(p); return
+            {'symbol': self.place_symbol, 'flag': self.place_flag, 'measure': self.measure_click}.get(getattr(self, '_placing', 'note'), self.place_note)(p); return
         x, y = self.sheet.from_view(p.x(), p.y())
         self._teacher_at(x, y)
         old = getattr(self, '_recentre', None)
@@ -1344,6 +1832,7 @@ class MainWindow(QMainWindow):
             choice, ok = QInputDialog.getItem(self, 'What is this symbol?', 'This builder symbol is a:', labels, 0, False)
             if not ok: return
             cls = list(SYMBOL_TYPES)[labels.index(choice)]
+        if self.sheet.kind == 'pdf': self._guess_pens(self.teacher.paths)     # teaching before any box: sort the pens first
         # the pens under a taught symbol are electrical
         for k in self.teacher.pens_near(x, y, 4):
             if self.profile.pen_roles.get(k) in (None, 'misc') and not k.startswith('fill'): self.profile.pen_roles[k] = 'electrical'
@@ -1357,14 +1846,40 @@ class MainWindow(QMainWindow):
         self._update_todo()                                 # on to the next type
 
     def _example_icon(self, ex):
-        """The taught picture, bigger, with a red cross on the centre it learned."""
-        img = 255 - ex.image().clip(0, 255).astype('uint8')
-        q = QImage(img.data, img.shape[1], img.shape[0], img.strides[0], QImage.Format_Grayscale8).copy()
-        pm = QPixmap.fromImage(q).scaled(56, 56, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        """The taught symbol, drawn sharp from the builder's sheet where it was taught (the learned picture when that
+        file is gone), with a red cross on the centre it learned."""
         from PySide6.QtGui import QPainter, QPen
-        p = QPainter(pm); p.setPen(QPen(QColor(220, 40, 60), 1)); c = pm.width() // 2; m = pm.height() // 2
-        p.drawLine(c - 6, m, c + 6, m); p.drawLine(c, m - 6, c, m + 6); p.end()
+        N = 112                                                   # drawn at twice the 56 shown, for sharp screens
+        pm = self._example_from_sheet(ex, N)
+        if pm is None:
+            img = 255 - ex.image().clip(0, 255).astype('uint8')
+            q = QImage(img.data, img.shape[1], img.shape[0], img.strides[0], QImage.Format_Grayscale8).copy()
+            pm = QPixmap.fromImage(q).scaled(N, N, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        p = QPainter(pm); p.setRenderHint(QPainter.Antialiasing); p.setPen(QPen(QColor(220, 40, 60), 2)); c = pm.width() // 2; m = pm.height() // 2
+        p.drawLine(c - 10, m, c + 10, m); p.drawLine(c, m - 10, c, m + 10); p.end()
+        pm.setDevicePixelRatio(2)
         return QIcon(pm)
+
+    def _example_from_sheet(self, ex, n):
+        """The area an example covers, cut fresh from the PDF it was taught on, n pixels across; None if that can't be done."""
+        w = getattr(ex, 'where', None) or []
+        if len(w) < 4 or not str(w[0]).lower().endswith('.pdf'): return None
+        try:
+            docs = self.__dict__.setdefault('_ex_docs', {})
+            if w[0] not in docs:
+                if not Path(w[0]).exists(): docs[w[0]] = None
+                else: docs[w[0]] = pymupdf.open(w[0])
+            d = docs[w[0]]
+            if d is None or int(w[1]) >= len(d): return None
+            page = d[int(w[1])]; x, y = float(w[2]), float(w[3])
+            h = max(ex.half, getattr(ex, 'half_y', 0) or 0) / (getattr(ex, 'shrink', 1.0) or 1.0) * 1.15
+            clip = pymupdf.Rect(x - h, y - h, x + h, y + h) * page.rotation_matrix; clip.normalize()
+            z = n / clip.width
+            pix = page.get_pixmap(clip=clip, matrix=pymupdf.Matrix(z, z), colorspace=pymupdf.csGRAY, alpha=False)
+            q = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format_Grayscale8).copy()
+            return QPixmap.fromImage(q).scaled(n, n, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        except Exception:
+            return None
 
     def _example_rowof(self, eid):
         for r in range(self.examples.rowCount()):
@@ -1374,7 +1889,7 @@ class MainWindow(QMainWindow):
     def _stamp(self, ex, x, y):
         """Remember where an example came from, and a picture of the sheet around it."""
         ex.where = [self.sheet.path, getattr(self.sheet, 'index', 0), x, y]
-        try: ex.context = _context_png(self.sheet.page, x, y, max(ex.half, getattr(ex, 'half_y', 0) or 0))
+        try: ex.context = _context_png(self.sheet.page, x, y, max(ex.half, getattr(ex, 'half_y', 0) or 0) / (getattr(ex, 'shrink', 1.0) or 1.0))
         except Exception: ex.context = ''
 
     def _example_ref(self, ex):
@@ -1445,6 +1960,7 @@ class MainWindow(QMainWindow):
         w = getattr(ex, 'where', None) or []
         if len(w) < 4 or not self.sheet or w[0] != self.sheet.path or w[1] != getattr(self.sheet, 'index', 0): return
         per, swap = self._view_axes(w[2], w[3])
+        per = per / (getattr(ex, 'shrink', 1.0) or 1.0)           # its size is at full size (a sheet printed small)
         hx, hy = ex.half * per, (getattr(ex, 'half_y', 0.0) or ex.half) * per
         if swap: hx, hy = hy, hx
         vx, vy = self.sheet.to_view(w[2], w[3])
@@ -1460,17 +1976,37 @@ class MainWindow(QMainWindow):
         if self.profile and self.sheet and self.sheet.kind == 'pdf':
             for ex in self.profile.symbols: self._ex_marker(ex)
 
+    def _guess_pens(self, paths):
+        """A builder whose pens were never sorted (no walls known, say when teaching started before any box was
+        drawn): fill in the app's guess for each pen not set yet. What's already set stays."""
+        if not self.profile or 'wall' in self.profile.pen_roles.values() or not paths: return
+        for k, v in guess_roles(paths).items(): self.profile.pen_roles.setdefault(k, v)
+
     def _teacher_at(self, x, y):
         """What teaching reads the builder's drawing from: the boxed area when the click is well inside it,
         else the drawing around the click (teaching with no box, or outside it, used to learn a blank picture)."""
         r = self.region; M = 30.0
+        f = self._print_factor() if self.sheet.kind == 'pdf' else 1.0
+        if self.teacher is not None and (getattr(self.teacher, 'f', 1.0) != f or self.teacher.page is not self.sheet.page
+                                         or (self.teacher.M is None) != (self._work_page(f) is None)): self.teacher = None
         if r and r[0] + M <= x <= r[2] - M and r[1] + M <= y <= r[3] - M:
-            if self.teacher is None or tuple(self.teacher.region) != tuple(r): self.teacher = Teacher(self.sheet.page, r, self.profile)
+            if self.teacher is None or tuple(self.teacher.region) != tuple(r): self.teacher = Teacher(self.sheet.page, r, self.profile, f, self._work_page(f))
             return self.teacher
         t = self.teacher
         if t is not None and t.region[0] + M <= x <= t.region[2] - M and t.region[1] + M <= y <= t.region[3] - M: return t
-        self.teacher = Teacher(self.sheet.page, (x - 150.0, y - 150.0, x + 150.0, y + 150.0), self.profile)
+        self.teacher = Teacher(self.sheet.page, (x - 150.0, y - 150.0, x + 150.0, y + 150.0), self.profile, f, self._work_page(f))
         return self.teacher
+
+    def _work_page(self, f):
+        """(page, M): this sheet as the cleanup reads it (turned upright, f times bigger when printed small), or None
+        when that's the sheet itself."""
+        if self.sheet is None or self.sheet.kind != 'pdf': return None
+        key = (self.sheet.path, self.sheet.index, f, self.sheet.page.rotation)
+        if getattr(self, '_big', (None,))[0] != key:
+            from planclean.vec import working_page
+            w = working_page(self.sheet.path, self.sheet.index, f); self._big = (key, w)
+        w = self._big[1]
+        return None if w is None else (w[0], w[1])
 
     def _replace_example(self, old, x, y, half=None, half_y=None):
         self._teacher_at(x, y)
@@ -1490,13 +2026,13 @@ class MainWindow(QMainWindow):
 
     def example_moved(self, eid, pos):
         old = self._example(eid)
-        if old is None or not self.region: return
+        if old is None: return
         x, y = self.sheet.from_view(pos.x(), pos.y())
         self._replace_example(old, x, y); self.statusBar().showMessage('Centred and saved.', 4000)
 
     def example_resized(self, eid, step):
         old = self._example(eid)
-        if old is None or not self.region or len(getattr(old, 'where', []) or []) < 4: return
+        if old is None or len(getattr(old, 'where', []) or []) < 4: return
         half = min(MAX_HALF, max(3.0, old.half + 0.75 * step)); hy = getattr(old, 'half_y', 0.0)
         if hy: hy = min(MAX_HALF, max(3.0, hy * half / old.half))         # a skinny box keeps its shape
         self._replace_example(old, old.where[2], old.where[3], half, hy)
@@ -1504,9 +2040,9 @@ class MainWindow(QMainWindow):
 
     def example_sized(self, eid, hw_view, hh_view):
         old = self._example(eid)
-        if old is None or not self.region or len(getattr(old, 'where', []) or []) < 4: return
+        if old is None or len(getattr(old, 'where', []) or []) < 4: return
         x, y = old.where[2], old.where[3]
-        per, swap = self._view_axes(x, y)
+        per, swap = self._view_axes(x, y); per = per / (getattr(old, 'shrink', 1.0) or 1.0)
         if swap: hw_view, hh_view = hh_view, hw_view
         half = min(MAX_HALF, max(3.0, hw_view / per)); hy = min(MAX_HALF, max(3.0, hh_view / per))
         self._replace_example(old, x, y, half, 0.0 if abs(hy - half) < 0.3 else hy); self.view.select_ex_marker(eid); self._picked_ex = eid
@@ -1524,8 +2060,34 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f'Click the centre of a {sym_label(ex.cls).split(" (")[0].lower()} on the plan. Esc to cancel.')
 
     # ---------- clean + review
+    CUT = 1      # bump when teaching cuts pictures differently: examples taught on the open sheet are re-cut from their spots
+
+    def _recut_examples(self):
+        """Examples taught on this sheet before the cutting changed (Koelbel's S drawn in tiny strokes was being cut
+        with its wires and letters, or without the S): their pictures are made again from the same spots, the same
+        box sizes, so nobody has to teach them again. Only where tiny-stroke drawing is found: other builders' stay."""
+        if not (self.profile and self.sheet and self.sheet.kind == 'pdf'): return
+        here = [e for e in self.profile.symbols if getattr(e, 'cut', 0) < self.CUT and len(getattr(e, 'where', None) or []) >= 4
+                and Path(str(e.where[0])).name == Path(str(self.sheet.path)).name and int(e.where[1]) == getattr(self.sheet, 'index', 0)]
+        if not here: return
+        changed = False
+        for old in here:
+            try:
+                t = self._teacher_at(old.where[2], old.where[3])
+                if getattr(t, 'stroke_glyphs', None):
+                    new_half = None if old.cls in ('switch', 'dimmer') else old.half       # the S alone, at its own size
+                    ex, (cx, cy) = t.example_at(old.where[2], old.where[3], old.cls, half=new_half, half_y=getattr(old, 'half_y', 0.0))
+                    ex.id = old.id; ex.learned = getattr(old, 'learned', False); ex.where = list(old.where)
+                    ex.context = getattr(old, 'context', ''); ex.cut = self.CUT
+                    i = next(k for k, e in enumerate(self.profile.symbols) if e.id == old.id); self.profile.symbols[i] = ex
+                else: old.cut = self.CUT
+                changed = True
+            except Exception: pass
+        if changed: self._save_quietly()
+
     def run_clean(self, mode=None):
         self._fresh_profile()
+        self._recut_examples()
         if not (self.sheet and self.region and self.profile):
             missing = ('a plan (click New cleanup)' if not self.sheet else 'a builder (click New cleanup)' if not self.profile
                        else 'a box around the plan (drag one on the sheet)')
@@ -1533,12 +2095,22 @@ class MainWindow(QMainWindow):
         prof = self.profile
         self.view.focus_region(True)
         if self.sheet.kind == 'pdf':
-            k = self._area_scale()
-            if k and round(prof.inches_per_pt * 72) != k:      # this area's own scale: the builder's setting stays as it is
-                import copy as _copy
+            k = self._area_scale(); f = self._print_factor()
+            if not k and f != 1.0: k = prof.inches_per_pt * 72 * f            # printed small: the true scale
+            import copy as _copy
+            if k and round(prof.inches_per_pt * 72) != round(k):      # this area's own scale: the builder's setting stays as it is
                 prof = _copy.copy(prof); prof.inches_per_pt = k / 72
-            mode = mode or self.mode_cb.currentData()
-            if not prof.symbols and mode != 'elevation': QMessageBox.information(self, 'Builder setup', 'Teach this builder at least one symbol first (Teach symbols…).'); return
+            if f != getattr(prof, 'print_factor', 1.0):                    # read at full size (measured on this PDF)
+                prof = _copy.copy(prof) if prof is self.profile else prof; prof.print_factor = f
+            if not mode:
+                mode = self.mode_cb.currentData()
+                # guessed blank from its title: switches, outlets and lights on it still make it an electrical plan
+                if mode == 'blank' and not self._mode_picked: mode = 'blank?'
+            self._want_option = mode == 'option'
+            if mode == 'option':            # cleaned like a plan (a blank one on a floor plan sheet), then placed as an option
+                from planclean.jobs import looks_blank
+                mode = 'blank?' if looks_blank(self.sheet.page, self.region) else 'plan'
+            if not prof.symbols and mode not in ('elevation', 'blank', 'blank?'): QMessageBox.information(self, 'Builder setup', 'Teach this builder at least one symbol first (Teach symbols…).'); return
             self.run_pdf_job(self.sheet.doc.name, self.sheet.index, self.region, prof, mode); return
         else:
             doc, region = self.sheet.doc, self.region
@@ -1546,6 +2118,7 @@ class MainWindow(QMainWindow):
         run_in_thread(self, fn, self.on_cleaned, 'Cleaning the plan…')
 
     def run_pdf_job(self, path, index, region, prof, mode='auto'):
+        self._clean_prof = prof                  # (the floor plan for Fixtures is cleaned the same way)
         job = CleanJob(path, index, region, prof, mode)
         self.tabs.setCurrentIndex(0); self.clean_btn.setEnabled(False); self.prog.show()
         state = {'step': 'Starting'}
@@ -1572,12 +2145,17 @@ class MainWindow(QMainWindow):
 
     def on_cleaned(self, res: Result):
         self.view.remove_ex_marker(); self._picked_ex = None          # taught-symbol boxes belong to the Teach page
-        self.result = res; self.tabs.setCurrentIndex(2); self.view.set_mode('review'); self.statusBar().clearMessage()
+        self.result = res; self._dirty = False; self.tabs.setCurrentIndex(2); self.view.set_mode('review'); self.statusBar().clearMessage()
         from collections import Counter
         c = Counter(s.cls for s in res.symbols)
         parts = ', '.join(f'{n} {sym_label(k).split(" (")[0].lower()}' for k, n in c.most_common())
         self.summary.setText(f'{len(res.symbols)} symbols, {sum(1 for t in res.texts if t.kind == "room")} room names, '
                              f'{sum(1 for t in res.texts if t.kind == "note")} notes')
+        if res.stats.get('blank_found') == 'symbols' and self.mode_cb.currentData() == 'blank':
+            self.mode_cb.setCurrentIndex(max(0, self.mode_cb.findData('plan')))   # titled a floor plan, but it has electrical
+        if res.stats.get('blank'):
+            self.summary.setText(f'Cleaned as a blank plan: {sum(1 for t in res.texts if t.kind == "room")} room names, '
+                                 f'{sum(1 for t in res.texts if t.kind == "note")} ceiling heights')
         self.summary.setToolTip(f'{parts}.\n{len(res.dropped_labels)} builder labels removed.')
         self.draw_result(); self.fill_review(); self._show_corner(True)
         self.save_btn.setEnabled(True)
@@ -1588,34 +2166,212 @@ class MainWindow(QMainWindow):
         elev = res.stats.get('kind') == 'elevation'
         if self.editing is not None and self.plan and is_elev(self.plan.items[self.editing].area_type) == elev: guess = self.plan.items[self.editing].area_type
         elif elev: guess = 'Interior elevation' if is_elev(self.area_type.currentText()) and 'Interior' in self.area_type.currentText() else 'Exterior elevation'
-        else: guess = 'Option' if is_option(res) else 'Electrical plan'
+        else: guess = 'Option' if (getattr(self, '_want_option', False) or is_option(res)) else 'Electrical plan'
+        if guess == 'Electrical plan' and res.stats.get('blank'): guess = 'Blank plan'     # same place on the template
         if self.area_type.findText(guess) >= 0: self.area_type.setCurrentText(guess)
         self.elev_cb.setVisible(not elev and bool(self.plan and len(self.plan.elevations) > 1))
         if elev:
             self.summary.setText(f'Elevation: {res.stats.get("removed", 0)} notes, dimensions and leaders taken off. Click Show original to compare.')
-        self.elev_cb.clear(); self.elev_cb.addItem('first free elevation', '')
-        for n in (self.plan.elevations if self.plan else []): self.elev_cb.addItem(n, n)
+        self.elev_cb.clear(); self.elev_cb.addItem('Elevation: not set', '')
+        for n in (self.plan.elevations if self.plan else []): self.elev_cb.addItem(n if n.upper().startswith('ELEV') else f'Elevation: {n}', n)
+        if self.plan and len(self.plan.elevations) > 1: self.elev_cb.addItem('All Elevations (an option for every one)', ALL_ELEVATIONS)
         if self.editing is not None and self.plan: ev = self.plan.items[self.editing].elevation
-        else: ev = self.guess_elevation(res)
+        else:
+            ev = self.guess_elevation(res) or self.page_elevation(self.sheet)
+            if ev and self.plan and ev not in self.plan.elevations:     # read off the sheet: a new elevation for this plan
+                self.plan.elevations.append(ev); self.plan.save(); self.elev_cb.insertItem(self.elev_cb.count() - (1 if len(self.plan.elevations) > 2 else 0), ev, ev)
         i = self.elev_cb.findData(ev); self.elev_cb.setCurrentIndex(max(i, 0))
         lv = self.plan.items[self.editing].level if (self.editing is not None and self.plan) else ''
         self.level_cb.setCurrentIndex(LEVELS.index(lv) if lv in LEVELS else level_rank(res))
-        show = self.area_type.currentText() == 'Electrical plan'; self.level_cb.setVisible(show)
+        show = self.area_type.currentText() in ('Electrical plan', 'Blank plan'); self.level_cb.setVisible(show)
+        self.copy_btn.setVisible(self.area_type.currentText() == 'Blank plan')     # only a blank plan gets its electrical copied
 
     def _K(self):
         """Building inches per page point for the area on screen (the scale it was cleaned at)."""
         return (self.result.stats.get('inches_per_pt') if self.result is not None else None) or self.profile.inches_per_pt
+
+    def _show_sheet_scale(self):
+        """Step 1's Scale, filled in as soon as a box is drawn: the SCALE note found in it, or the builder's usual
+        scale when there's none, so a wrong one can be picked over before cleaning."""
+        if not hasattr(self, 'scale_area'): return
+        k = 0
+        if self.sheet is not None and self.sheet.kind == 'pdf' and self.region:
+            try: k = self._area_scale()
+            except Exception: k = 0
+        name = _scale_name
+        f = self._print_factor() if self.profile else 1.0
+        if k and f != 1.0: txt = f'{name(round(k, 1))} (printed at {100 / f:.0f}%)'
+        elif k: txt = f'{name(k)} (from the sheet)'
+        elif self.profile and self.region and f != 1.0: txt = f'{name(round(self.profile.inches_per_pt * 72 * f, 1))} (printed at {100 / f:.0f}%)'
+        elif self.profile and self.region: txt = f'{name(round(self.profile.inches_per_pt * 72))} (builder\'s usual)'
+        else: txt = 'From the sheet'
+        self.scale_area.setItemText(0, txt)
+        self._check_shrunk()
+
+    def _check_shrunk(self):
+        """Warn when a sheet looks printed smaller than its scale (a big sheet shrunk onto letter paper, say):
+        at that scale the whole page, or a plan or elevation box, would be too small for a house."""
+        lbl = getattr(self, 'shrunk_lbl', None)
+        if lbl is None: return
+        why = ''
+        try:
+            if (self.sheet is not None and self.sheet.kind == 'pdf' and self.region and self.profile
+                    and not self.scale_area.currentData() and self._print_factor() == 1.0):                       # a scale you picked or measured: trusted
+                k = self._area_scale() or self.profile.inches_per_pt * 72
+                r = self.sheet.page.rect
+                page_ft = max(r.width, r.height) / 72 * k / 12
+                x0, y0, x1, y1 = self.region
+                box_ft = max(x1 - x0, y1 - y0) / 72 * k / 12
+                at = _scale_name(round(k, 1))
+                if page_ft < 50:
+                    why = 'This sheet looks printed smaller than its scale says, so sizes would come out wrong.'
+                elif self.mode_cb.currentData() in ('plan', 'blank', 'elevation') and box_ft < 22:
+                    why = 'This sheet looks printed smaller than its scale says, so sizes would come out wrong.'
+        except Exception: why = ''
+        lbl.setText(f'⚠ {why} Click Measure the Scale… and click both ends of a dimension.' if why else '')
+        lbl.setVisible(bool(why)); self.measure_btn.setVisible(bool(why))
+
+    def start_measure(self):
+        """Step 1's Measure: two clicks on the ends of a dimension, then its length, give the sheet's true scale
+        (for builders whose sheets are printed shrunk, so the SCALE note on them is wrong)."""
+        if self.sheet is None or self.sheet.kind != 'pdf': return
+        if self.view.mode == 'place' and getattr(self, '_placing', '') == 'measure':     # clicked again: cancel
+            self._end_measure(); return
+        self._measure_back = self.view.mode if self.view.mode != 'place' else 'box'
+        self._measure_pts = []; self._placing = 'measure'; self.view.set_mode('place', self.view.red_cross_cursor())
+        self.view.set_hint('Click one end of a dimension')
+        if not getattr(self, '_measure_hooked', False):
+            self._measure_hooked = True
+            self.view.modeChanged.connect(lambda m: m != 'place' and (self._clear_measure_marks(), self.view.set_hint(None)))
+        self.statusBar().showMessage('Measure: zoom in and click one end of a dimension (the longer the better). Clicks snap to the nearest line end. Esc to cancel.')
+
+    def _clear_measure_marks(self):
+        for it in getattr(self, '_measure_marks', []):
+            try: self.view.scene_.removeItem(it)
+            except Exception: pass
+        self._measure_marks = []
+
+    def _end_measure(self):
+        self.view.set_mode(getattr(self, '_measure_back', 'box')); self.statusBar().clearMessage()
+
+    def measure_click(self, p):
+        from PySide6.QtGui import QPen
+        pen = QPen(QColor('#e0457b')); pen.setCosmetic(True); pen.setWidth(2)
+        self._measure_marks = getattr(self, '_measure_marks', [])
+        x, y = self._snap_end(*self.sheet.from_view(p.x(), p.y()))        # onto the nearest line end (a dimension's tick)
+        p = QPointF(*self.sheet.to_view(x, y))
+        self._measure_pts.append((x, y))
+        r = 4 / max(self.view.transform().m11(), 1e-6)
+        for a, b in (((-r, 0), (r, 0)), ((0, -r), (0, r))):
+            self._measure_marks.append(self.view.scene_.addLine(p.x() + a[0], p.y() + a[1], p.x() + b[0], p.y() + b[1], pen))
+        if len(self._measure_pts) < 2:
+            self._measure_first = p; self.view.set_hint('Now click the other end', start=p)
+            self.statusBar().showMessage('Measure: now click the other end. Esc to cancel.'); return
+        self.view.set_hint(None)
+        q = self._measure_first
+        self._measure_marks.append(self.view.scene_.addLine(q.x(), q.y(), p.x(), p.y(), pen))
+        (x0, y0), (x1, y1) = self._measure_pts
+        dx, dy = abs(x1 - x0), abs(y1 - y0)
+        if min(dx, dy) <= 0.15 * max(dx, dy): dist = max(dx, dy)      # a level or plumb dimension: just its length that way
+        else: dist = (dx ** 2 + dy ** 2) ** 0.5
+        if dist < 5:
+            self._measure_pts = []; self._clear_measure_marks(); self.view.set_hint('Same spot: click one end of a dimension')
+            self.statusBar().showMessage('Those were the same spot. Click one end of a dimension. Esc to cancel.'); return
+        self._ask_measured(dist)
+
+    def _snap_end(self, x, y):
+        """The line end on the sheet nearest (x, y), within a few screen pixels, else (x, y) itself."""
+        import numpy as np
+        sh = self.sheet
+        if getattr(sh, '_ends', None) is None:
+            pts = []
+            try:
+                for d in sh.page.get_cdrawings():
+                    for it in d.get('items', ()):
+                        if it[0] == 'l': pts += [tuple(it[1]), tuple(it[2])]
+                        elif it[0] == 'c': pts += [tuple(it[1]), tuple(it[4])]
+                        elif it[0] == 're': r = it[1]; pts += [(r[0], r[1]), (r[2], r[1]), (r[0], r[3]), (r[2], r[3])]
+            except Exception: pts = []
+            sh._ends = np.array(pts, float).reshape(-1, 2)
+        e = sh._ends
+        if not len(e): return x, y
+        reach = 10 / max(self.view.transform().m11() * PX_PER_PT, 1e-6)       # 10 screen pixels, in page points
+        d = np.hypot(e[:, 0] - x, e[:, 1] - y); i = int(d.argmin())
+        return (float(e[i, 0]), float(e[i, 1])) if d[i] <= reach else (x, y)
+
+    def _ask_measured(self, dist):
+        d = QDialog(self); d.setWindowTitle('Measure'); v = QVBoxLayout(d)
+        v.addWidget(QLabel('<b>How long is that dimension?</b>'))
+        v.addWidget(QLabel('As written on the plan, e.g. 12\'-0", 12\' 6" or 150"'))
+        ed = QLineEdit(getattr(self, '_last_measure', '')); v.addWidget(ed)
+        keep = QCheckBox(f'Also save it as {self.profile.name}\'s scale for future plans' if self.profile else '')
+        keep.setVisible(bool(self.profile) and self.admin()); v.addWidget(keep)
+        keep.setChecked(bool(self.__dict__.pop('_measure_keep_default', False)))
+        msg = QLabel(''); msg.setStyleSheet('color:#c0392b'); v.addWidget(msg)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel); v.addWidget(bb); bb.rejected.connect(d.reject)
+        got = {}
+        def ok():
+            inches = _parse_length(ed.text())
+            if not inches: msg.setText('Type a length like 12\'-0"'); return
+            got['k'] = inches / (dist / 72); d.accept()
+        bb.accepted.connect(ok)
+        res = d.exec(); self._end_measure()
+        if res != QDialog.Accepted or 'k' not in got: return
+        self._last_measure = ed.text().strip()
+        k = got['k']
+        near = next((x for _, x in SCALES if abs(k - x) / x < 0.03), None)     # a printed-to-scale sheet: its usual scale
+        k = near or round(k, 1)
+        # the scale the sheet says it's at: measured bigger means it was printed that many times smaller than full size
+        cur = self.scale_area.currentData()
+        said = cur if cur and not self.scale_area.currentText().startswith('Measured') else (self._sheet_scale() or round(self.profile.inches_per_pt * 72))
+        f = k / said if said else 1.0
+        if abs(f - 1) < 0.05: f = 1.0
+        self._measured = getattr(self, '_measured', {}); self._measured[self.sheet.path] = (k, f)
+        self._set_measured(k); self.teacher = None; self._check_shrunk()
+        if keep.isChecked() and self.profile:
+            if f != 1.0: self.profile.print_factor = round(f, 3)
+            else: self.profile.inches_per_pt = k / 72
+            self.save_profile()
+            self.statusBar().showMessage(f'Scale set to {_scale_name(k)} for this PDF and for {self.profile.name} from now on.', 8000)
+
+    def _scale_picked(self, i):
+        if self.scale_area.itemData(i) == -1:                            # Measure from a dimension…: back to what it was, then measure
+            self.scale_area.setCurrentIndex(self._scale_prev if self._scale_prev < self.scale_area.count() - 1 else 0)
+            if self.sheet is not None and self.sheet.kind == 'pdf': self.start_measure()
+        else: self._scale_prev = i
+
+    def _set_measured(self, k, quiet=False):
+        """Pick the measured scale in Step 1's Scale (a standard one when it's that, else a Measured item)."""
+        i = self.scale_area.findData(k)
+        if i <= 0:
+            for j in range(self.scale_area.count()):
+                if self.scale_area.itemText(j).startswith('Measured'): self.scale_area.removeItem(j); break
+            i = self.scale_area.count() - 1                                  # just above Measure from a dimension…
+            self.scale_area.insertItem(i, f'Measured: {_scale_name(k)}', k)
+        self.scale_area.setCurrentIndex(i)
+        if not quiet: self.statusBar().showMessage(f'Scale set to {_scale_name(k)} for this PDF (measured).', 8000)
 
     def _area_scale(self):
         """The scale to clean this area at (building inches per paper inch, 48 for 1/4"), or 0 for the builder's own.
         From the sheet: the SCALE note in the box when it's typed text (a note drawn as lines is read during the clean)."""
         k = self.scale_area.currentData() if hasattr(self, 'scale_area') else 0
         if k: return k
+        return self._sheet_scale() * (self._print_factor() if self.profile else 1.0)
+
+    def _print_factor(self):
+        """How many times smaller than full size this sheet is printed: measured on this PDF, else the builder's."""
+        m = getattr(self, '_measured', {}).get(getattr(self.sheet, 'path', None))
+        if m: return m[1]
+        return float(getattr(self.profile, 'print_factor', 1.0) or 1.0) if self.profile else 1.0
+
+    def _sheet_scale(self):
+        """The SCALE note in the box (as printed), or 0."""
+        k = 0
         if getattr(self, '_scale_seen', None) and self._scale_seen[0] == (getattr(self.sheet, 'index', 0), tuple(self.region or ())):
             return self._scale_seen[1]
         try:
             from planclean.vec import page_text
-            x0, y0, x1, y1 = self.region
+            x0, y0, x1, y1 = self._title_region()
             for l in page_text(self.sheet.page):
                 b = l['bbox']
                 if x0 <= (b[0] + b[2]) / 2 <= x1 and y0 <= (b[1] + b[3]) / 2 <= y1:
@@ -1629,6 +2385,7 @@ class MainWindow(QMainWindow):
         cleans it again at the sheet's scale (once). The builder's own setting isn't changed."""
         if not (self.profile and res is self.result) or self.sheet is None or self.sheet.kind != 'pdf': return
         if hasattr(self, 'scale_area') and self.scale_area.currentData(): return          # you picked the scale
+        if self._print_factor() != 1.0: return                                             # printed small: the note's scale isn't the true one
         used = round(res.stats.get('inches_per_pt', self.profile.inches_per_pt) * 72)
         for t in res.texts:
             k = _scale_k(' '.join(t.lines))
@@ -1636,21 +2393,31 @@ class MainWindow(QMainWindow):
             key = (getattr(self.sheet, 'index', 0), tuple(self.region or ()))
             if k != used and getattr(self, '_scale_seen', None) != (key, k):
                 self._scale_seen = (key, k)
+                self._show_sheet_scale()
                 name = next(n for n, v in SCALES if v == k)
                 self.statusBar().showMessage(f'This sheet says {name}: cleaning it again at that scale…', 8000)
                 self.run_clean(); return
             return
 
+    def _area_type(self):
+        """What the area is on the template: a blank plan takes an electrical plan's place (its electrical goes on later)."""
+        t = self.area_type.currentText()
+        return 'Electrical plan' if t == 'Blank plan' else t
+
     def area_type_changed(self, _=None):
-        """Switching between a plan and an elevation cleans the box again the other way."""
-        if not self.result: return
-        want = is_elev(self.area_type.currentText())
-        if want != (self.result.stats.get('kind') == 'elevation') and self.sheet and self.sheet.kind == 'pdf':
-            self.run_clean('elevation' if want else 'plan')
+        """Switching between a plan, a blank plan and an elevation cleans the box again that way."""
+        if not self.result or not (self.sheet and self.sheet.kind == 'pdf'): return
+        t = self.area_type.currentText()
+        want = 'elevation' if is_elev(t) else 'blank' if t == 'Blank plan' else 'option' if t == 'Option' else 'plan'
+        was = 'elevation' if self.result.stats.get('kind') == 'elevation' else 'blank' if self.result.stats.get('blank') else 'plan'
+        if want != was and not (want == 'option' and was in ('plan', 'blank')): self.run_clean(want)
 
     def guess_elevation(self, res):
         """An elevation name written inside the box (e.g. 'ELEVATION B - MODERN') picks the elevation."""
         if not self.plan: return ''
+        from planclean.plan import guess_page_elevation
+        e = guess_page_elevation(' '.join(' '.join(t.lines) for t in res.texts), self.plan.elevations)   # the area's own title: "PLAN - 'A'"
+        if e: return e
         words = ' ' + ' '.join(' '.join(t.lines) for t in res.texts).upper() + ' '
         import re, difflib
         for n in self.plan.elevations:
@@ -1716,10 +2483,15 @@ class MainWindow(QMainWindow):
         shapes = self.block_shapes()
         # wires end where your block's POINT says (e.g. the centre of a wall light's circle)
         wire_lines, wire_arcs = dxfout.retarget_wires(self.result, lambda s: shapes.block(self.settings.block_for(s.cls)))
-        solids = []
+        solids, greys = [], {}
         for role, pts, f in wire_lines:
+            if role == 'poche':           # the builder's grey wall fill, each fill on its own (two that overlap don't cancel out)
+                if len(pts) > 2: greys.setdefault(f, []).append([self._view_pt(*p) for p in pts])
+                continue
             polys.setdefault(role, []).append([self._view_pt(*p) for p in pts])
             if f and len(pts) > 2: solids.append([self._view_pt(*p) for p in pts])
+        for grp in greys.values():
+            g = self.view.add_paths(grp, '#c4c4c4', 0, fill=True); g.setZValue(5.5)      # under the wall lines
         if solids: self.view.add_paths(solids, '#111', 0, fill=True)
         from planclean.wiring import arc_points
         if self.show_removed.isChecked() and getattr(self.result, 'original', None):
@@ -1727,8 +2499,11 @@ class MainWindow(QMainWindow):
             it.setOpacity(0.7); it.setZValue(5)
         for role, cx, cy, r, a0, a1 in wire_arcs:
             polys.setdefault(role, []).append([self._view_pt(*p) for p in arc_points(cx, cy, r, a0, a1)])
+        # a wall's weight as on a full-size sheet: on one printed small (Koelbel's at 31%) the same weight shrinks with it
+        sm = (self.result.stats or {}).get('sheet_map')
+        shrink = math.hypot(sm[0], sm[1]) if sm else 1.0
         for role, ps in polys.items():
-            self.view.add_paths(ps, {'wall': '#111', 'wiring': '#555'}.get(role, '#888'), 1.5 if role == 'wall' else 0)
+            self.view.add_paths(ps, {'wall': '#111', 'wiring': '#555'}.get(role, '#888'), 1.5 * min(1.0, shrink) if role == 'wall' else 0)
         shapes = self.block_shapes()
         for s in self.result.symbols:
             if s.cls == 'remove': continue
@@ -1736,6 +2511,9 @@ class MainWindow(QMainWindow):
             polys = [[self._view_pt(*p) for p in pts] for pts in shapes.placed(s, self.settings.block_for(s.cls))]
             col = '#d00000' if s.review else '#000000'
             it = self.view.add_paths(polys, col, 0); it.setZValue(8); it.setData(0, s)
+            fills = [[self._view_pt(*p) for p in pts] for pts in shapes.placed(s, self.settings.block_for(s.cls), filled=True)]
+            if fills:
+                fi = self.view.add_paths(fills, col, 0, fill=True); fi.setZValue(8); fi.setData(0, s)
             for tx_, ty_, th, trot, ttxt in shapes.placed_texts(s, self.settings.block_for(s.cls)):
                 # text insert is its baseline-left corner; draw it the same way
                 # the sheet can be turned relative to the drawing, so map the text's own frame
@@ -1980,6 +2758,7 @@ class MainWindow(QMainWindow):
     def _snap(self):
         """Remember the review as it is now, so the next change can be undone."""
         if not self.result: return
+        self._dirty = True               # an area reopened from the plan keeps this change when you move on (_keep_changes)
         import copy as _copy
         prof = (list(self.profile.symbols), list(self.profile.drop_labels)) if self.profile else None
         geo = (list(self.result.lines), list(self.result.arcs), list(self.result.original or []))
@@ -2047,6 +2826,7 @@ class MainWindow(QMainWindow):
             # an employee's fixes change their plan, not the builder: nothing learned (it couldn't be saved, and
             # kept for the rest of the session it changed every later clean: a symbol added on a label or a
             # dimension tick became an outlet everywhere there are labels and ticks)
+            self._not_learned = ''
             if ex is not None and (not self.admin() or not self._worth_learning(ex)): ex = None
         X, Y = self._to_drawing(x, y)
         from planclean.result import Sym
@@ -2058,7 +2838,8 @@ class MainWindow(QMainWindow):
         if ex is not None:
             self.profile.symbols.append(ex); self._example_row(ex); self._save_quietly()
         self._stay_on(s)
-        self.statusBar().showMessage('Added' + (' and learned for next time' if ex else '') + '. R turns it, arrows or drag move it, ⌘Z undoes it.', 6000)
+        self.statusBar().showMessage('Added' + (' and learned for next time' if ex else '') + '. R turns it, arrows or drag move it, ⌘Z undoes it.'
+                                     + (f' ({self._not_learned})' if getattr(self, '_not_learned', '') else ''), 10000)
 
     def _face_wall(self, x, y, reach_in=18.0):
         """The nearest wall straight up, down, left or right of a page point: (distance, direction away from it)."""
@@ -2255,10 +3036,165 @@ class MainWindow(QMainWindow):
         if len(found) > n: msg += f'\n\n{len(found) - n} {"were" if len(found) - n > 1 else "was"} already here.'
         QMessageBox.information(self, 'Ceiling heights', msg + '\n\n⌘Z undoes it.')
 
+    def rooms_from_sheet(self, others=None):
+        """Room names from the floor plan: the part of another sheet whose walls match this area (a ceiling plan has none)."""
+        if not self.result or self.result.stats.get('kind') == 'elevation' or not self.region: return
+        picked = others is not None
+        others = others or [sh for sh in self.sheets if sh is not self.sheet and sh.kind == 'pdf']
+        if not others: QMessageBox.information(self, 'Room names', 'Add the floor plan to this plan first (File ▸ Add files to this plan…).'); return
+        from planclean import rooms
+        from planclean.vec import in_region
+        page, reg = self.sheet.page, tuple(self.region)
+        names = self.profile.room_names if self.profile else {}
+        def work(prog):
+            mine = [p for p in page.get_drawings() if in_region(p, reg)]
+            kw = dict(min_score=0.2, near_best=1.0) if picked else {}       # the sheet you picked: its best spot, however weak
+            return rooms.find_rooms(mine, reg, [(k, sh.page) for k, sh in enumerate(others)], names, prog, **kw)
+        def done(r):
+            if r is None:
+                if picked:
+                    QMessageBox.information(self, 'Room names', f'Couldn\'t find room names on {others[0].label} for this area. Use Add Note to type them in.'); return
+                all_ = [sh for sh in self.sheets if sh is not self.sheet and sh.kind == 'pdf']
+                b = QMessageBox.question(self, 'Room names',
+                    'Couldn\'t find room names for this area on the other sheets in this plan.\n\n'
+                    'If the floor plan isn\'t in this plan yet, add it (File ▸ Add files to this plan…) and try again.\n\n'
+                    'Pick the sheet yourself instead?', QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+                if b != QMessageBox.Yes: return
+                labels = [sh.label for sh in all_]
+                last = getattr(self, '_rooms_sheet', None)
+                choice, ok = QInputDialog.getItem(self, 'Room names', 'Which sheet shows the room names for this floor?', labels,
+                                                  labels.index(last) if last in labels else 0, False)
+                if ok: self._rooms_sheet = choice; self.rooms_from_sheet([all_[labels.index(choice)]])
+                return
+            k, found, _ = r
+            self._add_rooms(found, others[k])
+        run_in_thread(self, work, done, 'Looking for the room names…')
+
+    def _add_rooms(self, found, sh):
+        """found: [(name, x, y)] in this sheet's page points, right where each sits on the floor plan."""
+        res = self.result
+        have = [(' '.join(t.lines).upper(), *res.to_page(t.x, t.y)) for t in res.texts if t.kind == 'room']
+        new = []
+        for name, x, y in found:
+            if any(math.hypot(hx - x, hy - y) < (60 if n == name.upper() else 20) for n, hx, hy in have): continue   # already named here
+            new.append((name, x, y)); have.append((name.upper(), x, y))
+        if not new:
+            QMessageBox.information(self, 'Room names', f'Found {len(found)} room name{"s" if len(found) != 1 else ""} on {sh.label} '
+                                    'for this area, but they\'re all here already. Nothing new to add.'); return
+        self._snap()
+        for name, x, y in new:
+            X, Y = self._to_drawing(x, y); res.texts.append(Text('room', [name], X, Y))
+        self.draw_result(); self.fill_review()
+        msg = f'Added {len(new)} room name{"s" if len(new) != 1 else ""} from {sh.label}, each where it sits on that sheet: ' + ', '.join(n for n, _, _ in new) + '.'
+        if len(found) > len(new): msg += f'\n\n{len(found) - len(new)} {"were" if len(found) - len(new) > 1 else "was"} already here.'
+        msg += '\n\nClick one to change it, or Delete it if it\'s wrong.'
+        QMessageBox.information(self, 'Room names', msg + '\n\n⌘Z undoes it.')
+
+    def fixtures_from_sheet(self):
+        """Toilets, sinks, counters, tubs, showers and stairs from the floor plan: the part of another sheet whose
+        walls match this area, cleaned as a blank plan, and what it has inside the building that this one doesn't."""
+        res = self.result
+        if not res or res.stats.get('kind') == 'elevation' or not self.region or self.sheet.kind != 'pdf': return
+        others = [sh for sh in self.sheets if sh is not self.sheet and sh.kind == 'pdf']
+        if not others: QMessageBox.information(self, 'Fixtures', 'Add the floor plan to this plan first (File ▸ Add files to this plan…).'); return
+        from planclean import fixtures
+        walls = [[res.to_page(x, y) for x, y in pts] for role, pts, f in res.lines if role in ('wall', 'opening')]
+        srcs = [(sh.doc.name, sh.index) for sh in others]
+        def work(prog):
+            import pymupdf
+            docs = {}
+            pages = []
+            for k, (path, i) in enumerate(srcs):       # its own copy: the pages on screen aren't touched from here
+                if path not in docs: docs[path] = pymupdf.open(path)
+                pages.append((k, docs[path][i]))
+            return fixtures.find_floor_plan(pages, walls, prog)
+        def found(r):
+            if r is None:
+                QMessageBox.information(self, 'Fixtures', 'Couldn\'t find the floor plan for this area on the other sheets in this plan.\n\n'
+                                        'If it isn\'t in this plan yet, add it (File ▸ Add files to this plan…) and try again.'); return
+            k, dx, dy, _ = r; sh = others[k]
+            x0, y0, x1, y1 = self.region
+            prof = getattr(self, '_clean_prof', None) or self.profile
+            job = CleanJob(sh.doc.name, sh.index, (x0 + dx, y0 + dy, x1 + dx, y1 + dy), prof, 'blank')
+            dlg = QProgressDialog(f'Cleaning {sh.label} for its fixtures…', 'Cancel', 0, 0, self)
+            dlg.setWindowModality(Qt.WindowModal); dlg.setMinimumDuration(0); dlg.show()
+            timer = QTimer(self)
+            def tick():
+                for kind, payload in job.poll():
+                    if kind == 'progress': dlg.setLabelText(f'Cleaning {sh.label} for its fixtures: {payload}')
+                    elif kind in ('done', 'failed'):
+                        timer.stop()
+                        try: dlg.canceled.disconnect(cancel)     # closing it would count as Cancel
+                        except Exception: pass
+                        dlg.close()
+                        if kind == 'failed': QMessageBox.critical(self, 'Something went wrong', str(payload)[-2000:]); return
+                        self._add_fixtures(fixtures.fixture_lines(payload, self.result), sh); return
+            def cancel():
+                timer.stop(); job.cancel(); self.statusBar().showMessage('Cancelled.', 4000)
+            dlg.canceled.connect(cancel)
+            timer.timeout.connect(tick); job.start(); timer.start(200)
+        run_in_thread(self, work, found, 'Looking for the floor plan…')
+
+    def _add_fixtures(self, lines, sh):
+        if not lines:
+            QMessageBox.information(self, 'Fixtures', f'Found the floor plan on {sh.label}, but it has no fixtures here that this plan doesn\'t.'); return
+        self._snap()
+        self.result.lines += [('opening', p, False) for p in lines]
+        self.draw_result(); self.fill_review()
+        QMessageBox.information(self, 'Fixtures', f'Added the toilets, sinks, counters, tubs, showers and stairs from {sh.label}, '
+                                'lined up by the walls.\n\n⌘Z undoes it.')
+
+    def copy_electrical_from(self):
+        """Pick a cleaned plan of the same house and level (another elevation) and copy its electrical onto this one."""
+        if not self.result or self.result.stats.get('kind') == 'elevation':
+            QMessageBox.information(self, 'Copy Electrical', 'Clean the blank plan first, then copy the electrical onto it.'); return
+        rows = []                                  # (shown name, plan, item)
+        here = self.plan
+        if here:
+            for i, it in enumerate(here.items):
+                if i != self.editing and not is_elev(it.area_type): rows.append((area_name(it), here, it))
+        for name, folder, _, builder in Plan.list_saved():
+            if here and Path(folder) == Path(here.folder): continue
+            if self.profile and builder and builder != self.profile.name: continue
+            try: p = Plan.load(folder)
+            except Exception: continue
+            rows += [(f'{name} ▸ {area_name(it)}', p, it) for it in p.items if not is_elev(it.area_type)]
+        if not rows:
+            QMessageBox.information(self, 'Copy Electrical', 'There are no cleaned-up plans to copy from yet. Clean and add the electrical plan first.'); return
+        d = QDialog(self); d.setWindowTitle('Copy Electrical From'); v = QVBoxLayout(d)
+        v.addWidget(QLabel('<b>Copy the electrical from which cleaned-up plan?</b><br>Pick the same level of the same house.'))
+        lst = QListWidget()
+        for name, _, _ in rows: lst.addItem(name)
+        lst.setCurrentRow(0); lst.setMinimumWidth(460); lst.setMinimumHeight(240); v.addWidget(lst)
+        lst.itemDoubleClicked.connect(lambda _: d.accept())
+        bb = QDialogButtonBox(); go = bb.addButton('Copy', QDialogButtonBox.AcceptRole); go.setProperty('kind', 'primary')
+        bb.addButton(QDialogButtonBox.Cancel); bb.accepted.connect(d.accept); bb.rejected.connect(d.reject); v.addWidget(bb)
+        if d.exec() != QDialog.Accepted or lst.currentRow() < 0: return
+        name, p, it = rows[lst.currentRow()]
+        try: src = p.result(it)
+        except Exception as e: QMessageBox.warning(self, 'Copy Electrical', f'Could not read that plan:\n{e}'); return
+        from planclean.copyelec import copy_electrical
+        self._snap()
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try: r = copy_electrical(src, self.result, area_name(it))
+        finally: QApplication.restoreOverrideCursor()
+        res = self.result
+        self.summary.setText(f'{len(res.symbols)} symbols, {sum(1 for t in res.texts if t.kind == "room")} room names, '
+                             f'{sum(1 for t in res.texts if t.kind == "note")} notes')
+        self.draw_result(); self.fill_review(); self._update_undo_btn()
+        msg = f'Copied {r["symbols"]} symbols, {r["wires"]} wires and {r["notes"]} notes from {name}.'
+        if r['check']: msg += f'\n\n{r["check"]} symbol{"s are" if r["check"] != 1 else " is"} in Needs a Look: {"their walls are" if r["check"] != 1 else "its wall is"} different on this plan.'
+        if r['fit'] < 0.6: msg += f'\n\nOnly {int(r["fit"] * 100)}% of the walls lined up. Check that it\'s the same house and level.'
+        QMessageBox.information(self, 'Copy Electrical', msg + '\n\n⌘Z undoes it.')
+
     def _update_heights_btn(self):
         """The builder's own sheet already has ceiling heights: nothing to copy."""
         from planclean.heights import is_height
         self.heights_btn.setEnabled(bool(self.result) and self.result.stats.get('kind') != 'elevation')   # repeats are skipped
+        if hasattr(self, 'rooms_btn'): self.rooms_btn.setEnabled(bool(self.result) and self.result.stats.get('kind') != 'elevation')
+        if hasattr(self, 'fixtures_btn'):
+            self.fixtures_btn.setEnabled(bool(self.result) and self.result.stats.get('kind') != 'elevation' and bool(self.sheet)
+                                         and self.sheet.kind == 'pdf')
 
     def rotate_sel(self, step=1):
         """Turn the selected symbol a quarter turn (step 1 clockwise, -1 the other way)."""
@@ -2343,10 +3279,28 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f'Could not learn from that symbol ({e}).', 5000)
 
     def _worth_learning(self, ex):
-        """A picture worth keeping as an example: something drawn there (not a click on bare paper)."""
+        """A picture worth keeping as an example: something drawn there (not a click on bare paper), and not one that
+        would turn up all over this sheet. Tried on the boxed area first: if it finds many more of its type than the
+        cleanup did (a label, a dimension tick or a line learned as an outlet), you're asked first."""
         try:
-            t = ex.image()
-            return float(t.std()) >= 1.0
+            if float(ex.image().std()) < 1.0: return False
+            t = self.teacher
+            if t is None or self.result is None: return True
+            from planclean.detect import classify
+            found = sum(1 for h in classify(t.img, t.R, [ex], t.anchors) if h['cls'] == ex.cls)
+            have = sum(1 for s in self.result.symbols if s.cls == ex.cls)
+            if found > max(have * 1.5, have + 5):
+                # many more than were found: a label, a tick or a line learned as the symbol (Micha's rows of outlets),
+                # or a symbol the cleanup was missing everywhere. Asked, not guessed.
+                kind = sym_label(ex.cls).split(' (')[0].lower()
+                ok = QMessageBox.question(self, 'Learn this symbol?',
+                                          f'Learned from this spot, the {kind} picture would find {found} on this sheet '
+                                          f'(the cleanup found {have}).\n\nIf you clicked a real {kind} that was being missed, '
+                                          'learn it. If it was a label, a dimension or a line, don\'t: every one of those '
+                                          f'would become a {kind}.', QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+                if ok != QMessageBox.Yes:
+                    self._not_learned = 'Not learned.'; self.statusBar().showMessage(self._not_learned, 6000); return False
+            return True
         except Exception: return False
 
     def _learn_drop(self, t):
@@ -2444,6 +3398,32 @@ class MainWindow(QMainWindow):
             if self.settings.block_library != old: self._lib = None; self._shapes = None
             if self.plan: self.fill_items()
 
+    def ask_missing_elevations(self):
+        """A plan with several elevations: plans and options with none set are asked for before saving, so each
+        goes in the right box (an option can be for every elevation). False: cancelled."""
+        if len(self.plan.elevations) < 2: return True
+        todo = [it for it in self.plan.items if not is_elev(it.area_type) and not it.elevation]
+        if not todo: return True
+        d = QDialog(self); d.setWindowTitle('Set Elevations'); v = QVBoxLayout(d); d.setMinimumWidth(520)
+        lbl = QLabel(f'<b>{len(todo)} area{"s have" if len(todo) != 1 else " has"} no elevation set.</b><br>Pick which elevation each '
+                     'goes with on the DWG. An option for every elevation can stay at All Elevations.')
+        lbl.setWordWrap(True); v.addWidget(lbl)
+        from PySide6.QtWidgets import QFormLayout
+        form = QFormLayout(); combos = []
+        for it in todo:
+            cb = QComboBox(); cb.addItem('All Elevations', ALL_ELEVATIONS) if it.area_type == 'Option' else cb.addItem('Not Set', '')
+            for n in self.plan.elevations: cb.addItem(n, n)
+            fe = self.plan.file_elevations.get(it.file, '')
+            if fe: cb.setCurrentIndex(max(0, cb.findData(fe)))
+            cb.setMinimumWidth(200); form.addRow(area_name(it), cb); combos.append((it, cb))
+        v.addLayout(form)
+        bb = QDialogButtonBox(); go = bb.addButton('Save', QDialogButtonBox.AcceptRole); go.setProperty('kind', 'primary')
+        bb.addButton(QDialogButtonBox.Cancel); bb.accepted.connect(d.accept); bb.rejected.connect(d.reject); v.addWidget(bb)
+        if d.exec() != QDialog.Accepted: return False
+        for it, cb in combos: it.elevation = cb.currentData() or ''
+        self.plan.save(); self.fill_items()
+        return True
+
     def save_plan_dwg(self):
         """Write every area in the plan into one drawing."""
         if self.result is not None:
@@ -2454,6 +3434,7 @@ class MainWindow(QMainWindow):
             if r == QMessageBox.Yes: self.add_to_plan()
         if not (self.plan and self.plan.items):
             QMessageBox.information(self, 'Save drawing', 'Nothing in the plan yet. Clean an area and click Add to plan first.'); return
+        if not self.ask_missing_elevations(): return
         n_plan = sum(1 for it in self.plan.items if it.area_type == 'Electrical plan')
         n_opt = sum(1 for it in self.plan.items if it.area_type == 'Option')
         n_el = sum(1 for it in self.plan.items if is_elev(it.area_type))
@@ -2493,7 +3474,13 @@ class MainWindow(QMainWindow):
                 # an area left as a plan whose title says OPT. is an option all the same
                 opt = [it.area_type == 'Option' or (not it.elevation and is_option(r)) for r, it in zip(results, items)]
                 plans = [(r, it.elevation, it.level) for r, it, o in zip(results, items, opt) if not o]
-                opts = [r for r, o in zip(results, opt) if o]
+                opts = [(r, it.elevation) for r, it, o in zip(results, items, opt) if o]
+                if len(self.plan.elevations) > 1:
+                    # options of several elevations share the Options box: grouped by elevation, each title saying which
+                    order = [e.upper() for e in self.plan.elevations]
+                    opts.sort(key=lambda p: order.index(p[1].upper()) if p[1] and p[1].upper() in order else len(order))
+                    opts = [with_elevation(r, e) if e and e != ALL_ELEVATIONS else r for r, e in opts]
+                else: opts = [r for r, _ in opts]
                 res, spill = on_board(board, plans, opts, self.settings.text_height_title, self.plan.project, self.plan.name, self.plan.elevations)
                 if spill:      # more plans than boxes: they go above the board
                     extra = dxfout._moved_clear_of(combine(spill, self.settings.text_height_title), base)
@@ -2574,6 +3561,13 @@ def main():
     app = QApplication(sys.argv); app.setApplicationName('Plan Cleanup')
     from . import style; style.apply(app)
     w = MainWindow(); w.showMaximized()          # fill the screen (not macOS full-screen mode)
+    class _QuitWatch(QObject):
+        """Quit from the Dock (or the Mac logging out) with a window like New plan open: close it, then quit."""
+        def eventFilter(self, obj, ev):
+            if obj is app and ev.type() == QEvent.Quit and any(isinstance(d, QDialog) and d.isVisible() for d in app.topLevelWidgets()):
+                w.quit_app(); return True       # (the quit it ends with comes back here too, with nothing open: let it through)
+            return False
+    _qw = _QuitWatch(app); app.installEventFilter(_qw)
     if len(sys.argv) > 1: w.load(sys.argv[1:])
     else:
         from planclean.profile import config_dir

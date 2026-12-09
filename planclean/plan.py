@@ -27,6 +27,7 @@ class PlanItem:
     level: str = ''              # 'Upper' | 'Main' | 'Lower' ('' = read from its title)
     added: float = 0.0
     title: str = None            # the area's own name from its sheet title ('Opt. Bed4 w/ Bath 3'); '' = none found
+    name: str = ''               # the user's own name for it in the Cleaned Up Plans list ('' = the usual one)
 
 
 GENERIC_TITLE = re.compile(r"\b(ELECTRICAL|LIGHTING|POWER|FLOOR|PLAN|PLANS|1ST|2ND|3RD|FIRST|SECOND|THIRD|BASEMENT|FLR\.?|LEVEL|MAIN|UPPER|LOWER|SCALE.*)\b\.?")
@@ -55,6 +56,7 @@ class Plan:
     project: str = ''            # fills PROJECT NAME on the template
     elevations: list = field(default_factory=list)   # fill the ELEVATION labels, e.g. ['Modern', 'Traditional']
     items: list = field(default_factory=list)
+    file_elevations: dict = field(default_factory=dict)   # a builder PDF per elevation: file -> elevation name
     folder: str = ''
 
     # ----- storage
@@ -85,9 +87,15 @@ class Plan:
         d = json.loads((Path(folder) / 'plan.json').read_text())
         items = [PlanItem(**{k: v for k, v in it.items() if k in PlanItem.__dataclass_fields__}) for it in d.get('items', [])]
         for it in items: it.region = tuple(it.region)
+        # an elevation named by its letter alone ('A') is Elevation A
+        full = lambda e: f'Elevation {e.strip().upper()}' if isinstance(e, str) and re.fullmatch(r'\s*[A-Za-z]\s*', e) else e
+        for it in items: it.elevation = full(it.elevation)
+        d['elevations'] = [full(e) for e in d.get('elevations', [])]
+        d['file_elevations'] = {f: full(e) for f, e in (d.get('file_elevations') or {}).items()}
         return Plan(name=d.get('name', Path(folder).name), builder=d.get('builder', ''), files=d.get('files', []),
                     dwg_path=d.get('dwg_path', ''), template=d.get('template', ''), project=d.get('project', ''),
-                    elevations=d.get('elevations', []), items=items, folder=str(folder))
+                    elevations=d['elevations'], items=items, folder=str(folder),
+                    file_elevations=d['file_elevations'])
 
     def save(self):
         d = asdict(self); d.pop('folder')
@@ -100,6 +108,12 @@ class Plan:
     def add_files(self, files):
         for f in files:
             if f not in self.files: self.files.append(f)
+        self.save()
+
+    def remove_file(self, f):
+        """Take a builder file out of the plan (the areas already cleaned from it stay)."""
+        self.files = [x for x in self.files if x != f]
+        self.file_elevations = {k: v for k, v in self.file_elevations.items() if k != f and not k.startswith(f + '#')}
         self.save()
 
     def _store(self, res: Result) -> str:
@@ -131,7 +145,10 @@ class Plan:
 
 def reattach(res: Result, kind, profile, region):
     """Give a stored result back its link to the source sheet (for the preview)."""
-    if kind == 'pdf':
+    if kind == 'pdf' and res.stats.get('sheet_map'):              # cleaned turned upright and/or enlarged
+        from planclean.result import sheet_mapper
+        res.to_page = sheet_mapper(res.stats['sheet_map'])
+    elif kind == 'pdf':
         K, x0, y0 = res.stats.get('inches_per_pt', profile.inches_per_pt), region[0], region[1]   # the scale it was cleaned at
         res.to_page = lambda X, Y: (X / K + x0, -Y / K + y0)
     else:
@@ -309,3 +326,39 @@ def on_board(board, plan_results, option_results, title_h=9.0, project='', plan_
     for name, (_, e) in zip(elevations, cols):
         if name.strip(): _set_label(e, name.strip().upper())
     return out, spill
+
+
+# ----- which elevation a builder's PDF or page is for
+def elevation_name(letter_or_name, known=()):
+    """'A' -> 'Elevation A' (or the plan's own name for it, when it has one)."""
+    n = (letter_or_name or '').strip()
+    if not n: return ''
+    full = f'Elevation {n.upper()}' if re.fullmatch(r'[A-Za-z]|\d{1,2}', n) else n   # 'B' or '2' alone: Elevation B / Elevation 2
+    for k in known:
+        if k.upper() in (n.upper(), full.upper()): return k
+    return full
+
+
+def guess_file_elevation(path, known=()):
+    """From a PDF's name: 'C375-A.pdf' is Elevation A, 'Plan 2 Modern.pdf' is Modern (one of the plan's names)."""
+    stem = Path(path).stem.upper()
+    for n in known:
+        if re.search(r'(?<![A-Z])' + re.escape(n.upper()) + r'(?![A-Z])', stem): return n
+    if re.search(r'(?:REV(?:ISION)?|PART|SHEET|SET|PG|PAGE|VOL)\.?\s*[-_ ]?\s*[A-H]$', stem): return ''   # 'Rev B', 'Part A': not an elevation
+    m = re.search(r'(?:ELEV(?:ATION)?\.?\s*|[-_ ])([A-H])$', stem)
+    return elevation_name(m.group(1), known) if m else ''
+
+
+Q = r"""['"‘’“”]"""
+def guess_page_elevation(text, known=()):
+    """From a sheet's own words, when one PDF has every elevation: "1ST LEVEL FLOOR PLAN - 'A'", "ELEVATION 'B'",
+    or one of the plan's elevation names. A sheet that names several (or none) gives ''."""
+    t = ' '.join((text or '').upper().split())
+    found = set()
+    for m in re.finditer(r'(?:PLAN|ELEVATION|ELEV\.?)\s*[-–:]?\s*' + Q + r'([A-H])' + Q, t): found.add(m.group(1))
+    for m in re.finditer(r'\bELEVATION\s+([A-H])\b(?!\s*-?\s*\d)', t): found.add(m.group(1))
+    names = {n for n in known if not re.fullmatch(r'ELEVATION [A-Z]', n.upper())
+             and re.search(r'(?<![A-Z])' + re.escape(n.upper()) + r'(?![A-Z])', t)}
+    if len(found) == 1 and not names: return elevation_name(found.pop(), known)
+    if len(names) == 1 and not found: return names.pop()
+    return ''

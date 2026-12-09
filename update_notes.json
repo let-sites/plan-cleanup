@@ -1,0 +1,39 @@
+{
+ "_about": "Claude's running list of what's new, for File > Publish Update. Major features and bug fixes only, one line each, in plain words for the team (no per-builder teaching details: a builder going live is one line). The app adds any line here that isn't in the box yet; your edits in the box are kept on your Mac.",
+ "stable": [
+  "Employees: adding or approving a symbol no longer quietly changes the builder for the rest of the session (it could turn labels and dimension ticks into outlets on every clean after). Only an admin's fixes teach the builder.",
+  "Report a Problem now includes the symbol counts, the Needs a look list, and the builder settings exactly as the app was using them.",
+  "American Legend: on some plans the whole electrical layer was being left off as \"options wiring\", so most symbols were missed (Micha's 2nd floor). Fixed.",
+  "American Legend: smoke detectors (a ring with a black dot) and CO/smoke detectors (a filled ring) are found.",
+  "Elevations: revision clouds and the numbered revision triangles are taken off (Micha's C407-A elevation).",
+  "New Room Names and Fixtures buttons: copy room names, toilets, sinks, counters, tubs and stairs from the matching floor plan.",
+  "Ceiling Heights and Room Names find the floor plan much faster.",
+  "Cleaning is faster, about twice as fast for builders with typed text (Pulte).",
+  "Step 1 guesses what your box is (plan, option, blank plan or elevation) and shows the sheet's scale, with Measure the Scale for sheets printed small.",
+  "Rotate: this page or all pages, and which way.",
+  "Remove a PDF added by mistake: the ✕ next to Sheets, or right-click a sheet.",
+  "Rename an area in Cleaned Up Plans: double-click or right-click it.",
+  "Moved room names and ceiling heights now stay moved in the DWG. Add to Plan on a box already in the plan replaces it instead of adding a second copy, and changes to a reopened area are saved when you move on.",
+  "American Legend: fewer leftover lines from switches, outlets and exhaust fans; gangs of switches each get their own wire; fans are found.",
+  "Elevations: revision clouds, pitch marks, level lines and dimensions are taken off more cleanly, and the whole elevation stays when the box is tight.",
+  "Room names keep their own number (Bath 4 no longer becomes BATH 3).",
+  "Builders: a \"Ready for the team\" checkbox. Until it's ticked, only the admin sees that builder, so a builder still being taught stays hidden."
+ ],
+ "everything": [
+  "Koelbel is live: their plans (printed small, with grey walls) clean like any other builder.",
+  "New Room Names and Fixtures buttons: copy room names, toilets, sinks, counters, tubs and stairs from the matching floor plan.",
+  "Ceiling Heights and Room Names find the floor plan much faster.",
+  "Cleaning is faster, about twice as fast for builders with typed text (Pulte).",
+  "Step 1 guesses what your box is (plan, option, blank plan or elevation) and shows the sheet's scale, with Measure the Scale for sheets printed small.",
+  "Rotate: this page or all pages, and which way.",
+  "Remove a PDF added by mistake: the ✕ next to Sheets, or right-click a sheet.",
+  "Rename an area in Cleaned Up Plans: double-click or right-click it.",
+  "Moved room names and ceiling heights now stay moved in the DWG. Add to Plan on a box already in the plan replaces it instead of adding a second copy, and changes to a reopened area are saved when you move on.",
+  "American Legend: fewer leftover lines from switches, outlets and exhaust fans; gangs of switches each get their own wire; fans are found.",
+  "Elevations: revision clouds, pitch marks, level lines and dimensions are taken off more cleanly, and the whole elevation stays when the box is tight.",
+  "Room names keep their own number (Bath 4 no longer becomes BATH 3).",
+  "Employees' fixes no longer change the builder's settings; only an admin's fixes teach the builder.",
+  "Report a Problem includes more detail for fixing what went wrong.",
+  "Builders: a \"Ready for the team\" checkbox. Until it's ticked, only the admin sees that builder, so a builder still being taught stays hidden."
+ ]
+}

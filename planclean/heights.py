@@ -142,46 +142,116 @@ def _match(o, e):
     _, s, _, loc = cv2.minMaxLoc(r)
     return float(s), loc
 
+_SHEETS = {}
+
+def _bezier(it, T):
+    import numpy as np
+    a, b, c, d = (np.array(v) for v in it[1:5])
+    return (1 - T) ** 3 * a + 3 * (1 - T) ** 2 * T * b + 3 * (1 - T) * T ** 2 * c + T ** 3 * d
+
+def sheet_look(page):
+    """A sheet's longer lines as a small blurred picture (half a pixel a point, in the sheet's own points: the same
+    picture _blurred(_strokes(...)) makes) and its typed words. Drawn straight from the PDF's own list of lines,
+    a few times quicker than reading each one in, and the same sheets are searched again for every box, so each
+    is kept once made."""
+    import cv2, numpy as np
+    k = (page.parent.name, page.number, page.rotation)
+    if k not in _SHEETS:
+        r = page.rect if page.rotation % 180 == 0 else page.mediabox
+        img = np.zeros((int(r.height * 0.5) + 1, int(r.width * 0.5) + 1), np.uint8)
+        T = np.linspace(0, 1, 10)[:, None]
+        lines, fills = [], []
+        for p in page.get_cdrawings():
+            x0, y0, x1, y1 = p['rect']
+            if max(x1 - x0, y1 - y0) <= 12: continue
+            pcs = []
+            for it in p['items']:
+                if it[0] == 'l': pcs.append(np.array([it[1], it[2]]))
+                elif it[0] == 'c': pcs.append(_bezier(it, T))
+                elif it[0] == 're':
+                    a, b, c, d = it[1]; pcs.append(np.array([[a, b], [c, b], [c, d], [a, d], [a, b]]))
+                elif it[0] == 'qu':
+                    q = it[1]; pcs.append(np.array([q[0], q[1], q[3], q[2], q[0]]))
+            if p['type'] in ('f', 'fs') and len(pcs) > 3:     # a solid drawn as triangles: their shared edges aren't lines (vec.polylines)
+                key = lambda q: tuple(sorted([(round(float(q[0][0]), 2), round(float(q[0][1]), 2)), (round(float(q[-1][0]), 2), round(float(q[-1][1]), 2))]))
+                seen = {}
+                for pc in pcs:
+                    if len(pc) == 2: seen[key(pc)] = seen.get(key(pc), 0) + 1
+                pcs = [pc for pc in pcs if len(pc) != 2 or seen[key(pc)] == 1] or pcs
+            q = [((pc - [r.x0, r.y0]) * 8).round().astype(np.int32) for pc in pcs]     # half a pixel a point, in 16ths
+            lines += q
+            if p['type'] in ('f', 'fs'): fills += [x for x in q if len(x) > 2]
+        for f in fills: cv2.fillPoly(img, [f], 255, cv2.LINE_AA, shift=4)     # one by one: together, overlaps cancel out
+        if lines: cv2.polylines(img, lines, False, 255, 1, cv2.LINE_AA, shift=4)
+        _SHEETS[k] = (cv2.GaussianBlur(img.astype(np.float32), (0, 0), 1.5), ocr.typed_words(page_text(page), page.rotation))
+    return _SHEETS[k]
+
+def _letter_count(page, reg):
+    """How much small drawn writing (letters drawn as lines) the sheet has in reg."""
+    n = 0
+    for p in page.get_cdrawings():
+        x0, y0, x1, y1 = p['rect']
+        if p['type'] not in ('f', 'fs') and max(x1 - x0, y1 - y0) < 30 and x0 >= reg[0] and x1 <= reg[2] and y0 >= reg[1] and y1 <= reg[3]: n += 1
+    return n
+
+def _letters(paths, reg):
+    return [p for p in paths if not is_filled(p) and max(p['rect'].width, p['rect'].height) < 30
+            and p['rect'].x0 >= reg[0] and p['rect'].x1 <= reg[2] and p['rect'].y0 >= reg[1] and p['rect'].y1 <= reg[3]]
+
+def _read_heights(letters, oreg, rotation, turns):
+    return snap_heights([dict(w, n=fix_reading(w['n'])) for w in ocr.read_words(letters, oreg, rotation, scale=3, turns=turns)])
+
 def find_heights(area_paths, region, sheets, progress=lambda m: None, min_score=0.45, inset=24.0):
     """Look through the other sheets for the one whose drawing matches this area and that has ceiling heights
     there. sheets: [(key, page)]. Returns (key, words, (dx, dy), score) or None. dx, dy move that sheet onto
     this one."""
-    from .vec import page_text
     mine = _strokes(area_paths)
     if len(mine) < 5: return None
     e = _blurred(mine, region, 0.5)
     matches = []
-    for n, (key, page) in enumerate(sheets):
+    for n, (key, pg) in enumerate(sheets):
         progress(f'Looking for the floor plan ({n + 1} of {len(sheets)} sheets)')
-        typed = ocr.typed_words(page_text(page), page.rotation)
+        o, typed = sheet_look(pg)
         if len(typed) >= 20 and not any(is_height(w['n'].upper()) for w in typed): continue   # typed, and no heights on it
-        r = page.rect if page.rotation % 180 == 0 else page.mediabox
-        full = (r.x0, r.y0, r.x1, r.y1)
-        paths = page.get_drawings()
-        s, loc = _match(_blurred(_strokes(paths), full, 0.5), e)
+        s, loc = _match(o, e)
         if s >= min_score:
-            matches.append((s, key, page, paths, typed, (region[0] - (full[0] + loc[0] / 0.5), region[1] - (full[1] + loc[1] / 0.5))))
+            r = pg.rect if pg.rotation % 180 == 0 else pg.mediabox
+            matches.append([s, key, pg, typed, (region[0] - (r.x0 + loc[0] / 0.5), region[1] - (r.y0 + loc[1] / 0.5))])
     matches.sort(key=lambda m: -m[0])
+    if not matches: return None
+    matches = [m for m in matches if m[0] >= matches[0][0] - 0.3][:8]
+    # Heights are words: a sheet of typed words says at once whether it has some there. Drawn letters have to be
+    # read (seconds each), so the likeliest sheet goes first: the floor plan carries far more writing in the area
+    # (dimensions, notes, the heights) than this sheet or its twins (the other electrical and plumbing sheets).
+    mine_letters = len(_letters(area_paths, region))
+    def inside(words, dx, dy):
+        return [w for w in words if is_height(w['n'].upper()) and region[0] + inset <= w['cx'] + dx <= region[2] - inset
+                and region[1] + inset <= w['cy'] + dy <= region[3] - inset]
+    typed_hit, drawn = [], []
+    for m in matches:
+        s, key, pg, typed, (dx, dy) = m
+        if len(typed) >= 20:
+            if inside(typed, dx, dy): typed_hit.append(m)
+            continue
+        oreg = (region[0] - dx, region[1] - dy, region[2] - dx, region[3] - dy)
+        drawn.append((_letter_count(pg, oreg) >= 1.3 * mine_letters, s, m))
     best = None
-    for s, key, page, paths, words, (dx, dy) in matches[:5]:
-        if best is not None and s < best[3] - 0.01: break
-        if len(words) < 20:            # letters drawn as lines: read just the matching part of that sheet
+    if typed_hit:
+        s, key, pg, typed, (dx, dy) = typed_hit[0]
+        best = (key, typed, (dx, dy), s, pg.get_drawings())
+    else:
+        drawn.sort(key=lambda d: (not d[0], -d[1]))
+        for more, s, (_, key, pg, typed, (dx, dy)) in drawn[:4]:
             progress('Reading the ceiling heights')
             oreg = (region[0] - dx, region[1] - dy, region[2] - dx, region[3] - dy)
-            letters = [p for p in paths if not is_filled(p) and max(p['rect'].width, p['rect'].height) < 30
-                       and p['rect'].x0 >= oreg[0] and p['rect'].x1 <= oreg[2] and p['rect'].y0 >= oreg[1] and p['rect'].y1 <= oreg[3]]
-            got = snap_heights([dict(w, n=fix_reading(w['n'])) for w in ocr.read_words(letters, oreg, page.rotation)])
-            # a second read at another size: small drawn letters the first one missed or misread often come through
-            more = snap_heights([dict(w, n=fix_reading(w['n'])) for w in ocr.read_words(letters, oreg, page.rotation, scale=3)])
-            hs = [w for w in got if is_height(w['n'].upper())]
-            got += [w for w in more if is_height(w['n'].upper()) and not any(abs(w['cx'] - h['cx']) < 12 and abs(w['cy'] - h['cy']) < 12 for h in hs)]
-            words = words + got
-        inside = [w for w in words if is_height(w['n'].upper()) and region[0] + inset <= w['cx'] + dx <= region[2] - inset
-                  and region[1] + inset <= w['cy'] + dy <= region[3] - inset]
-        if not inside: continue
-        if best is None or len(inside) > best[4]: best = (key, words, (dx, dy), s, len(inside), paths)
+            paths = pg.get_drawings(); lt = _letters(paths, oreg)
+            got = _read_heights(lt, oreg, pg.rotation, (0,))      # the level text first: it says if this is the sheet
+            if not inside(got, dx, dy): continue
+            got += _read_heights(lt, oreg, pg.rotation, (1,))     # then what's written up the page (a narrow room)
+            best = (key, typed + got, (dx, dy), s, paths)
+            break
     if best is None: return None
-    key, words, (dx, dy), s, _, paths = best
+    key, words, (dx, dy), s, paths = best
     # then to the point: the same match at full size, just around that spot
     reach = 6
     oreg = (region[0] - dx - reach, region[1] - dy - reach, region[2] - dx + reach, region[3] - dy + reach)

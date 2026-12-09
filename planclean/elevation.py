@@ -5,7 +5,7 @@ lines, roof pitch marks, material notes (STONE, SIDING, TRIM, VERIFY ...) and th
 The sheet title (FRONT ELEVATION) and the scale line come back as clean text.
 """
 from __future__ import annotations
-import difflib, math, re
+import difflib, re
 from collections import defaultdict
 import numpy as np
 import pymupdf
@@ -64,102 +64,10 @@ def outline_pen(paths, M, width):
         rs = [_drect(p, M) for p in ps]
         span = max(r[2] for r in rs) - min(r[0] for r in rs)
         w = ps[0].get('width') or 0
+        # (a pen of nothing but short strokes is lettering, the title's: never the building)
+        if sum(1 for r in rs if max(r[2] - r[0], r[3] - r[1]) > 40) < 2: continue
         if len(ps) >= 5 and span > 0.3 * width and (best is None or w > best[0]): best = (w, k)
     return best[1] if best else None
-
-
-def _cloud_ends(p):
-    it = p['items']
-    def pt(i, first):
-        if i[0] == "re": q = i[1].tl
-        elif i[0] == 'qu': q = i[1].ul
-        else: q = i[1] if first else i[-1]
-        return q.x, q.y
-    return pt(it[0], True), pt(it[-1], False)
-
-def revision_clouds(pl):
-    """A revision cloud on an elevation: runs of small scallops, end to end (broken where it crosses the
-    drawing's lines), that together go round an area. Indexes of their pieces."""
-    from collections import defaultdict
-    def chord(p):
-        (ax, ay), (bx, by) = _cloud_ends(p); return math.hypot(bx - ax, by - ay)
-    arcs = [k for k, p in enumerate(pl) if p['type'] == 's' and 1 <= len(p['items']) <= 3
-            and all(i[0] == 'c' for i in p['items']) and max(p['rect'].width, p['rect'].height) <= 24 and 5 <= chord(p) <= 22]
-    key = lambda q: (round(q[0] * 2), round(q[1] * 2))
-    at = defaultdict(list)
-    for k in arcs:
-        for q in _cloud_ends(pl[k]): at[key(q)].append(k)
-    if any(len(v) > 2 for v in at.values()) and sum(len(v) > 2 for v in at.values()) > 0.1 * len(at): return set()   # a field of scales (shingles)
-    seen, runs = set(), []
-    for k in arcs:
-        if k in seen: continue
-        comp, todo = {k}, [k]
-        while todo:
-            j = todo.pop()
-            for q in _cloud_ends(pl[j]):
-                for i in at[key(q)]:
-                    if i not in comp: comp.add(i); todo.append(i)
-        seen |= comp
-        deg = defaultdict(int)
-        for j in comp:
-            for q in _cloud_ends(pl[j]): deg[key(q)] += 1
-        if len(comp) >= 3 and all(v <= 2 for v in deg.values()):
-            runs.append((comp, [k2 for k2, v in deg.items() if v == 1]))
-    # runs whose loose ends are near each other are one cloud
-    par = list(range(len(runs)))
-    def top(i):
-        while par[i] != i: par[i] = par[par[i]]; i = par[i]
-        return i
-    for a in range(len(runs)):
-        for b in range(a + 1, len(runs)):
-            if any(math.hypot(p[0] - q[0], p[1] - q[1]) <= 100 for p in runs[a][1] for q in runs[b][1]): par[top(b)] = top(a)   # (half-point keys)
-    groups = defaultdict(set)
-    for i, (comp, _) in enumerate(runs): groups[top(i)] |= comp
-    out = set()
-    for comp in groups.values():
-        if len(comp) < 10: continue
-        xs = [pl[j]['rect'].x0 for j in comp] + [pl[j]['rect'].x1 for j in comp]
-        ys = [pl[j]['rect'].y0 for j in comp] + [pl[j]['rect'].y1 for j in comp]
-        if min(max(xs) - min(xs), max(ys) - min(ys)) < 30: continue     # a row of scallops (a trim), not round an area
-        # a cloud's scallops all bulge outward; insulation's loops (a wall section's batts) go both ways
-        C = ((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2); outward = 0
-        for j in comp:
-            (ax, ay), (bx, by) = _cloud_ends(pl[j]); mx, my = (ax + bx) / 2, (ay + by) / 2
-            pts = [q for it in pl[j]['items'] for q in it[1:]]
-            vx = sum(q.x for q in pts) / len(pts) - mx; vy = sum(q.y for q in pts) / len(pts) - my
-            outward += vx * (mx - C[0]) + vy * (my - C[1]) > 0
-        if outward < 0.85 * len(comp): continue
-        out |= comp
-    # the cloud's odd scallops, alone or in twos between the lines it crosses: next to the cloud, the same size
-    if out:
-        lo, hi = min(chord(pl[j]) for j in out) * 0.8, max(chord(pl[j]) for j in out) * 1.2
-        size = {}
-        for k in arcs:                                   # how many arcs each arc's end-to-end run has
-            if k in size: continue
-            comp, todo = {k}, [k]
-            while todo:
-                j = todo.pop()
-                for q in _cloud_ends(pl[j]):
-                    for i in at[key(q)]:
-                        if i not in comp: comp.add(i); todo.append(i)
-            for j in comp: size[j] = len(comp)
-        xs = [v for j in out for v in (pl[j]['rect'].x0, pl[j]['rect'].x1)]
-        ys = [v for j in out for v in (pl[j]['rect'].y0, pl[j]['rect'].y1)]
-        C = ((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2)
-        def outward(j):
-            (ax, ay), (bx, by) = _cloud_ends(pl[j]); mx, my = (ax + bx) / 2, (ay + by) / 2
-            pts = [q for it in pl[j]['items'] for q in it[1:]]
-            return (sum(q.x for q in pts) / len(pts) - mx) * (mx - C[0]) + (sum(q.y for q in pts) / len(pts) - my) * (my - C[1]) > 0
-        while True:
-            cnt = defaultdict(int)
-            for j in out:
-                for q in _cloud_ends(pl[j]): cnt[key(q)] += 1
-            loose = [(q[0] / 2, q[1] / 2) for q, v in cnt.items() if v == 1]
-            new = {k for k in arcs if k not in out and size[k] <= 2 and lo <= chord(pl[k]) <= hi and outward(k) and
-                   any(math.hypot(q[0] - e[0], q[1] - e[1]) <= 20 for q in _cloud_ends(pl[k]) for e in loose)}
-            if not new: break
-            out |= new
-    return out
 
 
 def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Result:
@@ -168,7 +76,11 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
     res = Result(); res.to_page = lambda X, Y: (X / K + x0, -Y / K + y0)
     M = page.rotation_matrix
     progress('Reading the sheet')
-    pl = [p for p in page.get_drawings() if in_region(p, region)]
+    # a box drawn a hair tight (the drawing's edge a point or so past it) must not lose every siding course, roof
+    # line and wall that reaches the edge: what overlaps the box and ends just past it is part of the drawing
+    grown = (region[0] - 12, region[1] - 12, region[2] + 12, region[3] + 12)
+    pl = [p for p in page.get_drawings() if in_region(p, grown) and p['rect'].x1 >= region[0] and p['rect'].x0 <= region[2]
+          and p['rect'].y1 >= region[1] and p['rect'].y0 <= region[3]]
     if not pl: return res
     dregion = _drect({'rect': pymupdf.Rect(region)}, M)
     opk = outline_pen(pl, M, dregion[2] - dregion[0])
@@ -290,6 +202,7 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
         if any(_inside_frac(r, m) > 0.6 for m in masks): gone.add(i); continue
         if size < 32 and any(_inside_frac(r, _grow(m, 18)) > 0.9 for m in masks): gone.add(i)
     # revision marks: clouds, and the numbered triangles (deltas) whose number was just taken off
+    from .marks import revision_clouds
     gone |= {i for i in revision_clouds(pl) if i not in below}
     for i, p in enumerate(pl):
         if i in gone or i in below or pen_key(p) == opk: continue
@@ -297,6 +210,31 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
         if len(it) != 3 or any(t[0] != 'l' for t in it) or not 12 <= size <= 60: continue
         if abs(it[0][1].x - it[-1][2].x) > 0.5 or abs(it[0][1].y - it[-1][2].y) > 0.5: continue      # closed
         if any(_inside_frac(b, r) > 0.6 for _, b in drop_w): gone.add(i)
+    # a roof pitch mark whose figures the text reader missed (12 over the run, 8 by the rise): a small right
+    # triangle, its run level and its rise upright, with little figures just outside both legs
+    small = [k for k, q in enumerate(pl) if k not in gone and k not in below and pen_key(q) != opk and not is_filled(q)
+             and max(rects[k][2] - rects[k][0], rects[k][3] - rects[k][1]) <= 9]
+    for i, p in enumerate(pl):
+        if i in gone or i in below or pen_key(p) == opk or is_filled(p): continue
+        it = p['items']; r = rects[i]
+        if not 2 <= len(it) <= 3 or any(t[0] != 'l' for t in it) or not 10 <= max(r[2] - r[0], r[3] - r[1]) <= 40: continue
+        segs = [(t[1] * M, t[2] * M) for t in it]
+        level = [s_ for s_ in segs if abs(s_[0].y - s_[1].y) < 0.3 and abs(s_[0].x - s_[1].x) >= 8]
+        upright = [s_ for s_ in segs if abs(s_[0].x - s_[1].x) < 0.3 and abs(s_[0].y - s_[1].y) >= 5]
+        if len(level) != 1 or len(upright) != 1: continue
+        lv, up = level[0], upright[0]
+        if min(abs(a.x - b.x) + abs(a.y - b.y) for a in lv for b in up) > 0.5: continue      # the legs meet at the corner
+        run_y = lv[0].y; rise_x = up[0].x
+        rx0, rx1 = min(lv[0].x, lv[1].x), max(lv[0].x, lv[1].x)
+        ry0, ry1 = min(up[0].y, up[1].y), max(up[0].y, up[1].y)
+        out = 1 if abs(rise_x - rx1) < abs(rise_x - rx0) else -1                  # the rise's outer side
+        above = 1 if abs(run_y - ry0) < abs(run_y - ry1) else -1                  # the run's outer side (up: -y)
+        by_run = [k for k in small if rx0 - 2 <= (rects[k][0] + rects[k][2]) / 2 <= rx1 + 2
+                  and 0 < above * (run_y - (rects[k][1] + rects[k][3]) / 2) <= 12]
+        by_rise = [k for k in small if ry0 - 2 <= (rects[k][1] + rects[k][3]) / 2 <= ry1 + 2
+                   and 0 < out * ((rects[k][0] + rects[k][2]) / 2 - rise_x) <= 12]
+        if by_run and by_rise:
+            gone.add(i); gone.update(by_run); gone.update(by_rise)
     # 4. leaders: strokes that start at a removed note and slant (or end in an arrowhead) toward the
     #    building, plus the arrowheads at their tips. A straight siding course or post that merely
     #    passes a note isn't one.
@@ -337,6 +275,18 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
         r = rects[i]
         if max(r[2] - r[0], r[3] - r[1]) < 12: continue
         if any(_near(pt, t, 1.5) for pt in ends[i] for t in ticks): gone.add(i); dims.append((rects[i], pen_key(p)))
+    # a dimension line drawn in pieces (broken round its figures): the pieces in line with it, end to end
+    grew = True
+    while grew and dims:
+        grew = False
+        for i, p in enumerate(pl):
+            if i in gone or i in below or pen_key(p) == opk or i in attached or not straight(p): continue
+            r = rects[i]; v = straight(p) == 'v'
+            for d, pk in dims:
+                if pk != pen_key(p) or (d[2] - d[0] < d[3] - d[1]) != v: continue
+                if v and abs((r[0] + r[2]) / 2 - (d[0] + d[2]) / 2) < 0.5 and r[1] <= d[3] + 4 and d[1] <= r[3] + 4 \
+                        or not v and abs((r[1] + r[3]) / 2 - (d[1] + d[3]) / 2) < 0.5 and r[0] <= d[2] + 4 and d[0] <= r[2] + 4:
+                    gone.add(i); dims.append((r, pen_key(p))); grew = True; break
     for i, p in enumerate(pl):
         if i in gone or i in below or pen_key(p) == opk or i in attached: continue
         r = rects[i]
@@ -350,6 +300,26 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
             free = [pt for pt in ends[i] if (pt[0] < X0 - 8 or pt[0] > X1 + 8) and
                     not any(touches((pt[0], pt[1], pt[0], pt[1]), q, 1.0) for k, q in enumerate(keep_r) if q != r)]
             if free: gone.add(i)
+    # 7. level lines: a row of fine dashes along a level's label (PLATELINE, FLOORLINE) that was taken off, its
+    #    dashes out past the walls (American Legend: each dash its own stroke, so none runs out past the house).
+    #    The basement's are its foundation, drawn the same way: they stay.
+    lv = [b for t, b in drop_w if re.search(r'PLATE|FLOOR|LEVEL', t) and 'BASE' not in t]
+    if lv:
+        rows = defaultdict(list); taken = defaultdict(list)     # (the row's dashes past the walls, already off, still count)
+        for i, p in enumerate(pl):
+            if i in below or pen_key(p) == opk or i in attached or straight(p) != 'h' or (p.get('width') or 0) >= 0.1: continue
+            r = rects[i]
+            if 2 <= r[2] - r[0] <= 80: (taken if i in gone else rows)[round((r[1] + r[3]) / 2)].append(i)
+        for y, ids in rows.items():
+            ids = ids + [i for i in rows.get(y - 1, []) + rows.get(y + 1, []) if i not in ids]
+            if len(ids) < 2: continue
+            xa = min(rects[i][0] for i in ids); xb = max(rects[i][2] for i in ids)
+            for i in sorted(taken.get(y, []) + taken.get(y - 1, []) + taken.get(y + 1, []), key=lambda i: rects[i][0]):
+                if xb < rects[i][0] <= xb + 20: xb = rects[i][2]        # the row carries on, dash by dash, to its label
+            for i in sorted(taken.get(y, []) + taken.get(y - 1, []) + taken.get(y + 1, []), key=lambda i: -rects[i][2]):
+                if xa - 20 <= rects[i][2] < xa: xa = rects[i][0]
+            if any(abs(y - (b[1] + b[3]) / 2) < 12 and xa - 40 <= b[2] and b[0] <= xb + 40 for b in lv):
+                gone.update(ids)
     tips = [pt for i in gone if not is_filled(pl[i]) for pt in ends[i]]
     for i, p in enumerate(pl):
         if i in gone or i in below or not is_filled(p): continue
@@ -491,10 +461,12 @@ def _untx(v, K, x0, y0):
     return (v[0] / K + x0, -v[1] / K + y0)
 
 
-def looks_like_elevation(page, region):
-    """A quick read of the box's lower part: an elevation's title says ELEVATION (and plans don't)."""
-    pl = [p for p in page.get_drawings() if in_region(p, region)]
-    if not pl: return False
+def looks_like_elevation(page, region, quick=False):
+    """A quick read of the box's lower part: an elevation's title says ELEVATION (and plans don't).
+    quick: typed titles only, no reading of drawn letters; None when there is no typed title to go by."""
+    if not quick:
+        pl = [p for p in page.get_drawings() if in_region(p, region)]
+        if not pl: return False
     M = page.rotation_matrix
     d = _drect({'rect': pymupdf.Rect(region)}, M)
     # the bottom third of the box as you see it, back in page points
@@ -503,6 +475,7 @@ def looks_like_elevation(page, region):
     from .vec import page_text
     typed = ' '.join(t['text'].upper() for t in page_text(page, b))      # typed titles (Pulte): no reading needed
     if re.search(r'\bELEVATION\b|\bELEV\b', typed) and not re.search(r'\b(ELECTRICAL|LIGHTING|FLOOR) PLAN\b', typed): return True
+    if quick: return False if typed.strip() else None
     ps = [p for p in pl if in_region(p, b)]
     if not ps: return False
     for sc in (1.5, 2.5):

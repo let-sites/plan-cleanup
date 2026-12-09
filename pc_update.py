@@ -173,32 +173,58 @@ def apply_update() -> bool:
         return False
 
 
-def publish(notes: str, who: str = '') -> dict:
-    """The admin's side: pack this copy's code into the team's Updates folder. Returns what was published."""
+STABLE = 'stable'      # the branch employees get: what they have, plus fixes only
+
+
+def stable_files() -> dict:
+    """The stable branch's app files, {path: bytes}, straight from git (fetched first; this copy isn't touched)."""
+    import subprocess, tarfile, io
+    git = lambda *a: subprocess.run(['git', '-C', str(HERE), *a], capture_output=True, timeout=120)
+    git('fetch', '-q', 'origin', STABLE)                       # offline: what was fetched last time
+    ref = f'origin/{STABLE}' if git('rev-parse', '--verify', '-q', f'origin/{STABLE}').returncode == 0 else STABLE
+    r = git('archive', '--format=tar', ref, *PARTS)
+    if r.returncode != 0: raise RuntimeError(f'Could not read the {STABLE} version: {r.stderr.decode(errors="replace").strip()}')
+    out = {}
+    with tarfile.open(fileobj=io.BytesIO(r.stdout)) as t:
+        for m in t.getmembers():
+            if m.isfile(): out[m.name] = t.extractfile(m).read()
+    return out
+
+
+def publish(notes: str, who: str = '', stable: bool = False) -> dict:
+    """The admin's side: pack the code into the team's Updates folder. stable: the stable branch (fixes only),
+    else this copy as it is (every new feature on this Mac). Returns what was published."""
     u = updates_dir()
     if not u: raise RuntimeError('No team folder is set (Settings > General > Team folder).')
+    files = stable_files() if stable else None
     u.mkdir(exist_ok=True)
     stamp = time.strftime('%Y%m%d-%H%M%S', time.gmtime())
     version = next_version()
     name = f'PlanCleanup-{version}-{stamp}.zip'
-    init = (HERE / 'planclean' / '__init__.py').resolve()
+    def numbered(text):        # the published copy carries the new number; the code itself is left as it is
+        return ''.join(f'__version__ = "{version}"\n' if l.startswith('__version__') else l for l in text.splitlines(True))
     with zipfile.ZipFile(u / (name + '.part'), 'w', zipfile.ZIP_DEFLATED) as zf:
-        for p in PARTS:
-            src = HERE / p
-            if src.is_file(): zf.write(src, p)
-            elif src.is_dir():
-                for f in sorted(src.rglob('*')):
-                    if f.is_file() and '__pycache__' not in f.parts and not f.name.startswith('_old') and f.suffix != '.pyc':
-                        if f.resolve() == init:   # the published copy carries the new number; the code here is left as it is
-                            text = ''.join(f'__version__ = "{version}"\n' if l.startswith('__version__') else l
-                                           for l in f.read_text().splitlines(True))
-                            zf.writestr(f.relative_to(HERE).as_posix(), text)
-                        else:
-                            zf.write(f, f.relative_to(HERE).as_posix())
+        if files is not None:
+            for path, data in sorted(files.items()):
+                if '__pycache__' in path or path.endswith('.pyc') or Path(path).name.startswith('_old'): continue
+                if path == 'planclean/__init__.py': zf.writestr(path, numbered(data.decode()))
+                else: zf.writestr(path, data)
+            reqs = files.get('requirements.txt', b'').decode()
+        else:
+            init = (HERE / 'planclean' / '__init__.py').resolve()
+            for p in PARTS:
+                src = HERE / p
+                if src.is_file(): zf.write(src, p)
+                elif src.is_dir():
+                    for f in sorted(src.rglob('*')):
+                        if f.is_file() and '__pycache__' not in f.parts and not f.name.startswith('_old') and f.suffix != '.pyc':
+                            if f.resolve() == init: zf.writestr(f.relative_to(HERE).as_posix(), numbered(f.read_text()))
+                            else: zf.write(f, f.relative_to(HERE).as_posix())
+            reqs = (HERE / 'requirements.txt').read_text()
     (u / (name + '.part')).replace(u / name)          # whole zip first, then point latest.json at it
     info = {'stamp': stamp, 'version': version, 'file': name, 'notes': notes.strip(), 'by': who,
             'published': time.strftime('%Y-%m-%d %H:%M'),
-            'req_hash': req_hash((HERE / 'requirements.txt').read_text())}
+            'req_hash': req_hash(reqs), 'from': STABLE if stable else 'this copy'}
     (u / 'latest.json.part').write_text(json.dumps(info, indent=1)); (u / 'latest.json.part').replace(u / 'latest.json')
     for old in sorted(u.glob('PlanCleanup-*.zip'), key=lambda f: f.stat().st_mtime)[:-KEEP]:
         try: old.unlink()

@@ -1,5 +1,6 @@
 """Vector paths from PDF pages: geometry helpers, pens and rasterising."""
 from __future__ import annotations
+import re
 import numpy as np, cv2
 
 def _bez(p0, p1, p2, p3, n=10):
@@ -31,6 +32,17 @@ def polylines(path):
             if len(q) == 2: n[key(q)] = n.get(key(q), 0) + 1
         out = [q for q in out if len(q) != 2 or n[key(q)] == 1] or out
     return out
+
+def contours(path, tol=0.05):
+    """A filled path's outlines as closed rings: its pieces joined end to end (a letter's outside and its holes)."""
+    rings, cur = [], []
+    for q in polylines(path):
+        if cur and np.abs(cur[-1][-1] - q[0]).max() <= tol: cur.append(q[1:])
+        else:
+            if cur: rings.append(np.vstack(cur))
+            cur = [q]
+    if cur: rings.append(np.vstack(cur))
+    return [r for r in rings if len(r) > 2]
 
 def pen_key(path) -> str:
     """Identify the 'pen' a path was drawn with (line weight + colour + fill)."""
@@ -68,7 +80,9 @@ def option_wire_layers(paths):
         return any(abs(x - v[0]) < 3 and abs(y - v[1]) < 3 for i in (-1, 0, 1) for j in (-1, 0, 1) for x, y in cell.get((cx + i, cy + j), ()))
     out = set()
     for k, ps in by.items():
-        if not k or layer_default(k) == 'remove' or k.upper().split('|')[-1].startswith('E-'): continue
+        n_ = k.upper().split('|')[-1]
+        if not k or layer_default(k) == 'remove' or n_.startswith('E-'): continue
+        if re.search(r'WALL|DOOR|WIN|WDW|STAIR', n_): continue     # the building itself, never wiring (a blank plan's curves)
         # a layer with symbols on it (outlets' and lights' circles) is the electrical plan itself, not bare wiring
         if sum(1 for p in ps if sum(i[0] == 'c' for i in p['items']) >= 4 and 4 < p['rect'].width < 16
                and abs(p['rect'].width - p['rect'].height) < 0.6) >= 3: continue
@@ -98,14 +112,30 @@ def drop_layers(paths, profile):
 def is_filled(path):
     return path['type'] in ('f', 'fs')
 
-def raster(paths, region, scale, thick=1):
-    """Draw paths (white on black) into a uint8 image covering region at scale px/pt."""
+def raster(paths, region, scale, thick=1, holes=False):
+    """Draw paths (white on black) into a uint8 image covering region at scale px/pt.
+    holes: a filled shape keeps its holes (letters drawn as filled outlines: an 8 stays an 8, not a blob)."""
     x0, y0, x1, y1 = region
     W = int((x1 - x0) * scale) + 1
     H = int((y1 - y0) * scale) + 1
     img = np.zeros((H, W), np.uint8)
     for p in paths:
         fill = is_filled(p)
+        if fill and holes:
+            rings = [((q - [x0, y0]) * scale * 16).round().astype(np.int32) for q in contours(p)]
+            if rings:
+                # drawn in a patch just the shape's size (a whole-sheet image per shape is minutes on a sheet of
+                # thousands of filled letters)
+                allq = np.concatenate(rings)
+                bx0 = max(0, int(allq[:, 0].min()) // 16 - 2); by0 = max(0, int(allq[:, 1].min()) // 16 - 2)
+                bx1 = min(img.shape[1], int(allq[:, 0].max()) // 16 + 3); by1 = min(img.shape[0], int(allq[:, 1].max()) // 16 + 3)
+                if bx1 <= bx0 or by1 <= by0: continue
+                off = np.array([bx0 * 16, by0 * 16], np.int32)
+                m = np.zeros((by1 - by0, bx1 - bx0), np.uint8)
+                for q in rings:                     # even-odd: each ring flips what it covers
+                    one = np.zeros_like(m); cv2.fillPoly(one, [q - off], 255, cv2.LINE_AA, shift=4); m ^= (one > 127).astype(np.uint8) * 255
+                img[by0:by1, bx0:bx1] |= m
+                continue
         if fill:      # a solid shape: its pieces (a dot's four curves) make one outline, filled
             pcs = polylines(p)
             if pcs and len(pcs) > 1 and max(p['rect'].width, p['rect'].height) < 10:
@@ -225,3 +255,65 @@ def sample_lines_dir(paths, step=0.5):
                 pts.append(np.linspace(a, b, n)); dirs.append(np.repeat([(b - a) / L], n, axis=0))
     if not pts: return np.zeros((0, 2)), np.zeros((0, 2))
     return np.vstack(pts), np.vstack(dirs)
+
+
+def working_page(path, index, f=1.0):
+    """The page as it's read for cleaning and teaching: upright (a turned sheet turned the right way, so the drawing
+    and its words come out the way they're read) and f times bigger (a sheet printed small, read at full size).
+    Returns (page, M, keep): M maps the sheet's own points to the working page's; hold on to keep while using page.
+    None when the sheet is upright and full size already."""
+    import pymupdf
+    src = pymupdf.open(path); p = src[index]; rot = p.rotation
+    if not rot and abs(f - 1.0) < 1e-6: return None
+    M = p.rotation_matrix * pymupdf.Matrix(f, f)
+    W, H = p.rect.width * f, p.rect.height * f
+    if rot: p.set_rotation(0)
+    out = pymupdf.open(); n = out.new_page(width=W, height=H)
+    n.show_pdf_page(n.rect, src, index, rotate=-rot)
+    return WorkingPage(n, f), M, (src, out)
+
+
+class WorkingPage:
+    """The working page, with each line's pen weight as drawn on the sheet itself: enlarging the page thickens every
+    line too, and the builder's pens (taught on the sheet) are known by their weight."""
+    def __init__(self, page, f):
+        self._page, self._f, self._d = page, f, None
+    def get_drawings(self, *a, **k):
+        if a or k: return self._page.get_drawings(*a, **k)
+        if self._d is None:
+            self._d = self._page.get_drawings()
+            if abs(self._f - 1.0) > 1e-6:
+                for d in self._d:
+                    if d.get('width'): d['width'] = round(d['width'] / self._f, 4)     # (float noise would tip 0.375 to 0.37)
+        return [dict(d) for d in self._d]
+    def __getattr__(self, name):
+        return getattr(self._page, name)
+
+
+def enlarged_page(path, index, f):
+    w = working_page(path, index, f)
+    return (w[0], w[2]) if w else (None, None)
+
+
+SHEET_SIZES = [(24, 36), (22, 34), (30, 42), (18, 24), (36, 48), (11, 17)]     # architectural and engineering sheets, inches
+
+def printed_small(page):
+    """A full-size sheet printed smaller: the drawn sheet edge (its border lines, spanning the page) has the
+    proportions of a standard sheet bigger than the paper. Returns (factor, (short, long) inches) or None."""
+    import pymupdf
+    M = page.rotation_matrix; W, H = page.rect.width, page.rect.height
+    xs, ys = [], []
+    for d in page.get_drawings():
+        for it in d['items']:
+            if it[0] not in ('l', 're'): continue
+            r = (pymupdf.Rect(it[1], it[2]) if it[0] == 'l' else it[1]) * M; r.normalize()
+            if r.width > 0.8 * W: ys += [r.y0, r.y1]
+            if r.height > 0.8 * H: xs += [r.x0, r.x1]
+    if not xs or not ys: return None
+    bw, bh = max(xs) - min(xs), max(ys) - min(ys)
+    if min(bw, bh) < 0.6 * min(W, H): return None
+    lo, hi = sorted((bw, bh))
+    for a, b in SHEET_SIZES:
+        if abs(hi / lo - b / a) < 0.012 * b / a and b * 72 > hi * 1.15:
+            return b * 72 / hi, (a, b)
+    return None

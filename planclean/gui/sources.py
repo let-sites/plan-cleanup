@@ -4,7 +4,8 @@ import numpy as np
 import pymupdf
 from PySide6.QtGui import QImage, QPixmap
 
-PX_PER_PT = 2.0   # view resolution for PDF pages
+PX_PER_PT = 2.0   # view resolution for PDF pages (at least: a small page is drawn finer, see PdfSheet.px)
+LONG_SIDE_PX = 5200  # a page is drawn about this many pixels along its long side, so zooming in on a letter-size print stays sharp
 
 class PdfSheet:
     kind = 'pdf'
@@ -14,16 +15,34 @@ class PdfSheet:
         self.rot = self.page.rotation_matrix          # native -> display
         self.derot = self.page.derotation_matrix      # display -> native
         self._pix = None
+        r = self.page.rect
+        self.px = max(PX_PER_PT, LONG_SIDE_PX / max(r.width, r.height, 1))      # image pixels per page point
 
     @property
     def title(self):
         return f"Page {self.index + 1}"
 
+    def render(self, page=None):
+        """The page drawn as an image. page: the same page from another open copy of the file, so the next
+        sheets can be drawn ahead, beside the window, without sharing this copy between threads."""
+        pm = (page or self.page).get_pixmap(matrix=pymupdf.Matrix(self.px, self.px), alpha=False)
+        return QImage(pm.samples, pm.width, pm.height, pm.stride, QImage.Format_RGB888).copy()
+
+    def render_clip(self, rect, s):
+        """The part of the page in view rect (view units), s device pixels per view unit: for sharp zoom."""
+        clip = pymupdf.Rect(rect.left() / PX_PER_PT, rect.top() / PX_PER_PT, rect.right() / PX_PER_PT, rect.bottom() / PX_PER_PT)
+        z = s * PX_PER_PT
+        if clip.width * z * clip.height * z > 40e6: z = (40e6 / (clip.width * clip.height)) ** 0.5     # a huge window: keep it sane
+        if getattr(self, '_dl', None) is None: self._dl = self.page.get_displaylist()     # read once: each redraw then takes milliseconds
+        pm = self._dl.get_pixmap(matrix=pymupdf.Matrix(z, z), clip=clip, alpha=False)
+        return QImage(pm.samples, pm.width, pm.height, pm.stride, QImage.Format_RGB888).copy()
+
     def pixmap(self):
         if self._pix is None:
-            pm = self.page.get_pixmap(matrix=pymupdf.Matrix(PX_PER_PT, PX_PER_PT), alpha=False)
-            img = QImage(pm.samples, pm.width, pm.height, pm.stride, QImage.Format_RGB888).copy()
+            img = getattr(self, '_ahead', None) or self.render(); self._ahead = None
             self._pix = QPixmap.fromImage(img)
+            # the view's units stay 2 per point: a finer image just carries more pixels in the same space
+            self._pix.setDevicePixelRatio(self.px / PX_PER_PT)
         return self._pix
 
     # source coordinates are native page points

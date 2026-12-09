@@ -9,21 +9,108 @@ import multiprocessing as mp
 import queue, time, traceback
 
 
+def looks_blank(page, region):
+    """A floor plan with no electrical on it: its sheet is titled FLOOR PLAN, and nothing on it says ELECTRICAL
+    (the title inside the box is read first, then the whole sheet's)."""
+    import re, pymupdf
+    try:
+        inside = page.get_text('text', clip=pymupdf.Rect(*region)).upper()
+        if re.search(r'ELECTRICAL|LIGHTING|POWER PLAN', inside): return False
+        if re.search(r'FLOOR\s+PLAN', inside): return True
+        whole = page.get_text('text').upper()
+        return bool(re.search(r'FLOOR\s+PLAN', whole)) and not re.search(r'ELECTRICAL\s+PLAN|LIGHTING\s+PLAN', whole)
+    except Exception:
+        return False
+
+
+def read_title(pdf_path, page_index, region):
+    """The title under a drawing whose letters are drawn as lines (no typed text): the bottom of the box as you see
+    it and a strip under it, read with OCR. Opens its own copy of the PDF, so it can run beside the window."""
+    import pymupdf
+    from planclean import ocr
+    from planclean.vec import in_region
+    page = pymupdf.open(pdf_path)[page_index]
+    M = page.rotation_matrix
+    d = pymupdf.Rect(region) * M; d.normalize()
+    h = d.y1 - d.y0
+    # titles sit at the top of the box or under the drawing: the top third, and the bottom third with a strip under it
+    rs = []; drawings = page.get_drawings()
+    for band in (pymupdf.Rect(d.x0, d.y0, d.x1, d.y0 + 0.33 * h),
+                 pymupdf.Rect(d.x0, d.y0 + 0.67 * h, d.x1, min(d.y1 + max(0.2 * h, 60), page.rect.y1))):
+        # read in pieces about 600 pt wide (one wide strip reads as nothing), overlapping so no word is cut
+        x = band.x0
+        while x < band.x1:
+            piece = pymupdf.Rect(x, band.y0, min(x + 600, band.x1), band.y1) * page.derotation_matrix; piece.normalize()
+            b = (piece.x0, piece.y0, piece.x1, piece.y1)
+            ps = [p for p in drawings if in_region(p, b)]
+            for w in (ocr._read_area(ps, b, page.rotation, 1.5) if ps else []):
+                r = pymupdf.Rect(w['bb']) * M; r.normalize()
+                if not any(abs(r.x0 - q.x0) < 4 and abs(r.y0 - q.y0) < 4 for _, q in rs): rs.append((w, r))
+            x += 520
+    if not rs: return ''
+    import re
+    # its lines of words, top to bottom
+    rs.sort(key=lambda wr: (wr[1].y0 + wr[1].y1) / 2)
+    lines = []
+    for w, r in rs:
+        c = (r.y0 + r.y1) / 2
+        if lines and abs(c - lines[-1]['c']) < 0.6 * max(r.height, lines[-1]['h']):
+            L = lines[-1]; L['w'].append((w, r)); L['h'] = max(L['h'], r.height)
+        else: lines.append({'c': c, 'h': r.height, 'w': [(w, r)]})
+    for L in lines: L['t'] = ' '.join(w['n'].upper() for w, r in sorted(L['w'], key=lambda wr: wr[1].x0))
+    # the title: a line naming a drawing (ELEVATION, PLAN...), nearest the box's top or bottom edge
+    named = [L for L in lines if re.search(r'EL[EA]?[VY]AT|\bPLAN\b|ELECTR|LIGHTING', L['t'])] or lines
+    L = min(named, key=lambda L: min(abs(L['c'] - d.y0), abs(L['c'] - d.y1)))
+    i = lines.index(L)
+    title = L['t'] + (' ' + lines[i + 1]['t'] if i + 1 < len(lines) and lines[i + 1]['c'] - L['c'] < 1.8 * L['h']
+                      and lines[i + 1]['h'] >= 0.6 * L['h'] else '')
+    # its SCALE line: the one nearest it
+    sc = sorted((x for x in lines if 'SCALE' in x['t']), key=lambda x: abs(x['c'] - L['c']))
+    return title + (' ' + sc[0]['t'] if sc and sc[0]['t'] not in title else '')
+
+
+def kind_from_title(t):
+    """What a drawn title says the area is: 'elevation', 'option', 'plan', 'blank', or '' when it can't tell."""
+    import re
+    if re.search(r'EL[EA]?[VY]AT|ELEV\b|LEVATI[O0]N', t): return 'elevation'
+    if re.search(r'\bOPT(\.|ION|IONAL)?\b', t): return 'option'
+    if re.search(r'ELECTR|LIGHTING|POWER', t): return 'plan'
+    if re.search(r'FL(OO|O0|0O|00)R\s*PLAN|\bPLAN\b', t): return 'blank'
+    return ''
+
+
 def _clean_pdf_worker(pdf_path, page_index, region, profile, q, mode='auto'):
-    """mode: 'auto' (an elevation is recognised by its title), 'plan' or 'elevation'."""
+    """mode: 'auto' (an elevation or a blank floor plan is recognised by its title), 'plan', 'blank', 'blank?' (titled a
+    floor plan: blank unless switches, outlets and lights are on it) or 'elevation'."""
     try:
         import pymupdf
         from planclean.engine import clean_pdf
         from planclean import elevation
         page = pymupdf.open(pdf_path)[page_index]
+        f = float(getattr(profile, 'print_factor', 1.0) or 1.0)
+        if abs(f - 1.0) <= 0.05: f = 1.0
+        from planclean.vec import working_page
+        w = working_page(pdf_path, page_index, f)
+        Minv = None
+        if w is not None:                        # turned upright and/or read at full size (a sheet printed small): same true-size drawing
+            import copy as _copy
+            page, M, keep = w; Minv = ~M
+            r = pymupdf.Rect(region) * M; r.normalize(); region = tuple(r)
+            profile = _copy.copy(profile); profile.inches_per_pt = profile.inches_per_pt / f
         prog = lambda m: q.put(('progress', m))
         if mode == 'auto':
             prog('Is it a plan or an elevation?')
-            mode = 'elevation' if elevation.looks_like_elevation(page, region) else 'plan'
+            mode = 'elevation' if elevation.looks_like_elevation(page, region) else 'blank?' if looks_blank(page, region) else 'plan'
         if mode == 'elevation':
             res = elevation.clean_elevation(page, region, profile.inches_per_pt, progress=prog)
         else:
-            res = clean_pdf(page, region, profile, progress=prog); res.stats['kind'] = 'plan'
+            # 'blank?': its title says floor plan, but switches, outlets and lights on it make it an electrical plan
+            blank = 'auto' if mode == 'blank?' else mode == 'blank'
+            res = clean_pdf(page, region, profile, progress=prog, blank=blank); res.stats['kind'] = 'plan'
+        if Minv is not None:                     # where things came from, back in the sheet's own points
+            for s in res.symbols:
+                if getattr(s, "src", None): o = pymupdf.Point(*s.src[:2]) * Minv; s.src = (o.x, o.y)
+            res.stats['sheet_map'] = (Minv.a, Minv.b, Minv.c, Minv.d, Minv.e, Minv.f, region[0], region[1], profile.inches_per_pt)
         res.to_page = None                      # functions can't cross processes
         q.put(('done', res))
     except Exception:
@@ -31,6 +118,9 @@ def _clean_pdf_worker(pdf_path, page_index, region, profile, q, mode='auto'):
 
 
 def attach_to_page(res, profile, region):
+    if res.stats.get('sheet_map'):
+        from planclean.result import sheet_mapper
+        res.to_page = sheet_mapper(res.stats['sheet_map']); return res
     K, x0, y0 = profile.inches_per_pt, region[0], region[1]
     res.to_page = lambda X, Y: (X / K + x0, -Y / K + y0)
     return res

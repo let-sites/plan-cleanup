@@ -7,8 +7,8 @@ from PySide6.QtCore import Qt, QSize, QTimer
 from PySide6.QtGui import QImage, QPixmap, QIcon, QFont
 from PySide6.QtWidgets import (QStackedWidget, QWidget, QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QComboBox, QListWidget,
                                QListWidgetItem, QFileDialog, QInputDialog, QListView, QFrame, QRadioButton, QCheckBox, QButtonGroup,
-                               QDialogButtonBox, QMessageBox, QLineEdit)
-from planclean.profile import Profile, safe_name
+                               QDialogButtonBox, QMessageBox, QLineEdit, QFormLayout)
+from planclean.profile import Profile, safe_name, team_ready
 from planclean import oda
 
 THUMB = 260
@@ -209,6 +209,9 @@ class BuildersPage(QWidget):
         right = QVBoxLayout(); h.addLayout(right, 1)
         self.title = QLabel(''); self.title.setStyleSheet('font-size:18px;font-weight:700'); right.addWidget(self.title)
         self.desc = QLabel(''); self.desc.setWordWrap(True); self.desc.setProperty('kind', 'muted'); right.addWidget(self.desc)
+        self.ready = QCheckBox('Ready for the team')
+        self.ready.setToolTip('Unticked, only you see this builder. Tick it when the builder is taught well enough for everyone to use.')
+        self.ready.toggled.connect(self.set_ready); right.addWidget(self.ready); self.ready.hide()
         self.opts_box = QVBoxLayout(); right.addLayout(self.opts_box); self.opts = None
         self.saved_note = QLabel(''); self.saved_note.setProperty('kind', 'muted'); right.addWidget(self.saved_note)
         self.b_edit = QPushButton(); self.b_edit.hide()
@@ -239,7 +242,9 @@ class BuildersPage(QWidget):
 
     def refresh(self, select=None):
         self.lst.clear()
-        names = sorted(f.stem for f in self.folder().glob('*.json'))
+        fs = list(self.folder().glob('*.json'))
+        if self.read_only: fs = [f for f in fs if team_ready(f)]
+        names = sorted(f.stem for f in fs)
         for n in names: self.lst.addItem(n)
         if names: self.lst.setCurrentRow(names.index(select) if select in names else 0)
         self.update_side()
@@ -250,7 +255,7 @@ class BuildersPage(QWidget):
         self.b_ren.setVisible(not arch and not self.read_only)
         if self.opts is not None: self.opts.setParent(None); self.opts.deleteLater(); self.opts = None
         self.taught.clear()
-        self.saved_note.setText('')
+        self.saved_note.setText(''); self.ready.hide()
         self.b_arch.setText('Restore' if arch else 'Archive')
         if not n:
             self.title.setText('No archived builders' if arch else 'No builders yet')
@@ -260,6 +265,8 @@ class BuildersPage(QWidget):
         try:
             p = Profile.load(self.folder() / (n + '.json'))
             self.desc.setText(f'{len(p.symbols)} symbols taught. What shows on their plans:')
+            if not self.read_only and self.settings.team_dir():
+                self.ready.blockSignals(True); self.ready.setChecked(p.team_ready); self.ready.blockSignals(False); self.ready.show()
             path = self.folder() / (n + '.json')
             def save(p=p, path=path, n=n):
                 p.save(path); self.saved_note.setText('✓ Saved'); self.on_change(n)
@@ -268,11 +275,17 @@ class BuildersPage(QWidget):
             fill_taught(self.taught, p)
         except Exception as e: self.desc.setText(f'Could not read this builder ({e}).')
 
+    def set_ready(self, on):
+        n = self.name()
+        if not n or self.read_only: return
+        path = self.folder() / (n + '.json'); p = Profile.load(path); p.team_ready = bool(on); p.save(path)
+        self.saved_note.setText('✓ Everyone sees this builder' if on else '✓ Only you see this builder'); self.on_change(n)
+
     def new(self):
         name, ok = QInputDialog.getText(self, 'New builder', 'Builder name:')
         if not (ok and name.strip()): return
         if self.settings.profile_path(name).exists(): QMessageBox.warning(self, 'New builder', 'There is already a builder with that name.'); return
-        p = Profile(name=name.strip())
+        p = Profile(name=name.strip(), team_ready=False)      # hidden from the team until the admin ticks Ready for the team
         if BuilderSettingsDialog(p, self).exec() != QDialog.Accepted: return
         p.save(self.settings.profile_path(p.name))
         self.show_arch.setChecked(False); self.refresh(safe_name(p.name)); self.on_change()
@@ -332,6 +345,15 @@ class StartDialog(QDialog):
         self.setWindowTitle('New plan'); self.settings = settings; self.open_settings = open_settings
         self.path = None; self.paths = []; self.doc = None; self.sheet_index = 0; self.open_folder = None; self._named = False
         self.setAcceptDrops(True)
+        # ⌘Q quits from here too (this window would otherwise hold the app open)
+        from PySide6.QtGui import QShortcut, QKeySequence
+        def _quit():
+            p = self.parent()
+            if p is not None and hasattr(p, 'quit_app'): p.quit_app()
+            else:
+                from PySide6.QtWidgets import QApplication
+                self.reject(); QApplication.instance().quit()
+        QShortcut(QKeySequence.Quit, self, activated=_quit)
         outer = QVBoxLayout(self); outer.setContentsMargins(0, 0, 0, 0)
         self.stack = QStackedWidget(); outer.addWidget(self.stack)
 
@@ -356,8 +378,6 @@ class StartDialog(QDialog):
                 b.setMinimumSize(bl.sizeHint()); b.setMinimumHeight(bl.sizeHint().height() + 4)
                 b.clicked.connect(lambda *_, f=folder: self._open_recent(f)); row.addWidget(b)
             row.addStretch(); v.addLayout(row)
-        sub = QLabel('Name it, add the builder\'s files, and choose the builder. Everything you clean goes into one drawing, '
-                     'and the plan is saved so you can come back to it.'); sub.setProperty('kind', 'muted'); sub.setWordWrap(True); v.addWidget(sub)
         v.addWidget(_heading('1', 'Plan name'))
         self.plan_name = QLineEdit(); self.plan_name.setPlaceholderText('e.g. C405 Electrical'); self.plan_name.setMinimumHeight(34)
         self.plan_name.textEdited.connect(lambda _: setattr(self, '_named', True)); self.plan_name.textChanged.connect(self.update_state)
@@ -365,16 +385,24 @@ class StartDialog(QDialog):
         row = QHBoxLayout()
         self.project = QLineEdit(); self.project.setPlaceholderText('Community'); self.project.setMinimumHeight(30)
         self.elevations = QLineEdit(); self.elevations.setPlaceholderText('Elevation names, e.g. Modern, Traditional, Farmhouse'); self.elevations.setMinimumHeight(30)
-        row.addWidget(self.project, 1); row.addWidget(self.elevations, 2); v.addLayout(row)
+        row.addWidget(self.project, 1); v.addLayout(row)
+        self.elevations.hide()      # (kept for the plan's list: filled from what's set beside each PDF)
         v.addWidget(_heading('2', 'Builder\'s files (PDF or DWG, one or several)'))
         self.drop = drop = QFrame(); self._drop_style(False)
         dv = QVBoxLayout(drop); dv.setContentsMargins(20, 22, 20, 22)
         self.name_lbl = QLabel(); self.name_lbl.setAlignment(Qt.AlignCenter); self.name_lbl.setWordWrap(True)
         self.name_lbl.setStyleSheet('border:none;background:transparent;font-weight:700;font-size:17px'); self.name_lbl.hide()
         dv.addWidget(self.name_lbl)
+        # several PDFs (one per elevation): each one's elevation, right beside it
+        # one row per file, in columns that line up: name | All the elevations | Just one: [name] | where it came from
+        from PySide6.QtWidgets import QGridLayout
+        self.elev_box = QWidget(); self.elev_box.setStyleSheet('background:transparent'); self.elev_form = QGridLayout(self.elev_box)
+        self.elev_form.setContentsMargins(0, 0, 0, 6); self.elev_form.setHorizontalSpacing(14); self.elev_form.setVerticalSpacing(8)
+        self.elev_box.hide(); self._elev_cbs = {}
+        dv.addWidget(self.elev_box, 0, Qt.AlignHCenter)       # centred, like the buttons under it
         self.file_btn = _big('Choose files…', primary=True); self.file_btn.clicked.connect(self.choose_file)
         self.file_lbl = QLabel('or drag them here'); self.file_lbl.setAlignment(Qt.AlignCenter); self.file_lbl.setStyleSheet('border:none;background:transparent;color:#6b7a86')
-        self.clear_btn = QPushButton('Clear'); self.clear_btn.clicked.connect(self.clear_files); self.clear_btn.hide()
+        self.clear_btn = QPushButton('Clear'); self.clear_btn.setProperty('round', True); self.clear_btn.clicked.connect(self.clear_files); self.clear_btn.hide()
         row = QHBoxLayout(); row.addStretch(); row.addWidget(self.file_btn); row.addWidget(self.clear_btn); row.addStretch(); dv.addLayout(row); dv.addWidget(self.file_lbl)
         v.addWidget(drop)
         v.addWidget(_heading('3', 'Builder'))
@@ -382,9 +410,8 @@ class StartDialog(QDialog):
         self.builder.currentIndexChanged.connect(self.update_state)
         nb = _big('New builder…'); nb.clicked.connect(self.new_builder)
         self.bset = _big('Builder settings…'); self.bset.clicked.connect(self.builder_settings)
-        mb = _big('Builders…'); mb.setToolTip('See every builder; archive or delete ones you no longer need')
-        mb.clicked.connect(self.manage_builders)
-        row.addWidget(self.builder); row.addWidget(nb); row.addWidget(self.bset); row.addWidget(mb); row.addStretch(); v.addLayout(row)
+        # (every builder, archive and delete: Builders ▸ Builder Settings… in the menu bar)
+        row.addWidget(self.builder); row.addWidget(nb); row.addWidget(self.bset); row.addStretch(); v.addLayout(row)
         if not self.settings.is_admin(): nb.hide(); self.bset.hide()     # builders are set up by the admin
         self.fill_builders()
         self.template = ''          # the master template is a setting (Settings), read at every save
@@ -474,8 +501,9 @@ class StartDialog(QDialog):
         if d.exec() == QDialog.Accepted and d.folder: self.open_folder = d.folder; self.accept()
 
     def clear_files(self):
-        self.paths = []; self.path = None; self.name_lbl.hide(); self.file_lbl.show(); self.clear_btn.hide()
-        self.file_btn.setText('Choose files…'); self.update_state()
+        self.paths = []; self.path = None; self.name_lbl.hide(); self.file_lbl.show(); self.clear_btn.hide(); self._fill_elev_rows()
+        self.file_btn.setText('Choose files…'); self.file_btn.setProperty('kind', 'primary'); self.file_btn.setProperty('round', False)
+        self.file_btn.setMinimumHeight(38); self.file_btn.style().unpolish(self.file_btn); self.file_btn.style().polish(self.file_btn); self.update_state()
 
     def _drop_style(self, active):
         """The dotted drop box turns blue while a plan is dragged over the window."""
@@ -494,13 +522,101 @@ class StartDialog(QDialog):
         self._drop_style(False)
         for f in _plan_urls(e.mimeData()): self.set_file(f)
 
+    def _elev_found(self, f, known):
+        """What a file says about its elevation: (elevation, where from, every elevation its pages name).
+        From its sheet titles ("FLOOR PLAN - 'B'"); a file whose pages
+        name several is one PDF with every elevation (each area then takes its own page's)."""
+        from planclean.plan import guess_page_elevation
+        g = ''                                   # never from the file name: only what the sheets say, or your pick
+        cache = self.__dict__.setdefault('_page_elevs', {})
+        if f not in cache:
+            found = []
+            try:
+                import pymupdf
+                with pymupdf.open(f) as d:
+                    for pg in d:
+                        e = guess_page_elevation(pg.get_text(), known)
+                        if e and e not in found: found.append(e)
+            except Exception: pass
+            cache[f] = found
+        pages = cache[f]
+        # the sheet titles are what the builder wrote; a letter at the end of a file name is only a guess
+        if len(pages) == 1: return pages[0], 'from the sheet titles', pages
+        if g and not pages: return g, 'guessed from the file name: check it', pages
+        if len(pages) > 1: return '', 'every elevation: ' + ', '.join(pages), pages
+        return '', '', pages
+
+    def _fill_elev_rows(self):
+        """Each file: does it hold all the elevations, or just one (and which)? It starts on All the
+        elevations (the usual), unless its sheet titles clearly name just one. Never from the file name."""
+        keep = {f: (w['one'].isChecked(), w['cb'].currentText()) for f, w in self._elev_cbs.items()}; self._elev_cbs = {}
+        while self.elev_form.count():
+            w = self.elev_form.takeAt(0).widget()
+            if w: w.hide(); w.deleteLater()
+        self.elev_box.setVisible(bool(self.paths)); self.name_lbl.setVisible(False)
+        known = [e.strip() for e in self.elevations.text().split(',') if e.strip()]
+        found = {f: self._elev_found(f, known) for f in self.paths}
+        for f in self.paths:
+            for e in [found[f][0]] + found[f][2]:
+                if e and e not in known: known.append(e)
+        if known and not self.elevations.hasFocus(): self.elevations.setText(', '.join(known))
+        # the names already used beside the other PDFs (letters, numbers, names: whatever this builder uses)
+        names = list(known) + [t for _, t in keep.values() if t.strip() and t.strip() not in known]
+        for f in self.paths:
+            g, why, pages = found[f]
+            one_now, txt = keep.get(f, (bool(g), g))
+            allb, one = QRadioButton('All the elevations'), QRadioButton('Just one:')
+            grp = QButtonGroup(self); grp.addButton(allb); grp.addButton(one)
+            cb = QComboBox(); cb.setEditable(True); cb.addItems(names); cb.setMinimumWidth(230)
+            cb.setCurrentText(txt or ''); cb.lineEdit().setPlaceholderText('Elevation name, e.g. B, Modern…')
+            (one if one_now else allb).setChecked(True); cb.setEnabled(one_now)
+            one.toggled.connect(cb.setEnabled); cb.lineEdit().editingFinished.connect(self._share_names)
+            one.toggled.connect(lambda on, cb=cb: on and not cb.currentText() and cb.lineEdit().setFocus())
+            note = QLabel(f'({why})' if why else '')
+            note.setStyleSheet('border:none;background:transparent;color:#6b7a86;font-size:14px')
+            for w in (allb, one): w.setStyleSheet('background:transparent;font-size:15px')
+            cb.setStyleSheet('font-size:15px')
+            lab = QLabel(f'{Path(f).name} holds:'); lab.setStyleSheet('border:none;background:transparent;font-weight:600;font-size:15px')
+            r = len(self._elev_cbs)
+            for c, w in enumerate((lab, allb, one, cb, note)):
+                self.elev_form.addWidget(w, r, c, Qt.AlignVCenter | Qt.AlignLeft)
+            self._elev_cbs[f] = {'one': one, 'cb': cb, 'grp': grp}
+
+    def _sync_names(self):
+        """The plan's elevation list: what the sheet titles named, plus what's set beside each PDF."""
+        from planclean.plan import elevation_name
+        have = [e.strip() for e in self.elevations.text().split(',') if e.strip()]
+        for w in self._elev_cbs.values():
+            t = w['cb'].currentText().strip()
+            if w['one'].isChecked() and t:
+                t = elevation_name(t, have)
+                if t not in have: have.append(t)
+        self.elevations.setText(', '.join(have))
+
+    def _share_names(self):
+        """A name typed beside one PDF is offered beside the others."""
+        names = [w['cb'].currentText().strip() for w in self._elev_cbs.values() if w['cb'].currentText().strip()]
+        for w in self._elev_cbs.values():
+            cb = w['cb']
+            for n in names:
+                if cb.findText(n) < 0: cb.addItem(n)
+
+    def file_elevations(self):
+        """{file: elevation} for each file that holds just one elevation (a file with all of them isn't listed)."""
+        from planclean.plan import elevation_name
+        self._sync_names()
+        known = [e.strip() for e in self.elevations.text().split(',') if e.strip()]
+        return {f: elevation_name(w['cb'].currentText().strip(), known) for f, w in self._elev_cbs.items()
+                if w['one'].isChecked() and w['cb'].currentText().strip()}
+
     def set_file(self, f):
         if f in self.paths: return
         self.paths.append(f); self.path = self.paths[0]
         if not self._named: self.plan_name.setText(Path(self.paths[0]).stem)
         # the file names take the top spot; the button becomes "Add more files…" underneath
         self.name_lbl.setText('<br>'.join(Path(p).name for p in self.paths)); self.name_lbl.show(); self.file_lbl.hide(); self.clear_btn.show()
-        self.file_btn.setText('Add more files…'); self.file_btn.setProperty('kind', 'big'); self.file_btn.setMinimumHeight(28)
+        self._fill_elev_rows()
+        self.file_btn.setText('Add more files…'); self.file_btn.setProperty('kind', ''); self.file_btn.setProperty('round', True); self.file_btn.setMinimumHeight(28)
         self.file_btn.style().unpolish(self.file_btn); self.file_btn.style().polish(self.file_btn)
         self.sheets.clear(); self._timer.stop(); self.doc = None
         try:

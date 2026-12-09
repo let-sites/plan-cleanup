@@ -34,6 +34,7 @@
   "Employees' fixes no longer change the builder's settings; only an admin's fixes teach the builder.",
   "Report a Problem includes more detail for fixing what went wrong.",
   "Builders: a \"Ready for the team\" checkbox. Until it's ticked, only the admin sees that builder, so a builder still being taught stays hidden.",
-  "Sheets and Cleaned Up Plans are grouped by elevation when a plan has more than one, and each group folds away with its arrow."
+  "Sheets and Cleaned Up Plans are grouped by elevation when a plan has more than one, and each group folds away with its arrow.",
+  "Export DWGs warns you when a plan is missing its room names or ceiling heights."
  ]
 }

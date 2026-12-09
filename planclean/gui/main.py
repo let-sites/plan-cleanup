@@ -3458,6 +3458,28 @@ class MainWindow(QMainWindow):
         self.plan.save(); self.fill_items()
         return True
 
+    def ask_missing_rooms(self):
+        """Before exporting: a plan area with no room names or no ceiling heights on it (Room Names and Ceiling
+        Heights not used yet, or nothing found). True: go ahead."""
+        from planclean.heights import is_height
+        miss = []
+        for k, it in enumerate(self.plan.items):
+            if it.area_type != 'Electrical plan': continue
+            try: res = self.plan.result(it)
+            except Exception: continue
+            ts = [t for t in res.texts if t.kind not in ('flag', 'title')]
+            no_rooms = not any(t.kind == 'room' and t.lines for t in ts)
+            no_heights = not any(is_height(str(l).upper()) for t in ts for l in t.lines)
+            if no_rooms or no_heights:
+                what = ' and '.join(w for w, m in (('room names', no_rooms), ('ceiling heights', no_heights)) if m)
+                miss.append(f'• {area_name(it)}: no {what}')
+        if not miss: return True
+        box = QMessageBox(QMessageBox.Warning, 'Export DWGs', 'Some plans are missing room names or ceiling heights:\n\n' + '\n'.join(miss) +
+                          '\n\nOpen the area to add them, or export anyway if that plan doesn\'t have any.', QMessageBox.NoButton, self)
+        back = box.addButton('Go Back', QMessageBox.RejectRole); go = box.addButton('Export Anyway', QMessageBox.AcceptRole)
+        box.setDefaultButton(back); box.exec()
+        return box.clickedButton() is go
+
     def save_plan_dwg(self):
         """Write every area in the plan into one drawing."""
         if self.result is not None:
@@ -3469,6 +3491,7 @@ class MainWindow(QMainWindow):
         if not (self.plan and self.plan.items):
             QMessageBox.information(self, 'Save drawing', 'Nothing in the plan yet. Clean an area and click Add to plan first.'); return
         if not self.ask_missing_elevations(): return
+        if not self.ask_missing_rooms(): return
         n_plan = sum(1 for it in self.plan.items if it.area_type == 'Electrical plan')
         n_opt = sum(1 for it in self.plan.items if it.area_type == 'Option')
         n_el = sum(1 for it in self.plan.items if is_elev(it.area_type))

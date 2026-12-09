@@ -58,7 +58,7 @@ THUMB_W = 200
 AREA_TYPES = ['Electrical plan', 'Option', 'Exterior elevation', 'Interior elevation']
 is_elev = lambda t: 'elevation' in t
 
-def area_name(it):
+def area_name(it, elev=True):
     """How an area is named in the In this plan list and on its green box: Pg. 46 - Main, Pg. 46 - Option,
     Pg. 12 - Exterior elevation (Modern)."""
     import re
@@ -66,7 +66,7 @@ def area_name(it):
     where = re.sub(r'\bPage (\d+)', r'Pg. \1', it.label or '')
     what = (it.level or 'Electrical plan') if it.area_type == 'Electrical plan' else it.area_type
     if it.area_type == 'Option' and getattr(it, 'title', None): what = it.title       # its own name from the sheet
-    if it.elevation: what += f' ({it.elevation})'
+    if it.elevation and elev: what += f' ({it.elevation})'          # (left off in a list grouped by elevation)
     return f'{where} - {what}' if where else what
 
 def _scale_k(text):
@@ -480,12 +480,13 @@ class MainWindow(QMainWindow):
         self.info.setText('&nbsp;&nbsp;&nbsp;'.join(parts))
 
     def _docks(self):
-        self.pages = QListWidget(); self.pages.setObjectName('sheets'); self.pages.setFixedWidth(190)
+        from .grouped import SheetList
+        self.pages = SheetList(); self.pages.setObjectName('sheets'); self.pages.setFixedWidth(190)
         self.pages.setContextMenuPolicy(Qt.CustomContextMenu); self.pages.customContextMenuRequested.connect(self._pages_menu)
-        self.pages.currentRowChanged.connect(self.on_page)
+        self.pages.sheetChanged.connect(self.on_page)
         # clicking the sheet you're on (in the review, say) goes back to that sheet, ready for the next box
         self.pages.itemClicked.connect(lambda it: (self.result is not None or self.editing is not None or self.tabs.currentIndex() != 0)
-                                       and self.on_page(self.pages.row(it)))
+                                       and self.pages.row(it) >= 0 and self.on_page(self.pages.row(it)))
         side = QWidget(); sv = QVBoxLayout(side); sv.setContentsMargins(10, 10, 6, 10)
         hdr = QLabel('<b>Sheets</b>'); hdr.setStyleSheet('font-size:15px')
         xb = QToolButton(); xb.setText('✕'); xb.setFixedSize(22, 22); self.remove_pdf_btn = xb
@@ -497,6 +498,8 @@ class MainWindow(QMainWindow):
         sv.addWidget(self.pages, 3)
         hdr = QLabel('<b>Cleaned Up Plans</b>'); hdr.setStyleSheet('font-size:15px;margin-top:8px'); sv.addWidget(hdr)
         self.items = QListWidget(); self.items.setObjectName('planitems')
+        self._items_folded = set()
+        self.items.itemClicked.connect(self._fold_items)
         self.items.itemClicked.connect(lambda it: it.data(Qt.UserRole) is not None and it.data(Qt.UserRole) != self.editing
                                        and self.open_item(it.data(Qt.UserRole)))
         self.items.setContextMenuPolicy(Qt.CustomContextMenu); self.items.customContextMenuRequested.connect(self._items_menu)
@@ -1178,17 +1181,25 @@ class MainWindow(QMainWindow):
                 except Exception: it.title = ''
                 named = True
         if named: self.plan.save()
-        # grouped: plans, then options, then elevations (each area keeps its place in the plan in UserRole)
-        for head, keep in (('Plans', lambda t: t == 'Electrical plan'), ('Options', lambda t: t == 'Option'),
-                           ('Elevations', lambda t: t not in ('Electrical plan', 'Option'))):
-            rows = [(i, it) for i, it in enumerate(self.plan.items) if keep(it.area_type)]
-            if not rows: continue
-            h = QListWidgetItem(head.upper()); h.setFlags(Qt.ItemIsEnabled); h.setSizeHint(QSize(160, 24))
-            f = h.font(); f.setBold(True); f.setPointSizeF(max(8.0, f.pointSizeF() - 2)); h.setFont(f); h.setForeground(QColor('#7a8794'))
-            self.items.addItem(h)
-            for i, it in rows:
-                w = QListWidgetItem(area_name(it)); w.setSizeHint(QSize(160, 30)); w.setData(Qt.UserRole, i); w.setToolTip(area_name(it))
-                w.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsDragEnabled); self.items.addItem(w)
+        # grouped by elevation (each folds away), then plans, options and elevations in each
+        # (each area keeps its place in the plan in UserRole)
+        from .grouped import make_header, fold_rows
+        by = {}
+        for i, it in enumerate(self.plan.items):
+            by.setdefault(it.elevation or self.plan.file_elevations.get(it.file, '') or '', []).append(i)
+        groups = self._elev_order(by); heads = len(groups) > 1
+        for g, idx in groups:
+            if heads: self.items.addItem(make_header(g, g in self._items_folded))
+            for head, keep in (('Plans', lambda t: t == 'Electrical plan'), ('Options', lambda t: t == 'Option'),
+                               ('Elevations', lambda t: t not in ('Electrical plan', 'Option'))):
+                rows = [(i, self.plan.items[i]) for i in idx if keep(self.plan.items[i].area_type)]
+                if not rows: continue
+                self.items.addItem(make_header(head, False, sub=True))
+                for i, it in rows:
+                    nm = area_name(it, elev=not heads)
+                    w = QListWidgetItem(nm); w.setSizeHint(QSize(160, 30)); w.setData(Qt.UserRole, i); w.setToolTip(nm)
+                    w.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsDragEnabled); self.items.addItem(w)
+        fold_rows(self.items, self._items_folded if heads else set())
         self.saved_lbl.setText('✓ Saved automatically; reopen it with File ▸ Open plan.<br><b>Done adding areas?</b> Click <b>Export DWGs</b> at the top right.'
                                if self.plan.items else '')
         self.saved_lbl.setTextFormat(Qt.RichText)
@@ -1291,7 +1302,19 @@ class MainWindow(QMainWindow):
 
     def _select_area(self, i):
         for r in range(self.items.count()):
-            if self.items.item(r).data(Qt.UserRole) == i: self.items.setCurrentRow(r); return
+            if self.items.item(r).data(Qt.UserRole) == i:
+                if self.items.isRowHidden(r):                  # in a folded group: open it
+                    from .grouped import HEAD_ROLE, fold_rows
+                    for k in range(r - 1, -1, -1):
+                        g = self.items.item(k).data(HEAD_ROLE)
+                        if g is not None: self._items_folded.discard(g); fold_rows(self.items, self._items_folded); break
+                self.items.setCurrentRow(r); return
+
+    def _fold_items(self, it):
+        from .grouped import HEAD_ROLE, fold_rows
+        g = it.data(HEAD_ROLE)
+        if g is None: return
+        self._items_folded ^= {g}; fold_rows(self.items, self._items_folded)
 
     def remove_item(self):
         i = self._cur_area()
@@ -1357,18 +1380,28 @@ class MainWindow(QMainWindow):
                 sh = DwgSheet(self.dwg_doc, Path(f).name); sh.path = f; sh.label = Path(f).stem; self.sheets.append(sh)
         self.file_name = Path(files[0]).name if files else ''
         self.setWindowTitle(f'Plan Cleanup {shown_version()} — {self.plan.name if self.plan else self.file_name}')
-        for sh in self.sheets:
-            it = QListWidgetItem(sh.label); it.setSizeHint(QSize(160, 34)); self.pages.addItem(it)
+        self.pages._rows = []; self.pages._last = -1          # new files: no thumbnails to keep, no sheet chosen yet
         self._label_sheets()
         self.pages.blockSignals(False)
         if self.sheets: self.pages.setCurrentRow(min(index, len(self.sheets) - 1)); self.pages.setFocus()
         else: self.view.clear_overlay(); self.update_info()
 
     def _label_sheets(self):
-        """Each sheet by its own name only (the elevation shows in step 2, not on every page)."""
-        for i, sh in enumerate(self.sheets):
-            it = self.pages.item(i)
-            if it is not None: it.setText(sh.label)
+        """Each sheet by its own name, grouped under its elevation (several elevations: each group folds away)."""
+        keep = self.pages.currentRow()
+        groups = {}
+        for i, sh in enumerate(self.sheets): groups.setdefault(self.page_elevation(sh) or '', []).append(i)
+        self.pages.fill([sh.label for sh in self.sheets], self._elev_order(groups))
+        if keep >= 0:
+            self.pages.blockSignals(True); self.pages.setCurrentRow(keep); self.pages.blockSignals(False)
+
+    def _elev_order(self, groups):
+        """{elevation: rows} -> [(header, rows)]: the plan's elevations in its order, then any others, then the rest."""
+        known = [e for e in (self.plan.elevations if self.plan else []) if e in groups]
+        rest = sorted(e for e in groups if e and e not in known)
+        out = [(e, groups[e]) for e in known + rest]
+        if '' in groups: out.append(('No elevation' if out else '', groups['']))
+        return out
 
     def _items_menu(self, pos):
         w = self.items.itemAt(pos)
@@ -1393,7 +1426,7 @@ class MainWindow(QMainWindow):
         self.plan.save(); self.fill_items()
 
     def _pages_menu(self, pos):
-        row = self.pages.indexAt(pos).row()
+        row = self.pages.sheet_at(pos)
         if row < 0 or row >= len(self.sheets) or self.sheets[row].kind != 'pdf': return
         m = QMenu(self)
         m.addAction('Rotate This Page', lambda: self.rotate_pages([row]))

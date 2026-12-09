@@ -7,7 +7,7 @@ from __future__ import annotations
 import difflib, math, re
 from . import ocr
 from .vec import page_text, is_filled
-from .heights import HEIGHT, _strokes, _blurred, _match
+from .heights import HEIGHT, _strokes, _blurred, _match, sheet_look
 
 def _squash(n):
     return re.sub(r'[^A-Z0-9]', '', n.upper())
@@ -95,18 +95,19 @@ def find_rooms(area_paths, region, sheets, names, progress=lambda m: None, min_s
     cands = []
     for n, (key, page) in enumerate(sheets):
         progress(f'Looking for the floor plan ({n + 1} of {len(sheets)} sheets)')
-        typed = ocr.typed_words(page_text(page), page.rotation)
+        o, typed = sheet_look(page)             # a quick picture of the sheet: its lines are only read for the likely ones
         if len(typed) >= 20 and not room_words(typed, names): continue      # typed, and no room names on it
-        r = page.rect if page.rotation % 180 == 0 else page.mediabox
-        full = (r.x0, r.y0, r.x1, r.y1)
-        paths = page.get_drawings()
-        o = _blurred(_strokes(paths), full, 0.5)
         for s, loc in _peaks(o, e):
             if s >= min_score:
-                cands.append([s, key, page, paths, typed, (region[0] - (full[0] + loc[0] / 0.5), region[1] - (full[1] + loc[1] / 0.5))])
+                r = page.rect if page.rotation % 180 == 0 else page.mediabox
+                cands.append([s, key, page, None, typed, (region[0] - (r.x0 + loc[0] / 0.5), region[1] - (r.y0 + loc[1] / 0.5))])
     if not cands: return None
     top = max(c[0] for c in cands)
     cands = [c for c in cands if c[0] >= top - near_best]
+    drawn = {}
+    for c in cands:
+        if c[1] not in drawn: drawn[c[1]] = c[2].get_drawings()
+        c[3] = drawn[c[1]]
     if len(mine_inner) >= 5:          # most alike inside first, and to the point
         for c in cands:
             fit, (dx, dy) = _inside_fit(mine_inner, inner, c[3], *c[5])

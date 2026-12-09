@@ -599,11 +599,9 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             hits.append(dict(cls='wall_light', score=0.9, x=cx, y=cy, hw=hw, hh=hh, scores={}, bar=(ux, uy)))
     # 2. text
     progress('Reading text')
-    words = ocr.read_words(elec, region, page.rotation)     # page-fixed tiles: the box drawn doesn't change a word
-    if len(texts) >= 15:
-        # the builder typed their text: what reads as letters in the linework (cabinet lines read as 'NN', 'UL')
-        # is only kept when it reads clearly as a real word
-        words = [w for w in words if w['score'] >= 0.8 and len(re.sub(r'[^A-Z0-9]', '', w['n'])) >= 4]
+    # the builder typed their text (Pulte): its words are all in the typed text. Reading the linework as well only
+    # turned up cabinet lines read as 'NN' and 'UL' (dropped again), at most of the clean's time.
+    words = ocr.read_words(elec, region, page.rotation) if len(texts) < 15 else []   # page-fixed tiles: the box drawn doesn't change a word
     if texts: words = ocr.merge_same_line(words + ocr.typed_words(texts, page.rotation))
     # letters drawn as filled outlines (Koelbel): read them too. Their shapes go; what's kept of the words is
     # written back as clean text, the same as any other builder lettering.
@@ -1135,6 +1133,32 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         d = np.hypot(hxy[:, 0] - pt[0], hxy[:, 1] - pt[1]); i = int(d.argmin())
         return i if d[i] <= r else -1
     STEM_R = 15.0
+    STEMMED = ('outlet', 'outlet_240', 'switched_outlet', 'switch', 'dimmer')
+    def crosses(ax_, ay_, bx_, by_, h):
+        """A straight piece running through a symbol's centre (an outlet's bar, a switch's stem drawn through its S)."""
+        L = math.hypot(bx_ - ax_, by_ - ay_)
+        if L < 1: return False
+        t = ((h['x'] - ax_) * (bx_ - ax_) + (h['y'] - ay_) * (by_ - ay_)) / L ** 2
+        return 0.1 < t < 0.9 and abs((bx_ - ax_) * (h['y'] - ay_) - (by_ - ay_) * (h['x'] - ax_)) / L <= 1.5
+    def long_stem(a, b):
+        """An outlet or switch's own straight stroke that the nearest-symbol test misses (American Legend): one running
+        through its centre with both ends close (a GFI's bar, whose far end is nearer the light beside it), or one set
+        out from its wall (a GFI on a vanity) reaching it on a longer stem, in line with its centre, out to a wall or
+        counter face. The symbol's index, or -1."""
+        if tiny: return -1
+        L = math.hypot(b.x - a.x, b.y - a.y)
+        for near_, far_ in ((a, b), (b, a)):
+            i = near_hit((near_.x, near_.y), 9.0)
+            if i < 0 or hits[i]['cls'] not in STEMMED: continue
+            h = hits[i]
+            if crosses(a.x, a.y, b.x, b.y, h) and max(math.hypot(a.x - h['x'], a.y - h['y']), math.hypot(b.x - h['x'], b.y - h['y'])) <= STEM_R:
+                return i
+            if not STEM_R <= L <= 40.0: continue
+            ux, uy = (far_.x - near_.x) / L, (far_.y - near_.y) / L
+            if abs(ux * (h['y'] - near_.y) - uy * (h['x'] - near_.x)) > 1.5: continue     # not in line with its centre
+            if math.hypot(far_.x - h['x'], far_.y - h['y']) <= math.hypot(near_.x - h['x'], near_.y - h['y']): continue
+            if nearest(faces, far_.x, far_.y)[0] <= 1.5: return i
+        return -1
     LIGHTS_T = ('recessed_can', 'ceiling_light', 'pendant', 'disk_light')
     stems = []                       # (end point the wiring may attach to, hit index)
     hint_ends = {}                   # hit index -> ends of its stem / tail strokes (they point at the wall)
@@ -1155,6 +1179,13 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         seg = np.hypot(*np.diff(piece, axis=0).T)
         # both ends at the same symbol; the bits of a curved wire that swing past a symbol are short: keep them
         drop = near[:-1] & near[1:] & (idx[:-1] == idx[1:]) & (seg >= 3.0)
+        if not tiny:     # a piece running right through an outlet or switch, both ends close: its stem (the wire goes on from there)
+            for i in range(len(seg)):
+                if drop[i] or idx[i] != idx[i + 1]: continue
+                h = hits[idx[i]]
+                if h['cls'] in STEMMED and d[i, idx[i]] <= STEM_R and d[i + 1, idx[i]] <= STEM_R \
+                        and crosses(piece[i][0], piece[i][1], piece[i + 1][0], piece[i + 1][1], h):
+                    drop[i] = True
         if not drop.any(): return [piece]
         out, cur = [], [piece[0]]
         for i, dr in enumerate(drop):
@@ -1376,6 +1407,9 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
                     # (no stem: only what lies on it. A switch's S has just a tick to its wall)
                     rr_ = 7.0 if hits[ia]['cls'] in ('switch', 'dimmer') else max(hits[ia].get('hw', 5), hits[ia].get('hh', 5)) + 3.0
                     if max(math.hypot(a.x - hits[ia]['x'], a.y - hits[ia]['y']), math.hypot(b.x - hits[ia]['x'], b.y - hits[ia]['y'])) > rr_: ia = -1
+                if not (ia >= 0 and ia == ib):
+                    ia = long_stem(a, b)
+                    ib = ia
                 if ia >= 0 and ia == ib:
                     h = hits[ia]
                     far = (a.x, a.y) if math.hypot(a.x - h['x'], a.y - h['y']) >= math.hypot(b.x - h['x'], b.y - h['y']) else (b.x, b.y)

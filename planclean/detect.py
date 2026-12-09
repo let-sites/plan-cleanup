@@ -66,11 +66,18 @@ def ring_centres(paths):
             if c is not None: out.append(c)
     return out
 
+# drawn any way round on the sheet: an exhaust fan's shaded quarters (American Legend) sit either way across, so its
+# picture is tried turned as well, whichever way round it was taught
+TURN_FREE = ('exhaust_fan',)
+
+def turns(ex):
+    return [0, 1, 2, 3] if ex.cls in TURN_FREE else ex.rotations
+
 def match_at_points(img, region, examples, points, threshold=0.8, search=2.0):
     """The best example match centred near each point (only matches of at least the threshold)."""
     out = []
     T = [(ex, np.ascontiguousarray(np.rot90(ex.image(), k))) for ex in distinct(examples) if float(ex.image().std()) >= 1.0
-         for k in ex.rotations]
+         for k in turns(ex)]
     for ax, ay in points:
         best = None
         for ex, t in T:
@@ -192,7 +199,7 @@ def score_at(img, region, examples, cls, x, y, search=0.6, scan=False):
     for ex in distinct([e for e in examples if e.cls == cls and (scan or e.kind != 'scan')]):
         t0 = ex.image()
         if float(t0.std()) < 1.0: continue
-        for k in ex.rotations:
+        for k in turns(ex):
             t = np.ascontiguousarray(np.rot90(t0, k))
             hx, hy = t.shape[1] / 2 / S, t.shape[0] / 2 / S
             x0 = int(round((x - hx - search - region[0]) * S)); y0 = int(round((y - hy - search - region[1]) * S))
@@ -326,7 +333,7 @@ def classify(img, region, examples, anc, search=2.0, wall_bias=('wall_light', 'c
     for ex in distinct(examples):
         t = ex.image()
         if float(t.std()) < 1.0: continue               # a blank picture (taught where nothing was drawn): it would match anything
-        for k in ex.rotations:
+        for k in turns(ex):
             T.append((ex, k, np.ascontiguousarray(np.rot90(t, k))))
     found = []
     def match_at(ax, ay, kind):

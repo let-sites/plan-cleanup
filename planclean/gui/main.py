@@ -487,7 +487,13 @@ class MainWindow(QMainWindow):
         self.pages.itemClicked.connect(lambda it: (self.result is not None or self.editing is not None or self.tabs.currentIndex() != 0)
                                        and self.on_page(self.pages.row(it)))
         side = QWidget(); sv = QVBoxLayout(side); sv.setContentsMargins(10, 10, 6, 10)
-        hdr = QLabel('<b>Sheets</b>'); hdr.setStyleSheet('font-size:15px'); sv.addWidget(hdr)
+        hdr = QLabel('<b>Sheets</b>'); hdr.setStyleSheet('font-size:15px')
+        xb = QToolButton(); xb.setText('✕'); xb.setFixedSize(22, 22); self.remove_pdf_btn = xb
+        xb.setToolTip('Remove the selected sheet\'s file from this plan (added by mistake). Areas already cleaned from it stay.')
+        xb.setStyleSheet('QToolButton{border:1px solid #c9d3db;border-radius:11px;background:white;color:#b5541c;font-weight:700;font-size:11px}'
+                         'QToolButton:hover{background:#fbeee6}')
+        xb.clicked.connect(lambda: self.remove_file_of(self.pages.currentRow()))
+        hr = QHBoxLayout(); hr.setContentsMargins(0, 0, 0, 0); hr.addWidget(hdr); hr.addStretch(1); hr.addWidget(xb); sv.addLayout(hr)
         sv.addWidget(self.pages, 3)
         hdr = QLabel('<b>Cleaned Up Plans</b>'); hdr.setStyleSheet('font-size:15px;margin-top:8px'); sv.addWidget(hdr)
         self.items = QListWidget(); self.items.setObjectName('planitems')
@@ -1377,7 +1383,30 @@ class MainWindow(QMainWindow):
         if self.plan:
             if len(self.plan.files) > 1:
                 m.addSeparator(); m.addAction('Set Elevation of This PDF…', lambda: self.ask_file_elevations([self.sheets[row].path]))
+        m.addSeparator(); m.addAction('Remove This PDF from the Plan…', lambda: self.remove_file_of(row))
         m.exec(self.pages.mapToGlobal(pos))
+
+    def remove_file_of(self, row):
+        """Take the file a sheet came from out of the plan: a PDF added by mistake. Its sheets leave the list; areas
+        already cleaned from it stay in Cleaned Up Plans (exports don't need the file)."""
+        if row < 0 or row >= len(self.sheets): QMessageBox.information(self, 'Remove file', 'Click a sheet of the file to remove first.'); return
+        f = getattr(self.sheets[row], 'path', None)
+        if not f: return
+        files = self.plan.files if self.plan else list(dict.fromkeys(getattr(sh, 'path', '') for sh in self.sheets))
+        n = sum(1 for it in self.plan.items if it.file == f) if self.plan else 0
+        msg = f'Remove {Path(f).name} from this plan?\n\nIts sheets leave the list. The file itself isn\'t deleted, and you can add it again with Add Files.'
+        if n: msg += f'\n\nThe {n} area{"s" if n != 1 else ""} already cleaned from it stay{"" if n != 1 else "s"} in Cleaned Up Plans.'
+        if self.result is not None and self.editing is None: msg += '\n\nThe area you just cleaned isn\'t in the plan yet: it will be cleared.'
+        if QMessageBox.question(self, 'Remove file', msg, QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes: return
+        keep_sheet = self.sheet if self.sheet is not None and getattr(self.sheet, 'path', None) != f else None
+        if self.plan: self.plan.remove_file(f)
+        rest = [x for x in files if x != f and Path(x).exists()]
+        self.load(rest, 0)
+        if keep_sheet is not None:
+            i = self._sheet_index(keep_sheet.path, getattr(keep_sheet, 'index', 0))
+            if i >= 0: self.pages.setCurrentRow(i)
+        if self.plan: self.fill_items()
+        self.statusBar().showMessage(f'Removed {Path(f).name} from the plan.', 6000)
 
     def _guess_file_elevation(self, f):
         return ''          # never guessed from the file name

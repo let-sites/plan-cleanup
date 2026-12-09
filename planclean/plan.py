@@ -110,6 +110,12 @@ class Plan:
             if f not in self.files: self.files.append(f)
         self.save()
 
+    def remove_file(self, f):
+        """Take a builder file out of the plan (the areas already cleaned from it stay)."""
+        self.files = [x for x in self.files if x != f]
+        self.file_elevations = {k: v for k, v in self.file_elevations.items() if k != f and not k.startswith(f + '#')}
+        self.save()
+
     def _store(self, res: Result) -> str:
         r = copy.copy(res); r.to_page = None; r.original = []          # what was removed isn't kept
         name = f'area-{int(time.time() * 1000)}.pkl'

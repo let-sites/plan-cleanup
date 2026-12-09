@@ -83,6 +83,10 @@
   "Koelbel: grid lines, the leaders out to grid bubbles and notes, and the title circles are taken off even when your box reaches past the building.",
   "A plan whose title says floor plan is still cleaned as an electrical plan when switches, outlets and lights are on it. Picking A blank plan yourself in This is still makes it blank.",
   "New Fixtures button in step 2 (next to Room Names): finds the floor plan that matches this area among the sheets in your plan, lines it up by the walls, and copies its toilets, sinks and counters, tubs, showers and stairs onto a sheet that leaves them off (Koelbel). ⌘Z undoes it.",
-  "Ceiling Heights and Room Names find the floor plan much faster: about half a minute on a big American Legend floor instead of 2 to 5 minutes, and a second box on the same plan is quicker still. Heights written sideways in narrow rooms are still read."
+  "Ceiling Heights and Room Names find the floor plan much faster: about half a minute on a big American Legend floor instead of 2 to 5 minutes, and a second box on the same plan is quicker still. Heights written sideways in narrow rooms are still read.",
+  "Cleaning is about twice as fast for builders with typed text (Pulte): the plan's lines are no longer read for words the typed text already has.",
+  "American Legend: bath exhaust fans (the circle with two shaded quarters) are found whichever way round they're drawn, so their square and cross no longer stay behind.",
+  "American Legend: a GFI outlet's bar and a switch's stem drawn through it no longer stay behind as a short wire.",
+  "Sheets list: the ✕ next to Sheets (or right-click a sheet) removes that PDF from the plan, for one added by mistake. Areas already cleaned from it stay."
  ]
 }

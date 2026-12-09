@@ -8,7 +8,7 @@ from PySide6.QtGui import QImage, QPixmap, QIcon, QFont
 from PySide6.QtWidgets import (QStackedWidget, QWidget, QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QComboBox, QListWidget,
                                QListWidgetItem, QFileDialog, QInputDialog, QListView, QFrame, QRadioButton, QCheckBox, QButtonGroup,
                                QDialogButtonBox, QMessageBox, QLineEdit, QFormLayout)
-from planclean.profile import Profile, safe_name
+from planclean.profile import Profile, safe_name, team_ready
 from planclean import oda
 
 THUMB = 260
@@ -209,6 +209,9 @@ class BuildersPage(QWidget):
         right = QVBoxLayout(); h.addLayout(right, 1)
         self.title = QLabel(''); self.title.setStyleSheet('font-size:18px;font-weight:700'); right.addWidget(self.title)
         self.desc = QLabel(''); self.desc.setWordWrap(True); self.desc.setProperty('kind', 'muted'); right.addWidget(self.desc)
+        self.ready = QCheckBox('Ready for the team')
+        self.ready.setToolTip('Unticked, only you see this builder. Tick it when the builder is taught well enough for everyone to use.')
+        self.ready.toggled.connect(self.set_ready); right.addWidget(self.ready); self.ready.hide()
         self.opts_box = QVBoxLayout(); right.addLayout(self.opts_box); self.opts = None
         self.saved_note = QLabel(''); self.saved_note.setProperty('kind', 'muted'); right.addWidget(self.saved_note)
         self.b_edit = QPushButton(); self.b_edit.hide()
@@ -239,7 +242,9 @@ class BuildersPage(QWidget):
 
     def refresh(self, select=None):
         self.lst.clear()
-        names = sorted(f.stem for f in self.folder().glob('*.json'))
+        fs = list(self.folder().glob('*.json'))
+        if self.read_only: fs = [f for f in fs if team_ready(f)]
+        names = sorted(f.stem for f in fs)
         for n in names: self.lst.addItem(n)
         if names: self.lst.setCurrentRow(names.index(select) if select in names else 0)
         self.update_side()
@@ -250,7 +255,7 @@ class BuildersPage(QWidget):
         self.b_ren.setVisible(not arch and not self.read_only)
         if self.opts is not None: self.opts.setParent(None); self.opts.deleteLater(); self.opts = None
         self.taught.clear()
-        self.saved_note.setText('')
+        self.saved_note.setText(''); self.ready.hide()
         self.b_arch.setText('Restore' if arch else 'Archive')
         if not n:
             self.title.setText('No archived builders' if arch else 'No builders yet')
@@ -260,6 +265,8 @@ class BuildersPage(QWidget):
         try:
             p = Profile.load(self.folder() / (n + '.json'))
             self.desc.setText(f'{len(p.symbols)} symbols taught. What shows on their plans:')
+            if not self.read_only and self.settings.team_dir():
+                self.ready.blockSignals(True); self.ready.setChecked(p.team_ready); self.ready.blockSignals(False); self.ready.show()
             path = self.folder() / (n + '.json')
             def save(p=p, path=path, n=n):
                 p.save(path); self.saved_note.setText('✓ Saved'); self.on_change(n)
@@ -268,11 +275,17 @@ class BuildersPage(QWidget):
             fill_taught(self.taught, p)
         except Exception as e: self.desc.setText(f'Could not read this builder ({e}).')
 
+    def set_ready(self, on):
+        n = self.name()
+        if not n or self.read_only: return
+        path = self.folder() / (n + '.json'); p = Profile.load(path); p.team_ready = bool(on); p.save(path)
+        self.saved_note.setText('✓ Everyone sees this builder' if on else '✓ Only you see this builder'); self.on_change(n)
+
     def new(self):
         name, ok = QInputDialog.getText(self, 'New builder', 'Builder name:')
         if not (ok and name.strip()): return
         if self.settings.profile_path(name).exists(): QMessageBox.warning(self, 'New builder', 'There is already a builder with that name.'); return
-        p = Profile(name=name.strip())
+        p = Profile(name=name.strip(), team_ready=False)      # hidden from the team until the admin ticks Ready for the team
         if BuilderSettingsDialog(p, self).exec() != QDialog.Accepted: return
         p.save(self.settings.profile_path(p.name))
         self.show_arch.setChecked(False); self.refresh(safe_name(p.name)); self.on_change()

@@ -73,6 +73,7 @@ class Profile:
     optional_items: bool = False            # True keeps symbols labelled OPT. right at them ('OPT. PRE-WIRE'); LET leaves options off
     print_factor: float = 1.0               # sheets printed this many times smaller than full size (Koelbel's 24x36 on letter: about 3.3)
     turns: dict = field(default_factory=dict)   # symbol type -> {'90': count, ...}: how far people turned it in review (learned)
+    team_ready: bool = True                 # False: only the admin sees this builder (still being taught)
     TEMPLATE_SCALE = 6
 
     def turn_fix(self, cls):
@@ -106,6 +107,11 @@ class Profile:
 
     def compiled_drop(self):
         return [re.compile(p) for p in self.drop_labels]
+
+def team_ready(path):
+    """Whether a builder file is marked Ready for the team (builders made before the checkbox are)."""
+    try: return bool(json.loads(Path(path).read_text()).get('team_ready', True))
+    except Exception: return True
 
 def safe_name(name):
     return re.sub(r'[^A-Za-z0-9_. -]+', '_', name).strip() or 'builder'
@@ -243,7 +249,10 @@ class Settings:
         d = Path(self.profiles_folder or (config_dir() / 'profiles')); d.mkdir(parents=True, exist_ok=True); return d
 
     def list_profiles(self):
-        return sorted(p.stem for p in self.profiles_dir().glob('*.json'))
+        """The builders this person can use: an employee sees only the ones the admin marked Ready for the team."""
+        fs = self.profiles_dir().glob('*.json')
+        if self.team_dir() and not self.is_admin(): fs = [f for f in fs if team_ready(f)]
+        return sorted(f.stem for f in fs)
 
     def profile_path(self, name):
         return self.profiles_dir() / (safe_name(name) + '.json')

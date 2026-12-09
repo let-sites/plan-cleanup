@@ -1011,6 +1011,7 @@ class MainWindow(QMainWindow):
         self.fixtures_btn.setToolTip('Finds the floor plan sheet that matches this area and copies its toilets, sinks, counters, tubs, '
                                      'showers and stairs across (for a sheet that leaves them off)')
         grid.addWidget(self.fixtures_btn, 2, 1)
+        for b in (self.rooms_btn, self.fixtures_btn): b.setVisible(self.admin())    # Koelbel's, still being taught: the admin's only for now
         self.copy_btn = QPushButton('Copy Electrical From…'); self.copy_btn.clicked.connect(self.copy_electrical_from); self.copy_btn.hide()
         self.copy_btn.setToolTip('For a blank plan: copies the symbols, wires and notes from a cleaned plan of the same house and level '
                                  '(another elevation), lined up by the walls')

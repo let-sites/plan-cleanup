@@ -95,6 +95,7 @@
   "American Legend: a ceiling fan drawn in loose pieces (or drawn twice) is found once, with one wire per switch (Micha's C407-B loft).",
   "Room names keep their own number: Bath 4 no longer comes out as BATH 3.",
   "Stray bits of a scale line cut off by the box (an =) no longer show as wire.",
-  "Changes to an area you reopened from the plan (a room name or height moved, a symbol fixed) are saved to the plan when you go to another sheet or area. A new area you changed but didn't add is offered to the plan."
+  "Changes to an area you reopened from the plan (a room name or height moved, a symbol fixed) are saved to the plan when you go to another sheet or area. A new area you changed but didn't add is offered to the plan.",
+  "Add to Plan on a box that's already in the plan (the same area cleaned again) asks to replace that area instead of adding a second copy. Two copies both went in the drawing, one with the room names and heights where they started."
  ]
 }

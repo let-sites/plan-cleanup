@@ -1209,6 +1209,22 @@ class MainWindow(QMainWindow):
         if not self.plan:
             self.plan = Plan.create(Path(self.file_name).stem or 'Plan', self.profile.name if self.profile else '',
                                     sorted({sh.path for sh in self.sheets}))
+        if self.editing is None:
+            # the same box cleaned again (to fix it up, say) replaces the area already in the plan: two copies of it
+            # would both go in the drawing, the first with its labels where they started
+            def overlap(a, b):
+                w = min(a[2], b[2]) - max(a[0], b[0]); h = min(a[3], b[3]) - max(a[1], b[1])
+                if w <= 0 or h <= 0: return 0.0
+                return w * h / max(1e-6, min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1])))
+            same = [k for k, it in enumerate(self.plan.items) if it.file == self.sheet.path and it.kind == self.sheet.kind
+                    and it.page == getattr(self.sheet, 'index', 0) and self.region and overlap(tuple(it.region), tuple(self.region)) >= 0.7]
+            if same:
+                k = same[-1]
+                r = QMessageBox.question(self, 'Add to plan', f'Area {k + 1} ({area_name(self.plan.items[k])}) is this same box, already in the plan.\n\n'
+                                         'Replace it with this one? (No adds this as another area: both go in the drawing.)',
+                                         QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel, QMessageBox.Yes)
+                if r == QMessageBox.Cancel: self._dirty = True; return
+                if r == QMessageBox.Yes: self.editing = k
         if self.editing is not None and self.editing < len(self.plan.items):
             self.plan.replace(self.editing, self.result, self.region); n = self.editing
             self.plan.items[n].area_type = self._area_type(); self.plan.items[n].elevation = self.elev_cb.currentData() or ''

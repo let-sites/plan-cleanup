@@ -14,7 +14,7 @@
   "Rename an area in Cleaned Up Plans: double-click or right-click it.",
   "Moved room names and ceiling heights now stay moved in the DWG. Add to Plan on a box already in the plan replaces it instead of adding a second copy, and changes to a reopened area are saved when you move on.",
   "American Legend: fewer leftover lines from switches, outlets and exhaust fans; gangs of switches each get their own wire; fans are found.",
-  "Elevations: revision clouds, pitch marks, level lines and dimensions are taken off more cleanly, and the whole elevation stays when the box is tight.",
+  "Elevations: revision clouds, pitch marks, level lines and dimensions are taken off more cleanly, and the whole elevation stays when the box is tight, and the scale line and notes cut by the box's edge are cleaned up too.",
   "Room names keep their own number (Bath 4 no longer becomes BATH 3).",
   "Builders: a \"Ready for the team\" checkbox. Until it's ticked, only the admin sees that builder, so a builder still being taught stays hidden."
  ],
@@ -29,7 +29,7 @@
   "Rename an area in Cleaned Up Plans: double-click or right-click it.",
   "Moved room names and ceiling heights now stay moved in the DWG. Add to Plan on a box already in the plan replaces it instead of adding a second copy, and changes to a reopened area are saved when you move on.",
   "American Legend: fewer leftover lines from switches, outlets and exhaust fans; gangs of switches each get their own wire; fans are found.",
-  "Elevations: revision clouds, pitch marks, level lines and dimensions are taken off more cleanly, and the whole elevation stays when the box is tight.",
+  "Elevations: revision clouds, pitch marks, level lines and dimensions are taken off more cleanly, and the whole elevation stays when the box is tight, and the scale line and notes cut by the box's edge are cleaned up too.",
   "Room names keep their own number (Bath 4 no longer becomes BATH 3).",
   "Employees' fixes no longer change the builder's settings; only an admin's fixes teach the builder.",
   "Report a Problem includes more detail for fixing what went wrong.",

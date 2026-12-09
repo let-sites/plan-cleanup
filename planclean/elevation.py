@@ -81,6 +81,22 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
     grown = (region[0] - 12, region[1] - 12, region[2] + 12, region[3] + 12)
     pl = [p for p in page.get_drawings() if in_region(p, grown) and p['rect'].x1 >= region[0] and p['rect'].x0 <= region[2]
           and p['rect'].y1 >= region[1] and p['rect'].y0 <= region[3]]
+    # lettering the box cuts through (a note just below it): the letters mostly outside go, and the
+    # bits of them that poke in with them
+    def bx(p, d=0.25): r = p['rect']; return (min(r.x0, r.x1) - d, min(r.y0, r.y1) - d, max(r.x0, r.x1) + d, max(r.y0, r.y1) + d)
+    def area(r): return max(r[2] - r[0], 0) * max(r[3] - r[1], 0)
+    def inside(r): return area((max(r[0], region[0]), max(r[1], region[1]), min(r[2], region[2]), min(r[3], region[3]))) / max(area(r), 1e-9)
+    edge = [i for i, p in enumerate(pl) if max(p['rect'].width, p['rect'].height) < 12 and inside(bx(p, 12)) < 0.999]
+    cl = []
+    for i in edge:
+        r = bx(pl[i]); hit = [c for c in cl if r[0] <= c[0][2] + 2 and c[0][0] <= r[2] + 2 and r[1] <= c[0][3] + 2 and c[0][1] <= r[3] + 2]
+        for c in hit: cl.remove(c); r = (min(r[0], c[0][0]), min(r[1], c[0][1]), max(r[2], c[0][2]), max(r[3], c[0][3]))
+        cl.append((r, [i] + [j for c in hit for j in c[1]]))
+    cut = set()
+    for r, ids in cl:
+        if r[2] - r[0] > 80: continue            # a whole line of lettering (the title the box runs along): read as it is
+        if len(ids) >= 3 and inside(r) < 0.5: cut.update(ids)
+        cut |= {i for i in ids if inside(bx(pl[i])) < 0.5}    # and any small piece that's mostly outside the box
     if not pl: return res
     dregion = _drect({'rect': pymupdf.Rect(region)}, M)
     opk = outline_pen(pl, M, dregion[2] - dregion[0])
@@ -364,7 +380,23 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
             fx = lambda g: re.sub('[IL]', '1', g).replace('O', '0')
             frac = f'{fx(m.group(1))}/{fx(m.group(2))}' if m else '1/4'
             X, Y = centre(scale_ln[:1]); res.texts.append(Text('note', [f'SCALE: {frac}" = 1\'-0"'], X, Y))
+        elif tl:
+            # a scale line too small to read (American Legend: tiny lettering just under the title's underline):
+            # its strokes go and the builder's scale is written in their place
+            bs = [b for ln in tl for _, b, _ in ln]; hb = (min(b[0] for b in bs), min(b[1] for b in bs), max(b[2] for b in bs), max(b[3] for b in bs))
+            h = max(b[3] - b[1] for b in bs)
+            sc = [i for i, r in enumerate(rects) if i not in gone and i not in lettering and pen_key(pl[i]) != opk
+                  and (r[3] - r[1]) <= 0.8 * h and (r[2] - r[0]) <= 2 * h and r[1] >= hb[3] and r[3] <= hb[3] + 2.5 * h
+                  and r[0] >= hb[0] - 2 * h and r[2] <= hb[2] + 6 * h]
+            if len(sc) >= 4 and max(rects[i][3] for i in sc) - min(rects[i][1] for i in sc) <= 0.8 * h:
+                lettering |= set(sc)
+                from fractions import Fraction
+                k = round(K * 72); f = Fraction(12, k) if k else Fraction(1, 4)
+                c = pymupdf.Point((min(rects[i][0] for i in sc) + max(rects[i][2] for i in sc)) / 2,
+                                  (min(rects[i][1] for i in sc) + max(rects[i][3] for i in sc)) / 2) * page.derotation_matrix
+                X, Y = tx(c.x, c.y); res.texts.append(Text('note', [f'SCALE: {f.numerator}/{f.denominator}" = 1\'-0"' if f < 1 else f'SCALE: {f}" = 1\'-0"'], X, Y))
         gone |= lettering
+    gone |= cut - below                  # the lettering the box cuts through (read first: it can be the title's)
 
     for i, p in enumerate(pl):
         if i in gone: continue

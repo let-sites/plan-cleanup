@@ -6,7 +6,6 @@
   "American Legend: on some plans the whole electrical layer was being left off as \"options wiring\", so most symbols were missed (Micha's 2nd floor). Fixed.",
   "American Legend: smoke detectors (a ring with a black dot) and CO/smoke detectors (a filled ring) are found.",
   "Elevations: revision clouds and the numbered revision triangles are taken off (Micha's C407-A elevation).",
-  "New Room Names and Fixtures buttons: copy room names, toilets, sinks, counters, tubs and stairs from the matching floor plan.",
   "Ceiling Heights and Room Names find the floor plan much faster.",
   "Cleaning is faster, about twice as fast for builders with typed text (Pulte).",
   "Step 1 guesses what your box is (plan, option, blank plan or elevation) and shows the sheet's scale, with Measure the Scale for sheets printed small.",
@@ -21,7 +20,7 @@
  ],
  "everything": [
   "Koelbel is live: their plans (printed small, with grey walls) clean like any other builder.",
-  "New Room Names and Fixtures buttons: copy room names, toilets, sinks, counters, tubs and stairs from the matching floor plan.",
+  "New Room Names and Fixtures buttons (admin only for now, for Koelbel): copy room names, toilets, sinks, counters, tubs and stairs from the matching floor plan.",
   "Ceiling Heights and Room Names find the floor plan much faster.",
   "Cleaning is faster, about twice as fast for builders with typed text (Pulte).",
   "Step 1 guesses what your box is (plan, option, blank plan or elevation) and shows the sheet's scale, with Measure the Scale for sheets printed small.",

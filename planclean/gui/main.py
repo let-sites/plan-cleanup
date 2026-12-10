@@ -738,7 +738,8 @@ class MainWindow(QMainWindow):
         folder = base / f'{time.strftime("%Y-%m-%d %H%M")} {who} - {words}'.strip(' -'); folder.mkdir(parents=True, exist_ok=True)
         info = {'what': what.toPlainText().strip(), 'expected': exp.toPlainText().strip(), 'from': who,
                 'when': time.strftime('%Y-%m-%d %H:%M'), 'version': shown_version(), 'build': self.build_info(),
-                'computer': f'{platform.system()} {platform.release()}', 'admin': self.admin(), 'libraries': self._libs(),
+                'computer': f'{platform.system()} {platform.release()}', 'processor': _cpu_name(), 'cores': os.cpu_count(),
+                'memory_gb': _memory_gb(), 'admin': self.admin(), 'libraries': self._libs(),
                 'builder': self.profile.name if self.profile else '', 'plan': self.plan.name if self.plan else '',
                 'sheet': getattr(self.sheet, 'title', '') if self.sheet else '', 'box': list(self.region) if self.region else None}
         if self.result is not None:
@@ -3584,5 +3585,33 @@ def main():
     w.watch_updates()
     sys.exit(app.exec())
 
+def _cpu_name():
+    """The computer's processor, for a report (a slow clean is often just a slow computer)."""
+    import platform, subprocess
+    try:
+        if sys.platform == 'darwin':
+            return subprocess.run(['sysctl', '-n', 'machdep.cpu.brand_string'], capture_output=True, text=True, timeout=5).stdout.strip()
+        if sys.platform.startswith('win'):
+            import winreg
+            k = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r'HARDWARE\DESCRIPTION\System\CentralProcessor\0')
+            return winreg.QueryValueEx(k, 'ProcessorNameString')[0].strip()
+    except Exception: pass
+    return platform.processor()
+
+
+def _memory_gb():
+    try:
+        if sys.platform.startswith('win'):
+            import ctypes
+            class MS(ctypes.Structure):
+                _fields_ = [('l', ctypes.c_ulong), ('load', ctypes.c_ulong), ('total', ctypes.c_ulonglong), ('avail', ctypes.c_ulonglong),
+                            ('tp', ctypes.c_ulonglong), ('ap', ctypes.c_ulonglong), ('tv', ctypes.c_ulonglong), ('av', ctypes.c_ulonglong), ('ae', ctypes.c_ulonglong)]
+            m = MS(); m.l = ctypes.sizeof(MS); ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
+            return round(m.total / 2 ** 30, 1)
+        return round(os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES') / 2 ** 30, 1)
+    except Exception: return None
+
+
 if __name__ == '__main__':
     main()
+

@@ -8,13 +8,15 @@ import math, re
 import numpy as np, cv2
 from .vec import raster
 
-_engine = None
+import threading
+_local = threading.local()
 def engine():
-    global _engine
-    if _engine is None:
+    """The text reader, one per thread (two readings can run side by side; each keeps its own)."""
+    e = getattr(_local, 'engine', None)
+    if e is None:
         from rapidocr_onnxruntime import RapidOCR
-        _engine = RapidOCR()
-    return _engine
+        e = _local.engine = RapidOCR()
+    return e
 
 def norm(t):
     t = re.sub(r'[^A-Z0-9/&.()\'" -]', '', t.upper().replace('$', '&')).strip()

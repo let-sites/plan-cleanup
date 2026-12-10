@@ -468,7 +468,7 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
 
     # (after the ticks are off) an extension line's end: a short stroke in a dimension's pen through a tick taken off, past the tick on both sides
     def tickish(q): w, h = q[2] - q[0], q[3] - q[1]; return 4 <= max(w, h) < 8 and min(w, h) >= 0.6 * max(w, h)   # a slash tick, not an arrowhead
-    gone_ticks = _Grid([rects[k] for k in gone if is_filled(pl[k]) and tickish(rects[k])])
+    gone_ticks = _Grid([rects[k] for k in gone if is_filled(pl[k]) and tickish(rects[k]) and len(pl[k]['items']) >= 4])   # (an arrowhead: three sides)
     for i, p in enumerate(pl):
         if i in gone or i in below or pen_key(p) not in dim_pens or hatch(p) or i in attached: continue
         r = rects[i]; st = straight(p)

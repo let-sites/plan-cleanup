@@ -413,17 +413,6 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
         if max(gb[2] - gb[0], gb[3] - gb[1]) > 60: continue
         if any(holds_on(i) for i in ids): continue
         if any(q == pk and touches(rects[i], _grow(d, 6.5), 0) for i in ids for d, q in dims): gone.update(ids)
-    # an extension line's end: a short stroke in a dimension's pen through a tick taken off, past the tick on both sides
-    gone_ticks = _Grid([rects[k] for k in gone if is_filled(pl[k]) and max(rects[k][2] - rects[k][0], rects[k][3] - rects[k][1]) < 8])
-    for i, p in enumerate(pl):
-        if i in gone or i in below or pen_key(p) not in dim_pens or hatch(p) or i in attached: continue
-        r = rects[i]; st = straight(p)
-        if not st or max(r[2] - r[0], r[3] - r[1]) >= 12: continue
-        for t in gone_ticks.near(r):
-            if not touches(r, t, 0.3): continue
-            c = ((t[0] + t[2]) / 2, (t[1] + t[3]) / 2)
-            if st == 'h' and r[0] + 1.5 < c[0] < r[2] - 1.5 or st == 'v' and r[1] + 1.5 < c[1] < r[3] - 1.5:
-                gone.add(i); break
     # a dimension's label patch (white, any size beside its line) and the figures on it
     for i, p in enumerate(pl):
         if i in gone or i in below_title or not is_filled(p) or pen_key(p) != 'fill #ffffff': continue
@@ -477,6 +466,18 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
         r = rects[i]
         if max(r[2] - r[0], r[3] - r[1]) < 16 and any(_near(pt, r, 2.5) for pt in tips.near(_grow(r, 2.5))): gone.add(i)
 
+    # (after the ticks are off) an extension line's end: a short stroke in a dimension's pen through a tick taken off, past the tick on both sides
+    def tickish(q): w, h = q[2] - q[0], q[3] - q[1]; return 4 <= max(w, h) < 8 and min(w, h) >= 0.6 * max(w, h)   # a slash tick, not an arrowhead
+    gone_ticks = _Grid([rects[k] for k in gone if is_filled(pl[k]) and tickish(rects[k])])
+    for i, p in enumerate(pl):
+        if i in gone or i in below or pen_key(p) not in dim_pens or hatch(p) or i in attached: continue
+        r = rects[i]; st = straight(p)
+        if not st or max(r[2] - r[0], r[3] - r[1]) >= 12: continue
+        for t in gone_ticks.near(r):
+            if not touches(r, t, 0.3): continue
+            c = ((t[0] + t[2]) / 2, (t[1] + t[3]) / 2)
+            if st == 'h' and r[0] + 1.5 < c[0] < r[2] - 1.5 or st == 'v' and r[1] + 1.5 < c[1] < r[3] - 1.5:
+                gone.add(i); break
     if text_lines:
         lettering = set()
         for i, r in enumerate(rects):

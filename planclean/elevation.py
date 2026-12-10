@@ -218,6 +218,18 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
         r = rects[i]
         if i in attached or not outside(r) or in_note(r): continue
         if any(r[0] >= q[0] - 0.5 and r[2] <= q[2] + 0.5 and r[1] >= q[1] - 0.5 and r[3] <= q[3] + 0.5 for q in boxes_att): attached.add(i)
+    # each note's own pen: what most of the strokes inside its box are drawn with. A fine hatch (stone, brick)
+    # running under a note isn't the note's lettering, and stays.
+    pens_in = defaultdict(lambda: defaultdict(int))
+    for i, p in enumerate(pl):
+        for b in drop_g.near(rects[i]):
+            if _inside_frac(rects[i], b) > 0.6: pens_in[id(b)][pen_key(p)] += 1
+    note_pen = {k: max(v, key=v.get) for k, v in pens_in.items()}
+    def hatch(p): return (p.get('width') or 0) < 0.1 and not is_filled(p)
+    def in_note_of(i, p):
+        r = rects[i]
+        return any(_inside_frac(r, b) > 0.6 and not (hatch(p) and note_pen.get(id(b)) != pen_key(p)) for b in drop_g.near(r))
+    note_gone = set()
     for i, p in enumerate(pl):
         if pen_key(p) == opk: continue
         r = rects[i]; size = max(r[2] - r[0], r[3] - r[1])
@@ -226,7 +238,7 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
         # 1. everything to the left or right of the building: dimensions, notes, leaders, level lines
         if not long_bar and i not in attached and (r[2] <= X0 + 1.5 or r[0] >= X1 - 1.5): gone.add(i); continue
         # 2. the letters of a note
-        if in_note(r): gone.add(i); continue
+        if in_note_of(i, p): gone.add(i); note_gone.add(i); continue
         # 3. pitch marks: small shapes next to the 5 / 12 / PITCH numbers
         if size < 22 and any(_inside_frac(r, _grow(b, 14)) > 0.5 for b in numeric): gone.add(i); continue
         # 4. a small white patch is a label's background (the 12 and 5 of a pitch mark)
@@ -248,7 +260,8 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
         if any(_inside_frac(b, r) > 0.6 for b in drop_g.near(r)): gone.add(i)
     # a roof pitch mark whose figures the text reader missed (12 over the run, 8 by the rise): a small right
     # triangle, its run level and its rise upright, with little figures just outside both legs
-    small = [k for k, q in enumerate(pl) if k not in gone and k not in below and pen_key(q) != opk and not is_filled(q)
+    # (its figures may already be off as a note's: they still mark it)
+    small = [k for k, q in enumerate(pl) if (k not in gone or k in note_gone) and k not in below and pen_key(q) != opk and not is_filled(q)
              and max(rects[k][2] - rects[k][0], rects[k][3] - rects[k][1]) <= 9]
     for i, p in enumerate(pl):
         if i in gone or i in below or pen_key(p) == opk or is_filled(p): continue
@@ -285,6 +298,7 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
     for i, p in enumerate(pl):
         if i in gone or i in below or pen_key(p) == opk or is_filled(p): continue
         if len(p['items']) > 4 or any(it[0] != 'l' for it in p['items']): continue
+        if hatch(p) and max(rects[i][2] - rects[i][0], rects[i][3] - rects[i][1]) < 6: continue    # a stone's hatch stroke at a note's edge, not a leader
         e = ends[i]
         at_note = [pt for pt in e if at_a_note(pt)]
         if not at_note: continue
@@ -295,6 +309,7 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
     for i, p in enumerate(pl):
         if i in gone or i in below or pen_key(p) == opk or is_filled(p) or len(p['items']) != 1 or p['items'][0][0] != 'l': continue
         r = rects[i]
+        if hatch(p) and max(r[2] - r[0], r[3] - r[1]) < 6: continue
         if max(r[2] - r[0], r[3] - r[1]) < 30 and any(at_a_note(pt) for pt in ends[i]) and \
            any(abs(pt[0] - q[0]) < 1.5 and abs(pt[1] - q[1]) < 1.5 for pt in ends[i] for q in tipsL): gone.add(i)
     def straight(p):

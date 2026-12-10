@@ -628,16 +628,22 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
     progress('Reading text')
     # the builder typed their text (Pulte): its words are all in the typed text. Reading the linework as well only
     # turned up cabinet lines read as 'NN' and 'UL' (dropped again), at most of the clean's time.
-    words = ocr.read_words(elec, region, page.rotation) if len(texts) < 15 else []   # page-fixed tiles: the box drawn doesn't change a word
-    if texts: words = ocr.merge_same_line(words + ocr.typed_words(texts, page.rotation))
     # letters drawn as filled outlines (Koelbel): read them too. Their shapes go; what's kept of the words is
-    # written back as clean text, the same as any other builder lettering.
+    # written back as clean text, the same as any other builder lettering. Both readings run side by side (the
+    # reader leaves half the computer idle); each gives just what it gave on its own.
     glyph_ids = set()
     gl = drawn_letters(pl)
+    lettering = None
+    if gl:
+        from concurrent.futures import ThreadPoolExecutor
+        pool = ThreadPoolExecutor(1)
+        lettering = pool.submit(ocr.read_words, gl, region, page.rotation, holes=True); pool.shutdown(wait=False)
+    words = ocr.read_words(elec, region, page.rotation) if len(texts) < 15 else []   # page-fixed tiles: the box drawn doesn't change a word
+    if texts: words = ocr.merge_same_line(words + ocr.typed_words(texts, page.rotation))
     # (a lone letter or digit is left for the marks around it: a grid bubble's A, a keynote's 2)
     if gl:
         progress('Reading lettering')
-        gw = [w for w in ocr.read_words(gl, region, page.rotation, holes=True) if w['score'] >= 0.5]
+        gw = [w for w in lettering.result() if w['score'] >= 0.5]
         for w in gw: w['drawn'] = True
         for p in pl:
             r = p['rect']

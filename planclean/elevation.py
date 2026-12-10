@@ -5,7 +5,7 @@ lines, roof pitch marks, material notes (STONE, SIDING, TRIM, VERIFY ...) and th
 The sheet title (FRONT ELEVATION) and the scale line come back as clean text.
 """
 from __future__ import annotations
-import difflib, re
+import difflib, math, re
 from collections import defaultdict
 import numpy as np
 import pymupdf
@@ -52,6 +52,31 @@ def _inside_frac(r, b):
 
 def _near(pt, b, d):
     return b[0] - d <= pt[0] <= b[2] + d and b[1] - d <= pt[1] <= b[3] + d
+
+
+class _Grid:
+    """Boxes bucketed by area, so 'is anything near this?' looks at the neighbours only, not every box on the sheet."""
+    def __init__(self, boxes=(), cell=24.0):
+        self.c = cell; self.b = defaultdict(list); self.all = []
+        for q in boxes: self.add(q)
+    def _keys(self, r):
+        c = self.c
+        for gx in range(int(r[0] // c), int(r[2] // c) + 1):
+            for gy in range(int(r[1] // c), int(r[3] // c) + 1): yield gx, gy
+    def _wide(self, r):
+        return not all(math.isfinite(v) for v in r) or r[2] - r[0] > 40 * self.c or r[3] - r[1] > 40 * self.c
+    def add(self, q):
+        self.all.append(q)
+        if self._wide(q): self.b['big'].append(q); return
+        for k in self._keys(q): self.b[k].append(q)
+    def near(self, r):
+        """Every box that may overlap r (a superset; a box is listed at most once)."""
+        if self._wide(r): return self.all
+        seen = set(); out = []
+        for k in list(self._keys(r)) + ['big']:
+            for q in self.b.get(k, ()):
+                if id(q) not in seen: seen.add(id(q)); out.append(q)
+        return out
 
 
 def outline_pen(paths, M, width):
@@ -129,6 +154,9 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
         text_boxes.append((min(b[0] for b in bs) - 1.5 * h, min(b[1] for b in bs) - 1, max(b[2] for b in bs) + 1.5 * h, max(b[3] for b in bs) + 1))
     drop_w = [(t, _grow(b, 1.5)) for (t, b), k in zip(boxes, keep) if not k]
     numeric = [b for t, b in drop_w if re.fullmatch(r'[0-9:/ ]+|[0-9: ]*PITCH', t)]
+    drop_g = _Grid([b for _, b in drop_w])
+    def in_note(r): return any(_inside_frac(r, b) > 0.6 for b in drop_g.near(r))
+    def at_a_note(pt, d=4): return any(_near(pt, b, d) for b in drop_g.near((pt[0] - d, pt[1] - d, pt[0] + d, pt[1] + d)))
 
     progress('Taking off notes and dimensions')
     gone = set(); masks = []
@@ -150,26 +178,34 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
         return dx > 1 and dy > 1
     def touches(r, q, d=1.0): return r[0] <= q[2] + d and q[0] <= r[2] + d and r[1] <= q[3] + d and q[1] <= r[3] + d
     ticks = [rects[i] for i, p in enumerate(pl) if is_filled(p) and max(rects[i][2] - rects[i][0], rects[i][3] - rects[i][1]) < 8]
+    tick_g = _Grid(ticks)
+    def on_tick(i, d=1.5): return any(_near(pt, t, d) for pt in ends[i] for t in tick_g.near((pt[0] - d, pt[1] - d, pt[0] + d, pt[1] + d)))
+    _struct = {}
     def structural(i, p):
+        if i not in _struct: _struct[i] = _structural(i, p)
+        return _struct[i]
+    def _structural(i, p):
         r = rects[i]
         if (p.get('width') or 0) < 0.1 and not is_filled(p): return False        # hairlines: level lines, hatching
         if slanted1(p) or (is_filled(p) and max(r[2] - r[0], r[3] - r[1]) < 8): return False
-        if any(_inside_frac(r, b) > 0.6 for _, b in drop_w): return False
-        if any(_near(pt, t, 1.5) for pt in ends[i] for t in ticks): return False  # a dimension line ends on a tick
+        if in_note(r): return False
+        if on_tick(i): return False  # a dimension line ends on a tick
         return True
     outside = lambda r: r[2] <= X0 + 1.5 or r[0] >= X1 - 1.5
     attached = set()
     ground = lambda r: (r[3] - r[1]) < 0.15 * (Ybot - top) and (r[0] < X0 - 8 or r[2] > X1 + 8)   # the ground line run out past the house
     anchor = [rects[i] for i, p in enumerate(pl) if (pen_key(p) == opk and not ground(rects[i])) or (not outside(rects[i]) and structural(i, p))]
+    anchor_g = _Grid(anchor)
     for _ in range(8):
         new = []
         for i, p in enumerate(pl):
             if i in attached or pen_key(p) == opk: continue
             r = rects[i]
             if not outside(r) or not structural(i, p): continue
-            if any(touches(r, q) for q in anchor): new.append(i)
+            if any(touches(r, q) for q in anchor_g.near(_grow(r, 1.0))): new.append(i)
         if not new: break
-        attached |= set(new); anchor = anchor + [rects[i] for i in new]
+        attached |= set(new)
+        for i in new: anchor_g.add(rects[i])
     # what's drawn inside an attached piece (the stone on a post's base) belongs to it
     groups = []                                           # attached pieces that touch, as boxes
     for i in attached:
@@ -180,7 +216,7 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
     boxes_att = [g for g in groups if (g[2] - g[0]) * (g[3] - g[1]) > 50]
     for i, p in enumerate(pl):
         r = rects[i]
-        if i in attached or not outside(r) or any(_inside_frac(r, b) > 0.6 for _, b in drop_w): continue
+        if i in attached or not outside(r) or in_note(r): continue
         if any(r[0] >= q[0] - 0.5 and r[2] <= q[2] + 0.5 and r[1] >= q[1] - 0.5 and r[3] <= q[3] + 0.5 for q in boxes_att): attached.add(i)
     for i, p in enumerate(pl):
         if pen_key(p) == opk: continue
@@ -190,7 +226,7 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
         # 1. everything to the left or right of the building: dimensions, notes, leaders, level lines
         if not long_bar and i not in attached and (r[2] <= X0 + 1.5 or r[0] >= X1 - 1.5): gone.add(i); continue
         # 2. the letters of a note
-        if any(_inside_frac(r, b) > 0.6 for _, b in drop_w): gone.add(i); continue
+        if in_note(r): gone.add(i); continue
         # 3. pitch marks: small shapes next to the 5 / 12 / PITCH numbers
         if size < 22 and any(_inside_frac(r, _grow(b, 14)) > 0.5 for b in numeric): gone.add(i); continue
         # 4. a small white patch is a label's background (the 12 and 5 of a pitch mark)
@@ -209,7 +245,7 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
         it = p['items']; r = rects[i]; size = max(r[2] - r[0], r[3] - r[1])
         if len(it) != 3 or any(t[0] != 'l' for t in it) or not 12 <= size <= 60: continue
         if abs(it[0][1].x - it[-1][2].x) > 0.5 or abs(it[0][1].y - it[-1][2].y) > 0.5: continue      # closed
-        if any(_inside_frac(b, r) > 0.6 for _, b in drop_w): gone.add(i)
+        if any(_inside_frac(b, r) > 0.6 for b in drop_g.near(r)): gone.add(i)
     # a roof pitch mark whose figures the text reader missed (12 over the run, 8 by the rise): a small right
     # triangle, its run level and its rise upright, with little figures just outside both legs
     small = [k for k, q in enumerate(pl) if k not in gone and k not in below and pen_key(q) != opk and not is_filled(q)
@@ -250,7 +286,7 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
         if i in gone or i in below or pen_key(p) == opk or is_filled(p): continue
         if len(p['items']) > 4 or any(it[0] != 'l' for it in p['items']): continue
         e = ends[i]
-        at_note = [pt for pt in e if any(_near(pt, b, 4) for _, b in drop_w)]
+        at_note = [pt for pt in e if at_a_note(pt)]
         if not at_note: continue
         far = [pt for pt in e if pt not in at_note]
         if slanted(p) or any(_near(pt, h, 2.5) for pt in far for h in heads): gone.add(i); leader.add(i)
@@ -259,7 +295,7 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
     for i, p in enumerate(pl):
         if i in gone or i in below or pen_key(p) == opk or is_filled(p) or len(p['items']) != 1 or p['items'][0][0] != 'l': continue
         r = rects[i]
-        if max(r[2] - r[0], r[3] - r[1]) < 30 and any(_near(pt, b, 4) for pt in ends[i] for _, b in drop_w) and \
+        if max(r[2] - r[0], r[3] - r[1]) < 30 and any(at_a_note(pt) for pt in ends[i]) and \
            any(abs(pt[0] - q[0]) < 1.5 and abs(pt[1] - q[1]) < 1.5 for pt in ends[i] for q in tipsL): gone.add(i)
     def straight(p):
         if len(p['items']) != 1 or p['items'][0][0] != 'l': return None
@@ -274,7 +310,7 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
         if i in gone or i in below or pen_key(p) == opk or not straight(p) or (p.get('width') or 0) < 0.1: continue
         r = rects[i]
         if max(r[2] - r[0], r[3] - r[1]) < 12: continue
-        if any(_near(pt, t, 1.5) for pt in ends[i] for t in ticks): gone.add(i); dims.append((rects[i], pen_key(p)))
+        if on_tick(i): gone.add(i); dims.append((rects[i], pen_key(p)))
     # a dimension line drawn in pieces (broken round its figures): the pieces in line with it, end to end
     grew = True
     while grew and dims:
@@ -293,12 +329,13 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
         if max(r[2] - r[0], r[3] - r[1]) < 8 and any(pk == pen_key(p) and touches(r, _grow(d, 4), 0) for d, pk in dims): gone.add(i)
     # 6. a line that runs out past the building and stops in empty space (a level or extension line)
     keep_r = [rects[k] for k, q in enumerate(pl) if k not in gone and not (is_filled(q) and max(rects[k][2] - rects[k][0], rects[k][3] - rects[k][1]) < 8)]
+    keep_g = _Grid(keep_r)
     for i, p in enumerate(pl):
         if i in gone or i in below or pen_key(p) == opk or straight(p) != 'h' or i in attached: continue
         r = rects[i]
         if r[0] < X0 - 8 or r[2] > X1 + 8:
             free = [pt for pt in ends[i] if (pt[0] < X0 - 8 or pt[0] > X1 + 8) and
-                    not any(touches((pt[0], pt[1], pt[0], pt[1]), q, 1.0) for k, q in enumerate(keep_r) if q != r)]
+                    not any(touches((pt[0], pt[1], pt[0], pt[1]), q, 1.0) for q in keep_g.near((pt[0] - 1, pt[1] - 1, pt[0] + 1, pt[1] + 1)) if q != r)]
             if free: gone.add(i)
     # 7. level lines: a row of fine dashes along a level's label (PLATELINE, FLOORLINE) that was taken off, its
     #    dashes out past the walls (American Legend: each dash its own stroke, so none runs out past the house).
@@ -320,11 +357,11 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
                 if xa - 20 <= rects[i][2] < xa: xa = rects[i][0]
             if any(abs(y - (b[1] + b[3]) / 2) < 12 and xa - 40 <= b[2] and b[0] <= xb + 40 for b in lv):
                 gone.update(ids)
-    tips = [pt for i in gone if not is_filled(pl[i]) for pt in ends[i]]
+    tips = _Grid([(pt[0], pt[1], pt[0], pt[1]) for i in gone if not is_filled(pl[i]) for pt in ends[i]])
     for i, p in enumerate(pl):
         if i in gone or i in below or not is_filled(p): continue
         r = rects[i]
-        if max(r[2] - r[0], r[3] - r[1]) < 16 and any(_near(pt, r, 2.5) for pt in tips): gone.add(i)
+        if max(r[2] - r[0], r[3] - r[1]) < 16 and any(_near(pt, r, 2.5) for pt in tips.near(_grow(r, 2.5))): gone.add(i)
 
     if text_lines:
         lettering = set()

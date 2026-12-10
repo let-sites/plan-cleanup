@@ -150,6 +150,7 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
     def titleish(t, b):
         big = (b[3] - b[1]) >= 1.3 * med
         # ELEVATION in a small note on the building ('ELEVATION OVER GARAGE') isn't the title
+        if re.match(r'SCALE', t): return True
         if KEEP_WORDS.search(t) or re.search(r'ELEV|EVATION', t):     # (a title at the top of the view, in a cloud, too)
             return (b[3] - b[1]) >= 1.2 * med or b[1] >= Ybot - 4 or b[3] <= dregion[1] + 0.15 * (Ybot - dregion[1])
         return b[1] >= Ybot - 2 and big
@@ -359,8 +360,11 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
         r = rects[i]
         if max(r[2] - r[0], r[3] - r[1]) < 12:
             # a short piece is one only with a tick at both ends (a 9'-1 1/8" between two ticks close together)
-            if max(r[2] - r[0], r[3] - r[1]) >= 5 and len(ends[i]) == 2 and all(on_tick_pt(pt) for pt in ends[i]):
-                gone.add(i); dims.append((rects[i], pen_key(p)))
+            if max(r[2] - r[0], r[3] - r[1]) >= 5 and len(ends[i]) == 2:
+                ta = [t for t in tick_g.near(_grow((*ends[i][0], *ends[i][0]), 1.5)) if _near(ends[i][0], t, 1.5)]
+                tb = [t for t in tick_g.near(_grow((*ends[i][1], *ends[i][1]), 1.5)) if _near(ends[i][1], t, 1.5)]
+                if ta and tb and not set(map(tuple, ta)) & set(map(tuple, tb)):
+                    gone.add(i); dims.append((rects[i], pen_key(p)))
             continue
         if on_tick(i): gone.add(i); dims.append((rects[i], pen_key(p)))
     # a dimension line drawn in pieces (broken round its figures): the pieces in line with it, end to end
@@ -375,20 +379,46 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
                 if v and abs((r[0] + r[2]) / 2 - (d[0] + d[2]) / 2) < 0.5 and r[1] <= d[3] + 4 and d[1] <= r[3] + 4 \
                         or not v and abs((r[1] + r[3]) / 2 - (d[1] + d[3]) / 2) < 0.5 and r[0] <= d[2] + 4 and d[0] <= r[2] + 4:
                     gone.add(i); dims.append((r, pen_key(p))); grew = True; break
+    fig = set()
     for i, p in enumerate(pl):
         if i in gone or i in below or pen_key(p) == opk or i in attached: continue
         r = rects[i]
         if max(r[2] - r[0], r[3] - r[1]) >= 8: continue
-        if any(pk == pen_key(p) and touches(r, _grow(d, 4), 0) for d, pk in dims): gone.add(i); continue
+        if any(pk == pen_key(p) and touches(r, _grow(d, 4), 0) for d, pk in dims): gone.add(i); fig.add(i); continue
         if any(pk == pen_key(p) and touches(r, _grow(d, 6.5), 0) for d, pk in dims) and \
                 not any(k != i and k not in gone and pen_key(pl[k]) != 'fill #ffffff' and max(rects[k][2] - rects[k][0], rects[k][3] - rects[k][1]) >= 8
                         and touches(r, rects[k], 0.5) for k in range(len(pl))):
+            gone.add(i); fig.add(i)
+    # the rest of a figure: little strokes in the dimension's pen joined to its strokes just taken off,
+    # touching nothing bigger that stays
+    big_keep = _Grid([rects[k] for k, q in enumerate(pl) if k not in gone and pen_key(q) != 'fill #ffffff'
+                      and max(rects[k][2] - rects[k][0], rects[k][3] - rects[k][1]) >= 8])
+    dim_pens = {pk for _, pk in dims}
+    for _ in range(4):
+        fig_g = _Grid([rects[k] for k in fig]); new = set()
+        for i, p in enumerate(pl):
+            if i in gone or i in below or pen_key(p) not in dim_pens or i in attached: continue
+            r = rects[i]
+            if max(r[2] - r[0], r[3] - r[1]) >= 8 or not any(touches(r, q, 0.5) for q in fig_g.near(_grow(r, 0.5))): continue
+            if any(touches(r, q, 0.5) for q in big_keep.near(_grow(r, 0.5)) if q != r): continue
+            new.add(i)
+        if not new: break
+        gone |= new; fig |= new
+    # an extension line's end: a short stroke across a dimension line, through its tick
+    for i, p in enumerate(pl):
+        if i in gone or i in below or pen_key(p) == opk or i in attached: continue
+        r = rects[i]; st = straight(p)
+        if not st or max(r[2] - r[0], r[3] - r[1]) >= 12: continue
+        if not any(touches(r, t, 0.3) for t in tick_g.near(r)): continue
+        if any(((d[2] - d[0] < d[3] - d[1]) == (st == 'h')) and touches(r, d, 0.3) and max(d[2] - d[0], d[3] - d[1]) >= 12 for d, _ in dims):
             gone.add(i)
     # a dimension's label patch (white, any size beside its line) and the figures on it
     for i, p in enumerate(pl):
         if i in gone or i in below_title or not is_filled(p) or pen_key(p) != 'fill #ffffff': continue
         r = rects[i]
-        if max(r[2] - r[0], r[3] - r[1]) < 40 and any(touches(r, _grow(d, 6.5), 0) for d, _ in dims):
+        if max(r[2] - r[0], r[3] - r[1]) < 40 and any(touches(r, _grow(d, 6.5), 0) for d, _ in dims) and \
+                not any(k > i and k not in gone and pen_key(pl[k]) != opk and max(rects[k][2] - rects[k][0], rects[k][3] - rects[k][1]) >= 8
+                        and touches(r, rects[k], 0.3) for k in range(len(pl))):
             gone.add(i); patch = _grow(r, 0.5)
             for k in range(i + 1, len(pl)):
                 if k not in gone and k not in below_title and pen_key(pl[k]) != opk and _inside_frac(rects[k], patch) > 0.6: gone.add(k)

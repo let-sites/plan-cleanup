@@ -256,15 +256,15 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
         # 2. the letters of a note
         if in_note_of(i, p): gone.add(i); note_gone.add(i); continue
         # 3. pitch marks: small shapes next to the 5 / 12 / PITCH numbers
-        if size < 22 and any(_inside_frac(r, _grow(b, 14)) > 0.5 for b in numeric): gone.add(i); continue
+        if size < 22 and any(_inside_frac(r, _grow(b, 14)) > 0.5 for b in numeric): gone.add(i); note_gone.add(i); continue
         # 4. a small white patch is a label's background (the 12 and 5 of a pitch mark)
-        if is_filled(p) and pen_key(p) == 'fill #ffffff' and size < 15: gone.add(i); masks.append(_grow(r, 0.5)); continue
+        if is_filled(p) and pen_key(p) == 'fill #ffffff' and size < 15: gone.add(i); note_gone.add(i); masks.append(_grow(r, 0.5)); continue
     # the label's figures sit on its patch; the little triangle beside it goes too
     for i, p in enumerate(pl):
         if i in gone or i in below or pen_key(p) == opk: continue
         r = rects[i]; size = max(r[2] - r[0], r[3] - r[1])
-        if any(_inside_frac(r, m) > 0.6 for m in masks): gone.add(i); continue
-        if size < 32 and any(_inside_frac(r, _grow(m, 18)) > 0.9 for m in masks): gone.add(i)
+        if any(_inside_frac(r, m) > 0.6 for m in masks): gone.add(i); note_gone.add(i); continue
+        if size < 32 and any(_inside_frac(r, _grow(m, 18)) > 0.9 for m in masks): gone.add(i); note_gone.add(i)
     # revision marks: clouds, and the numbered triangles (deltas) whose number was just taken off
     from .marks import revision_clouds
     gone |= {i for i in revision_clouds(pl) if i not in below}

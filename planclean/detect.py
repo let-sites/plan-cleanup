@@ -73,6 +73,17 @@ TURN_FREE = ('exhaust_fan',)
 def turns(ex):
     return [0, 1, 2, 3] if ex.cls in TURN_FREE else ex.rotations
 
+# a switch on a wall run at 45 degrees (a closet's cut corner) is drawn turned that way too: its S is tried on the
+# slant as well. A slanted match must be a clear one, as a slanted picture fits more of a sheet's odd strokes.
+DIAGONAL = ('switch', 'dimmer')
+DIAGONAL_MIN = 0.8
+
+def turn45(t, n):
+    """The picture turned n x 45 degrees about its centre, the same size (its corners are blank paper anyway)."""
+    h, w = t.shape
+    R = cv2.getRotationMatrix2D(((w - 1) / 2, (h - 1) / 2), 45 * n, 1.0)
+    return np.ascontiguousarray(cv2.warpAffine(t, R, (w, h), flags=cv2.INTER_LINEAR, borderValue=0))
+
 def match_at_points(img, region, examples, points, threshold=0.8, search=2.0):
     """The best example match centred near each point (only matches of at least the threshold)."""
     out = []
@@ -335,6 +346,8 @@ def classify(img, region, examples, anc, search=2.0, wall_bias=('wall_light', 'c
         if float(t.std()) < 1.0: continue               # a blank picture (taught where nothing was drawn): it would match anything
         for k in turns(ex):
             T.append((ex, k, np.ascontiguousarray(np.rot90(t, k))))
+        if ex.kind == 'glyph' and ex.cls in DIAGONAL:
+            for n in (1, 3, 5, 7): T.append((ex, n / 2, turn45(t, n)))
     found = []
     def match_at(ax, ay, kind):
         best = None; per = {}; soft = None
@@ -348,6 +361,7 @@ def classify(img, region, examples, anc, search=2.0, wall_bias=('wall_light', 'c
             if win.shape[0] < t.shape[0] or win.shape[1] < t.shape[1]: continue
             res = cv2.matchTemplate(win, t, cv2.TM_CCOEFF_NORMED)
             _, mx, _, loc = cv2.minMaxLoc(res)
+            if isinstance(k, float) and mx < max(ex.threshold, DIAGONAL_MIN): mx = min(mx, ex.threshold - 0.01)   # (a loose slanted fit counts as no fit)
             per[ex.cls] = max(per.get(ex.cls, 0), mx)
             if weak and ex.cls in weak_cls and ex.threshold - weak <= mx < ex.threshold and (soft is None or mx > soft['score']):
                 soft = dict(cls=ex.cls, score=float(mx), x=region[0] + (x0 + loc[0] + t.shape[1] / 2) / S,

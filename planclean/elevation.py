@@ -407,10 +407,10 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
     for i in cand: groups_f[find(i)].append(i)
     for ids in groups_f.values():
         gb = (min(rects[i][0] for i in ids), min(rects[i][1] for i in ids), max(rects[i][2] for i in ids), max(rects[i][3] for i in ids))
-        if max(gb[2] - gb[0], gb[3] - gb[1]) > 60: continue
         pk = pen_key(pl[ids[0]])
         near4 = [i for i in ids if any(q == pk and touches(rects[i], _grow(d, 4), 0) for d, q in old_dims)]
         gone.update(near4)                                    # as always: a stroke right by the line
+        if max(gb[2] - gb[0], gb[3] - gb[1]) > 60: continue
         if any(holds_on(i) for i in ids): continue
         if any(q == pk and touches(rects[i], _grow(d, 6.5), 0) for i in ids for d, q in dims): gone.update(ids)
     # an extension line's end: a short stroke in a dimension's pen through a tick taken off, past the tick on both sides

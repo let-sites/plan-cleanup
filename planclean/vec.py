@@ -119,7 +119,11 @@ def raster(paths, region, scale, thick=1, holes=False):
     W = int((x1 - x0) * scale) + 1
     H = int((y1 - y0) * scale) + 1
     img = np.zeros((H, W), np.uint8)
+    edge = 2.0 + 2.0 * thick / scale           # (a stroke's soft edge reaches a pixel or two past its line)
     for p in paths:
+        r = p['rect']
+        e = edge + (p.get('width') or 0)
+        if r.x1 < x0 - e or r.x0 > x1 + e or r.y1 < y0 - e or r.y0 > y1 + e: continue   # off the picture: nothing of it would show
         fill = is_filled(p)
         if fill and holes:
             rings = [((q - [x0, y0]) * scale * 16).round().astype(np.int32) for q in contours(p)]

@@ -150,7 +150,8 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
     def titleish(t, b):
         big = (b[3] - b[1]) >= 1.3 * med
         # ELEVATION in a small note on the building ('ELEVATION OVER GARAGE') isn't the title
-        if KEEP_WORDS.search(t) or re.search(r'ELEV|EVATION', t): return big or b[1] >= Ybot - 4
+        if KEEP_WORDS.search(t) or re.search(r'ELEV|EVATION', t):     # (a title at the top of the view, in a cloud, too)
+            return (b[3] - b[1]) >= 1.2 * med or b[1] >= Ybot - 4 or b[3] <= dregion[1] + 0.15 * (Ybot - dregion[1])
         return b[1] >= Ybot - 2 and big
     keep = [titleish(t, b) for t, b in boxes]
     for _ in range(2):                                   # same line, same size as a title word
@@ -377,14 +378,19 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
     for i, p in enumerate(pl):
         if i in gone or i in below or pen_key(p) == opk or i in attached: continue
         r = rects[i]
-        if max(r[2] - r[0], r[3] - r[1]) < 8 and any(pk == pen_key(p) and touches(r, _grow(d, 6.5), 0) for d, pk in dims): gone.add(i)
+        if max(r[2] - r[0], r[3] - r[1]) >= 8: continue
+        if any(pk == pen_key(p) and touches(r, _grow(d, 4), 0) for d, pk in dims): gone.add(i); continue
+        if any(pk == pen_key(p) and touches(r, _grow(d, 6.5), 0) for d, pk in dims) and \
+                not any(k != i and k not in gone and pen_key(pl[k]) != 'fill #ffffff' and max(rects[k][2] - rects[k][0], rects[k][3] - rects[k][1]) >= 8
+                        and touches(r, rects[k], 0.5) for k in range(len(pl))):
+            gone.add(i)
     # a dimension's label patch (white, any size beside its line) and the figures on it
     for i, p in enumerate(pl):
         if i in gone or i in below_title or not is_filled(p) or pen_key(p) != 'fill #ffffff': continue
         r = rects[i]
         if max(r[2] - r[0], r[3] - r[1]) < 40 and any(touches(r, _grow(d, 6.5), 0) for d, _ in dims):
             gone.add(i); patch = _grow(r, 0.5)
-            for k in range(len(pl)):
+            for k in range(i + 1, len(pl)):
                 if k not in gone and k not in below_title and pen_key(pl[k]) != opk and _inside_frac(rects[k], patch) > 0.6: gone.add(k)
     # 6. a line that runs out past the building and stops in empty space (a level or extension line)
     keep_r = [rects[k] for k, q in enumerate(pl) if k not in gone and not (is_filled(q) and max(rects[k][2] - rects[k][0], rects[k][3] - rects[k][1]) < 8)]
@@ -423,6 +429,7 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
         if min(r[2] - r[0], r[3] - r[1]) < 8 or not any(_inside_frac(b, _grow(r, 1)) > 0.6 for b in drop_g.near(r)): continue
         inner = [k for k in range(len(pl)) if k != i and _inside_frac(rects[k], _grow(r, 0.5)) > 0.9]
         if inner and all(k in gone for k in inner): gone.add(i)
+    tips = _Grid([(pt[0], pt[1], pt[0], pt[1]) for i in gone if not is_filled(pl[i]) for pt in ends[i]])
     for i, p in enumerate(pl):
         if i in gone or i in below or not is_filled(p): continue
         r = rects[i]
@@ -445,6 +452,7 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
             t = re.sub(r'\bO[PD][T1I]?\.(?=\S)', 'OPT. ', t)          # 'OPT.RDCARGARAGE', 'ODT.WRD'
             toks = []
             t = re.sub(r'\b([A-Z]{6,})(\d)', r'\1 \2', t)          # words glued to a number: 'DROPGREATERTHAN3'
+            t = re.sub(r'\b(\d)(CAR)', r'\1 \2', t)                 # and a number to a word: '4CARGARAGE'
             for tok in t.split():
                 if tok not in TITLE_VOCAB and len(tok) >= 3 and tok.isalpha():
                     parts = _split_words(tok)

@@ -14,7 +14,7 @@ from . import ocr
 from .vec import polylines, pen_key, in_region, is_filled
 from .result import Result, Text
 
-TITLE_VOCAB = ['FRONT', 'REAR', 'LEFT', 'RIGHT', 'SIDE', 'ELEVATION', 'OPTIONAL', 'CAR', 'GARAGE', 'CRAWL', 'SPACE',
+TITLE_VOCAB = ['FRONT', 'REAR', 'LEFT', 'RIGHT', 'SIDE', 'AND', 'DROP', 'GREATER', 'THAN', 'ELEVATION', 'OPTIONAL', 'CAR', 'GARAGE', 'CRAWL', 'SPACE',
                'BASEMENT', 'WALKOUT', 'GARDEN', 'LEVEL', 'PORCH', 'COVERED', 'PATIO', 'DECK', 'EXTENDED', 'TANDEM', 'FULL',
                'PARTIAL', 'FINISHED', 'UNFINISHED', 'INTERIOR', 'KITCHEN', 'BATH', 'MASTER', 'PRIMARY', 'FIREPLACE', 'STAIR']
 KEEP_WORDS = re.compile(r'ELEVATION|^SCALE')
@@ -132,8 +132,12 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
     hs = sorted(b[3] - b[1] for _, b in boxes) or [0]
     med = hs[len(hs) // 2]
     def titleish(t, b):
-        if KEEP_WORDS.search(t) or re.search(r'ELEV|EVATION', t): return True
-        return b[1] >= Ybot - 2 and (b[3] - b[1]) >= 1.3 * med
+        big = (b[3] - b[1]) >= 1.3 * med
+        # ELEVATION in a small note on the building ('ELEVATION OVER GARAGE') isn't the title
+        if re.match(r'SCALE', t): return True
+        if KEEP_WORDS.search(t) or re.search(r'ELEV|EVATION', t):     # (a title at the top of the view, in a cloud, too)
+            return (b[3] - b[1]) >= 1.2 * med or b[1] >= Ybot - 4 or b[3] <= dregion[1] + 0.15 * (Ybot - dregion[1])
+        return b[1] >= Ybot - 2 and big
     keep = [titleish(t, b) for t, b in boxes]
     for _ in range(2):                                   # same line, same size as a title word
         for i, (t, b) in enumerate(boxes):
@@ -167,8 +171,9 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
         e = [tuple((pymupdf.Point(*q[0]) * M)) for q in qs] + [tuple((pymupdf.Point(*q[-1]) * M)) for q in qs]
         ends.append(e)
     # kept as drawn: the title's letters, the scale line and the title's underline
-    below = {i for i, r in enumerate(rects) if any(_inside_frac(r, _grow(b, 1.5)) > 0.6 for _, b in keep_w) or
-             (r[1] >= Ybot - 1 and r[0] >= X0 - 1.5 and r[2] <= X1 + 1.5 and (r[2] - r[0]) > 40 and (r[3] - r[1]) < 3)}
+    below_title = {i for i, r in enumerate(rects) if any(_inside_frac(r, _grow(b, 1.5)) > 0.6 for _, b in keep_w)}
+    below = below_title | {i for i, r in enumerate(rects) if
+                           r[1] >= Ybot - 1 and r[0] >= X0 - 1.5 and r[2] <= X1 + 1.5 and (r[2] - r[0]) > 40 and (r[3] - r[1]) < 3}
     # parts of the building that stick out past its outline (porch posts and their bases) hang off it:
     # upright pieces touching the outline, and what touches those, stay
     def slanted1(p):
@@ -179,7 +184,8 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
     def touches(r, q, d=1.0): return r[0] <= q[2] + d and q[0] <= r[2] + d and r[1] <= q[3] + d and q[1] <= r[3] + d
     ticks = [rects[i] for i, p in enumerate(pl) if is_filled(p) and max(rects[i][2] - rects[i][0], rects[i][3] - rects[i][1]) < 8]
     tick_g = _Grid(ticks)
-    def on_tick(i, d=1.5): return any(_near(pt, t, d) for pt in ends[i] for t in tick_g.near((pt[0] - d, pt[1] - d, pt[0] + d, pt[1] + d)))
+    def on_tick_pt(pt, d=1.5): return any(_near(pt, t, d) for t in tick_g.near((pt[0] - d, pt[1] - d, pt[0] + d, pt[1] + d)))
+    def on_tick(i, d=1.5): return any(on_tick_pt(pt, d) for pt in ends[i])
     _struct = {}
     def structural(i, p):
         if i not in _struct: _struct[i] = _structural(i, p)
@@ -257,7 +263,19 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
         it = p['items']; r = rects[i]; size = max(r[2] - r[0], r[3] - r[1])
         if len(it) != 3 or any(t[0] != 'l' for t in it) or not 12 <= size <= 60: continue
         if abs(it[0][1].x - it[-1][2].x) > 0.5 or abs(it[0][1].y - it[-1][2].y) > 0.5: continue      # closed
-        if any(_inside_frac(b, r) > 0.6 for b in drop_g.near(r)): gone.add(i)
+        if any(_inside_frac(b, r) > 0.6 for b in drop_g.near(r)): gone.add(i); continue
+        # a delta whose number the reader didn't get: about as tall as wide, its sides about equal, and nothing
+        # inside but a few little strokes in its own pen (the number)
+        if not 20 <= size <= 60: continue
+        pts = [it[0][1] * M, it[1][1] * M, it[2][1] * M]
+        sides = [abs(pts[a] - pts[(a + 1) % 3]) for a in range(3)]
+        if min(sides) < 0.75 * max(sides): continue
+        if not any(abs(pts[a].y - pts[(a + 1) % 3].y) < 0.5 for a in range(3)): continue      # a level side
+        inner = [k for k in range(len(pl)) if k != i and _inside_frac(rects[k], r) > 0.9]
+        if not 1 <= len(inner) <= 12: continue
+        if all(pen_key(pl[k]) == pen_key(p) and max(rects[k][2] - rects[k][0], rects[k][3] - rects[k][1]) < 12
+               and k not in below for k in inner):
+            gone.add(i); gone.update(inner)
     # a roof pitch mark whose figures the text reader missed (12 over the run, 8 by the rise): a small right
     # triangle, its run level and its rise upright, with little figures just outside both legs
     # (its figures may already be off as a note's: they still mark it)
@@ -320,28 +338,75 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
         return None
     # 5. dimension lines inside the building's width: a straight line ending on a tick, its ticks,
     #    and the little figures written along it
-    dims = []
+    dims = []; short_dims = set()
     for i, p in enumerate(pl):
         if i in gone or i in below or pen_key(p) == opk or not straight(p) or (p.get('width') or 0) < 0.1: continue
         r = rects[i]
-        if max(r[2] - r[0], r[3] - r[1]) < 12: continue
+        if max(r[2] - r[0], r[3] - r[1]) < 12:
+            # a short piece is one only with a tick at both ends (a 9'-1 1/8" between two ticks close together)
+            if max(r[2] - r[0], r[3] - r[1]) >= 5 and len(ends[i]) == 2:
+                ta = [t for t in tick_g.near(_grow((*ends[i][0], *ends[i][0]), 1.5)) if _near(ends[i][0], t, 1.5)]
+                tb = [t for t in tick_g.near(_grow((*ends[i][1], *ends[i][1]), 1.5)) if _near(ends[i][1], t, 1.5)]
+                if ta and tb and not set(map(tuple, ta)) & set(map(tuple, tb)):
+                    gone.add(i); dims.append((rects[i], pen_key(p))); short_dims.add(rects[i])
+            continue
         if on_tick(i): gone.add(i); dims.append((rects[i], pen_key(p)))
     # a dimension line drawn in pieces (broken round its figures): the pieces in line with it, end to end
     grew = True
     while grew and dims:
         grew = False
         for i, p in enumerate(pl):
-            if i in gone or i in below or pen_key(p) == opk or i in attached or not straight(p): continue
+            if i in gone or i in below_title or pen_key(p) == opk or i in attached or not straight(p): continue   # (a line under the building in line with a dimension is its middle, not the title's underline)
             r = rects[i]; v = straight(p) == 'v'
             for d, pk in dims:
                 if pk != pen_key(p) or (d[2] - d[0] < d[3] - d[1]) != v: continue
                 if v and abs((r[0] + r[2]) / 2 - (d[0] + d[2]) / 2) < 0.5 and r[1] <= d[3] + 4 and d[1] <= r[3] + 4 \
                         or not v and abs((r[1] + r[3]) / 2 - (d[1] + d[3]) / 2) < 0.5 and r[0] <= d[2] + 4 and d[0] <= r[2] + 4:
                     gone.add(i); dims.append((r, pen_key(p))); grew = True; break
+    # the figures written along a dimension line: little strokes in its pen, grouped into figures (strokes a
+    # letter's gap apart). A figure goes whole when any of it is right by the line; one joined to something
+    # bigger that stays (a lantern's knob by a tick) is part of the drawing and stays.
+    big_keep = _Grid([rects[k] for k, q in enumerate(pl) if k not in gone and pen_key(q) != 'fill #ffffff'
+                      and max(rects[k][2] - rects[k][0], rects[k][3] - rects[k][1]) >= 8])
+    def holds_on(i): return any(touches(rects[i], q, 0.5) for q in big_keep.near(_grow(rects[i], 0.5)) if q != rects[i])
+    dim_pens = {pk for _, pk in dims}
+    old_dims = [(d, pk) for d, pk in dims if d not in short_dims]
+    for i, p in enumerate(pl):                                # (a fine stroke right by the line, as always)
+        if i in gone or i in below or i in attached or not hatch(p) or max(rects[i][2] - rects[i][0], rects[i][3] - rects[i][1]) >= 8: continue
+        if any(pk == pen_key(p) and touches(rects[i], _grow(d, 4), 0) for d, pk in old_dims): gone.add(i)
+    cand = [i for i, p in enumerate(pl) if i not in gone and i not in below and pen_key(p) in dim_pens and i not in attached
+            and not hatch(p) and max(rects[i][2] - rects[i][0], rects[i][3] - rects[i][1]) < 8]
+    parent = {i: i for i in cand}
+    def find(i):
+        while parent[i] != i: parent[i] = parent[parent[i]]; i = parent[i]
+        return i
+    cg = _Grid([rects[i] for i in cand]); at = defaultdict(list)
+    for i in cand: at[rects[i]].append(i)
+    for i in cand:
+        for q in cg.near(_grow(rects[i], 2.5)):
+            if touches(rects[i], q, 2.5):
+                for k in at[q]:
+                    if pen_key(pl[k]) == pen_key(pl[i]): parent[find(k)] = find(i)
+    groups_f = defaultdict(list)
+    for i in cand: groups_f[find(i)].append(i)
+    for ids in groups_f.values():
+        gb = (min(rects[i][0] for i in ids), min(rects[i][1] for i in ids), max(rects[i][2] for i in ids), max(rects[i][3] for i in ids))
+        pk = pen_key(pl[ids[0]])
+        near4 = [i for i in ids if any(q == pk and touches(rects[i], _grow(d, 4), 0) for d, q in old_dims)]
+        gone.update(near4)                                    # as always: a stroke right by the line
+        if max(gb[2] - gb[0], gb[3] - gb[1]) > 60: continue
+        if any(holds_on(i) for i in ids): continue
+        if any(q == pk and touches(rects[i], _grow(d, 6.5), 0) for i in ids for d, q in dims): gone.update(ids)
+    # a dimension's label patch (white, any size beside its line) and the figures on it
     for i, p in enumerate(pl):
-        if i in gone or i in below or pen_key(p) == opk or i in attached: continue
+        if i in gone or i in below_title or not is_filled(p) or pen_key(p) != 'fill #ffffff': continue
         r = rects[i]
-        if max(r[2] - r[0], r[3] - r[1]) < 8 and any(pk == pen_key(p) and touches(r, _grow(d, 4), 0) for d, pk in dims): gone.add(i)
+        if max(r[2] - r[0], r[3] - r[1]) < 40 and any(touches(r, _grow(d, 6.5), 0) for d, _ in dims) and \
+                not any(k > i and k not in gone and pen_key(pl[k]) != opk and max(rects[k][2] - rects[k][0], rects[k][3] - rects[k][1]) >= 8
+                        and touches(r, rects[k], 0.3) for k in range(len(pl))):
+            gone.add(i); patch = _grow(r, 0.5)
+            for k in range(i + 1, len(pl)):
+                if k not in gone and k not in below_title and pen_key(pl[k]) != opk and _inside_frac(rects[k], patch) > 0.6: gone.add(k)
     # 6. a line that runs out past the building and stops in empty space (a level or extension line)
     keep_r = [rects[k] for k, q in enumerate(pl) if k not in gone and not (is_filled(q) and max(rects[k][2] - rects[k][0], rects[k][3] - rects[k][1]) < 8)]
     keep_g = _Grid(keep_r)
@@ -372,12 +437,31 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
                 if xa - 20 <= rects[i][2] < xa: xa = rects[i][0]
             if any(abs(y - (b[1] + b[3]) / 2) < 12 and xa - 40 <= b[2] and b[0] <= xb + 40 for b in lv):
                 gone.update(ids)
+    # a note's frame (NOTE: ... in a box): a closed box round a taken-off note, with nothing left inside it
+    for i, p in enumerate(pl):
+        if i in gone or i in below or pen_key(p) == opk or is_filled(p) or len(p['items']) != 1 or p['items'][0][0] not in ('re', 'qu'): continue
+        r = rects[i]
+        if min(r[2] - r[0], r[3] - r[1]) < 8 or not any(_inside_frac(b, _grow(r, 1)) > 0.6 for b in drop_g.near(r)): continue
+        inner = [k for k in range(len(pl)) if k != i and _inside_frac(rects[k], _grow(r, 0.5)) > 0.9]
+        if inner and all(k in gone for k in inner): gone.add(i)
     tips = _Grid([(pt[0], pt[1], pt[0], pt[1]) for i in gone if not is_filled(pl[i]) for pt in ends[i]])
     for i, p in enumerate(pl):
         if i in gone or i in below or not is_filled(p): continue
         r = rects[i]
         if max(r[2] - r[0], r[3] - r[1]) < 16 and any(_near(pt, r, 2.5) for pt in tips.near(_grow(r, 2.5))): gone.add(i)
 
+    # (after the ticks are off) an extension line's end: a short stroke in a dimension's pen through a tick taken off, past the tick on both sides
+    def tickish(q): w, h = q[2] - q[0], q[3] - q[1]; return 4 <= max(w, h) < 8 and min(w, h) >= 0.6 * max(w, h)   # a slash tick, not an arrowhead
+    gone_ticks = _Grid([rects[k] for k in gone if is_filled(pl[k]) and tickish(rects[k]) and len(pl[k]['items']) >= 4])   # (an arrowhead: three sides)
+    for i, p in enumerate(pl):
+        if i in gone or i in below or pen_key(p) not in dim_pens or hatch(p) or i in attached: continue
+        r = rects[i]; st = straight(p)
+        if not st or max(r[2] - r[0], r[3] - r[1]) >= 12: continue
+        for t in gone_ticks.near(r):
+            if not touches(r, t, 0.3): continue
+            c = ((t[0] + t[2]) / 2, (t[1] + t[3]) / 2)
+            if st == 'h' and r[0] + 1.5 < c[0] < r[2] - 1.5 or st == 'v' and r[1] + 1.5 < c[1] < r[3] - 1.5:
+                gone.add(i); break
     if text_lines:
         lettering = set()
         for i, r in enumerate(rects):
@@ -394,6 +478,8 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
             t = re.split(r'\s*\(?\bTYP\b', t)[0]                 # '(TYP.)' starts a builder note that ran into the title
             t = re.sub(r'\bO[PD][T1I]?\.(?=\S)', 'OPT. ', t)          # 'OPT.RDCARGARAGE', 'ODT.WRD'
             toks = []
+            t = re.sub(r'\b([A-Z]{6,})(\d)', r'\1 \2', t)          # words glued to a number: 'DROPGREATERTHAN3'
+            t = re.sub(r'\b(\d)(CAR)', r'\1 \2', t)                 # and a number to a word: '4CARGARAGE'
             for tok in t.split():
                 if tok not in TITLE_VOCAB and len(tok) >= 3 and tok.isalpha():
                     parts = _split_words(tok)

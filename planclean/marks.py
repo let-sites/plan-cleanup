@@ -77,9 +77,9 @@ def frames_and_leaders(pl, role, spots, keep=(), wire_runs=False):
     for n, (x0, y0, x1, y1) in enumerate(spots):
         cx, cy = (x0 + x1) / 2, (y0 + y1) / 2; h = max(2.0, min(x1 - x0, y1 - y0))
         m = max(4.0 * h, 16.0)
-        near = {j for j in range(len(thin)) if j not in gone and big[j] and small[j]
-                and R[j, 0] <= x1 + 1.5 * h and R[j, 2] >= x0 - 1.5 * h and R[j, 1] <= y1 + 1.5 * h and R[j, 3] >= y0 - 1.5 * h
-                and not (x0 - 0.5 <= R[j, 0] and R[j, 2] <= x1 + 0.5 and y0 - 0.5 <= R[j, 1] and R[j, 3] <= y1 + 0.5)}
+        sel = (big & small & (R[:, 0] <= x1 + 1.5 * h) & (R[:, 2] >= x0 - 1.5 * h) & (R[:, 1] <= y1 + 1.5 * h) & (R[:, 3] >= y0 - 1.5 * h)
+               & ~((x0 - 0.5 <= R[:, 0]) & (R[:, 2] <= x1 + 0.5) & (y0 - 0.5 <= R[:, 1]) & (R[:, 3] <= y1 + 0.5)))
+        near = {j for j in np.nonzero(sel)[0].tolist() if j not in gone}      # (all at once: a sheet has thousands of spots)
         best = None
         for s in near:              # each frame the spot is in: the pieces around it, joined end to end
             comp = {s}; grow = {s}

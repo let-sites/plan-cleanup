@@ -381,7 +381,7 @@ def revision_clouds(pl):
     def chord(p):
         (ax, ay), (bx, by) = _ends(p); return math.hypot(bx - ax, by - ay)
     arcs = [k for k, p in enumerate(pl) if p['type'] == 's' and 1 <= len(p['items']) <= 3
-            and all(i[0] == 'c' for i in p['items']) and max(p['rect'].width, p['rect'].height) <= 24 and 5 <= chord(p) <= 22]
+            and all(i[0] == 'c' for i in p['items']) and max(p['rect'].width, p['rect'].height) <= 52 and 5 <= chord(p) <= 50]   # (American Legend's big scallops: up to 48)
     key = lambda q: (round(q[0] * 2), round(q[1] * 2))
     at = defaultdict(list)
     for k in arcs:

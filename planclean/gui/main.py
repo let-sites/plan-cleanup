@@ -3033,8 +3033,9 @@ class MainWindow(QMainWindow):
             return True
         value = lambda n: re.sub(r'[^0-9]', '', HEIGHT.search(n.upper()).group(0)) if HEIGHT.search(n.upper()) else n
         def already(text, x, y, rt):
-            """The same height in the same room (nothing but open floor between them), already on this plan."""
-            for t in before:
+            """The same height in the same room (nothing but open floor between them), already on this plan
+            (or just put there: the floor plan often shows a room's height twice, and it can be read twice)."""
+            for t in res.texts:
                 n = ' '.join(t.lines)
                 if t.kind != 'note' or not is_height(n.upper()) or value(n) != value(text): continue
                 px, py = res.to_page(t.x, t.y)

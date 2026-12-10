@@ -104,6 +104,7 @@ def transfer(words, plan_rooms, room_names, offset):
         # 'KITCHEN 9'-0 CLG.' on one line: just the height; 'BOX UP TO 8'-9 1/8 CLG.': all of it
         text = (w['n'][m.start():] if rest and _room_key(rest, room_names) else w['n']).strip()
         text = re.sub(r"(\d+' ?-? ?\d*( \d/\d+)?)\"? ?C[L1I][GC6]\.?", r'\1" CLG.', text)   # the inch mark the reading drops
+        text = re.sub(r'[\s()\[\]|]+$', '', text)          # a stray bracket read on the end ('CLG.)')
         x, y = w['cx'] + dx, w['cy'] + dy
         own = [(k, v) for k, v in names if v is w or (abs(v['cx'] - w['cx']) < 40 and -8 <= w['cy'] - v['cy'] < 30)]
         room = None

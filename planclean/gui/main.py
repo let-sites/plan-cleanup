@@ -1636,6 +1636,7 @@ class MainWindow(QMainWindow):
                 t = re.sub(r'(SCALE:?\s*)[IL|](?=/)', r'\g<1>1', out.get('t', ''))
                 sk = _scale_k(re.sub(r'(?<![A-Z0-9])[IL|](?=/)', '1', t))
                 if sk: self._scale_seen = (key, sk); self._show_sheet_scale()
+            if here: QTimer.singleShot(0, self._prestart)                # (whether or not the title said what it is)
         timer.timeout.connect(check); timer.start(150)
 
     def _title_region(self):
@@ -1655,6 +1656,7 @@ class MainWindow(QMainWindow):
         return bool(re.search(r"\bOPT(\.|ION|IONAL)?\b", title))
 
     def on_region(self, rect: QRectF):
+        self._stop_pre()                       # a new box: the one cleaning early for the old box stops
         self.region = self.sheet.region_from_view(rect); self.view.set_mode('pan'); self.teacher = None
         if hasattr(self, 'scale_area'): self.scale_area.setCurrentIndex(0)      # a new box: its scale from the sheet again
         mk = getattr(self, '_measured', {}).get(getattr(self.sheet, 'path', None))

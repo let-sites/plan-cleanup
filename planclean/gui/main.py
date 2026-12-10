@@ -568,6 +568,7 @@ class MainWindow(QMainWindow):
         self.shrunk_lbl = QLabel(''); self.shrunk_lbl.setWordWrap(True); self.shrunk_lbl.hide()
         self.shrunk_lbl.setStyleSheet('color:#b5541c;font-size:12px'); grid.addWidget(self.shrunk_lbl, 3, 0, 1, 2); v.addLayout(grid)
         self.mode_cb.currentIndexChanged.connect(lambda _: self._check_shrunk())
+        self.mode_cb.currentIndexChanged.connect(lambda _: QTimer.singleShot(0, self._prestart))
         self._mode_picked = False                 # This is picked by you (not guessed from the title)
         self.mode_cb.activated.connect(lambda _: setattr(self, '_mode_picked', True))
         self.scale_area.currentIndexChanged.connect(lambda _: self._check_shrunk())
@@ -1335,6 +1336,7 @@ class MainWindow(QMainWindow):
     def load(self, files, index=0):
         """Show every sheet of the plan's files in the sheet list (several files: grouped by file)."""
         if isinstance(files, (str, Path)): files = [str(files)]
+        self._stop_pre()
         self.result = None; self.region = None; self.sheets = []; self.sheet = None; self.editing = None
         self.pages.blockSignals(True); self.pages.clear(); self._thumb_queue = []
         many = len(files) > 1
@@ -1551,6 +1553,7 @@ class MainWindow(QMainWindow):
     def on_page(self, i):
         if i < 0 or i >= len(self.sheets): return
         self._keep_changes()
+        self._stop_pre()
         self.sheet = self.sheets[i]; self.region = None; self.result = None; self.teacher = None; self.editing = None
         self._hide_orig_btn(); self.view.detail_renderer = getattr(self.sheet, 'render_clip', None); self.view.set_sheet(self.sheet.pixmap()); self.view.set_mode('box')
         teaching = self.tabs.currentIndex() == 1
@@ -1666,6 +1669,7 @@ class MainWindow(QMainWindow):
         self._mode_picked = False
         self._guess_mode()
         self.clean_btn.setEnabled(True)
+        QTimer.singleShot(0, self._prestart)
         self.area_lbl.setText('Box drawn. Click <b>Clean up this plan</b>, or drag a new box if it\'s not right.')
         self.statusBar().showMessage('Box drawn. Click Clean up this plan.')
 
@@ -2097,21 +2101,7 @@ class MainWindow(QMainWindow):
         prof = self.profile
         self.view.focus_region(True)
         if self.sheet.kind == 'pdf':
-            k = self._area_scale(); f = self._print_factor()
-            if not k and f != 1.0: k = prof.inches_per_pt * 72 * f            # printed small: the true scale
-            import copy as _copy
-            if k and round(prof.inches_per_pt * 72) != round(k):      # this area's own scale: the builder's setting stays as it is
-                prof = _copy.copy(prof); prof.inches_per_pt = k / 72
-            if f != getattr(prof, 'print_factor', 1.0):                    # read at full size (measured on this PDF)
-                prof = _copy.copy(prof) if prof is self.profile else prof; prof.print_factor = f
-            if not mode:
-                mode = self.mode_cb.currentData()
-                # guessed blank from its title: switches, outlets and lights on it still make it an electrical plan
-                if mode == 'blank' and not self._mode_picked: mode = 'blank?'
-            self._want_option = mode == 'option'
-            if mode == 'option':            # cleaned like a plan (a blank one on a floor plan sheet), then placed as an option
-                from planclean.jobs import looks_blank
-                mode = 'blank?' if looks_blank(self.sheet.page, self.region) else 'plan'
+            prof, mode, self._want_option = self._pdf_clean_args(mode)
             if not prof.symbols and mode not in ('elevation', 'blank', 'blank?'): QMessageBox.information(self, 'Builder setup', 'Teach this builder at least one symbol first (Teach symbols…).'); return
             self.run_pdf_job(self.sheet.doc.name, self.sheet.index, self.region, prof, mode); return
         else:
@@ -2119,9 +2109,62 @@ class MainWindow(QMainWindow):
             fn = lambda prog: dwgin.clean_dwg(doc, region, prof, progress=prog)
         run_in_thread(self, fn, self.on_cleaned, 'Cleaning the plan…')
 
+    def _pdf_clean_args(self, mode=None):
+        """The builder (at this area's scale) and the mode a PDF area is cleaned with, and whether it's an option."""
+        prof = self.profile
+        k = self._area_scale(); f = self._print_factor()
+        if not k and f != 1.0: k = prof.inches_per_pt * 72 * f            # printed small: the true scale
+        import copy as _copy
+        if k and round(prof.inches_per_pt * 72) != round(k):      # this area's own scale: the builder's setting stays as it is
+            prof = _copy.copy(prof); prof.inches_per_pt = k / 72
+        if f != getattr(prof, 'print_factor', 1.0):                    # read at full size (measured on this PDF)
+            prof = _copy.copy(prof) if prof is self.profile else prof; prof.print_factor = f
+        if not mode:
+            mode = self.mode_cb.currentData()
+            # guessed blank from its title: switches, outlets and lights on it still make it an electrical plan
+            if mode == 'blank' and not self._mode_picked: mode = 'blank?'
+        option = mode == 'option'
+        if mode == 'option':            # cleaned like a plan (a blank one on a floor plan sheet), then placed as an option
+            from planclean.jobs import looks_blank
+            mode = 'blank?' if looks_blank(self.sheet.page, self.region) else 'plan'
+        return prof, mode, option
+
+    def _job_key(self, path, index, region, prof, mode):
+        import pickle
+        try: return (path, index, tuple(region), mode, pickle.dumps(prof))
+        except Exception: return None
+
+    def _prestart(self):
+        """Start cleaning the box as soon as it's drawn, while the mode is picked and Clean is clicked: most of a
+        clean is reading the sheet's text, so most of the wait is over by then. Clean with the same box, builder
+        and mode picks this up; anything else changed starts afresh (and this one is stopped)."""
+        try:
+            if not (self.sheet and self.sheet.kind == 'pdf' and self.region and self.profile) or getattr(self, '_job', None): return
+            if self.mode_cb.currentData() == 'auto' and self.mode_cb.itemText(0).startswith('Reading'): return   # the title's still being read
+            prof, mode, _ = self._pdf_clean_args()
+            if not prof.symbols and mode not in ('elevation', 'blank', 'blank?'): return
+            key = self._job_key(self.sheet.doc.name, self.sheet.index, self.region, prof, mode)
+            pre = getattr(self, '_pre', None)
+            if pre and pre[0] == key and key is not None: return
+            self._stop_pre()
+            if key is None: return
+            job = CleanJob(self.sheet.doc.name, self.sheet.index, self.region, prof, mode); job.start()
+            self._pre = (key, job)
+        except Exception: self._pre = None
+
+    def _stop_pre(self):
+        pre = getattr(self, '_pre', None); self._pre = None
+        if pre and not pre[1].finished:
+            try: pre[1].cancel()
+            except Exception: pass
+
     def run_pdf_job(self, path, index, region, prof, mode='auto'):
         self._clean_prof = prof                  # (the floor plan for Fixtures is cleaned the same way)
-        job = CleanJob(path, index, region, prof, mode)
+        pre = getattr(self, '_pre', None); self._pre = None
+        if pre and pre[0] is not None and pre[0] == self._job_key(path, index, region, prof, mode): job = pre[1]   # already under way
+        else:
+            if pre and not pre[1].finished: pre[1].cancel()
+            job = CleanJob(path, index, region, prof, mode)
         self.tabs.setCurrentIndex(0); self.clean_btn.setEnabled(False); self.prog.show()
         state = {'step': 'Starting'}
         timer = QTimer(self)
@@ -2143,7 +2186,9 @@ class MainWindow(QMainWindow):
             job.cancel(); stop(); self.view.focus_region(False); self.statusBar().showMessage('Cleaning cancelled.')
         self.prog_cancel.clicked.connect(cancel)
         timer.timeout.connect(tick)
-        self._job = job; job.start(); tick(); timer.start(200)
+        self._job = job
+        if job.proc is None: job.start()
+        tick(); timer.start(200)
 
     def on_cleaned(self, res: Result):
         self.view.remove_ex_marker(); self._picked_ex = None          # taught-symbol boxes belong to the Teach page

@@ -21,7 +21,8 @@
   "Switches on a 45-degree wall (a closet's cut corner) are found, and busy plans clean a little faster.",
   "Elevations: big revision clouds and pitch marks are taken off, and stone or brick under a note stays.",
   "Ceiling Heights puts each room's height in once (it could add the same height two to four times).",
-  "Plans clean faster: the text and the drawn lettering are read at the same time. Report a Problem also says which computer it was."
+  "Plans clean faster: the text and the drawn lettering are read at the same time. Report a Problem also says which computer it was.",
+  "Cleaning starts as soon as you draw the box, so it's often done or nearly done by the time you click Clean."
  ],
  "everything": [
   "Koelbel is live: their plans (printed small, with grey walls) clean like any other builder.",
@@ -43,6 +44,7 @@
   "Switches on a 45-degree wall (a closet's cut corner) are found, and busy plans clean a little faster.",
   "Elevations: big revision clouds and pitch marks are taken off, and stone or brick under a note stays.",
   "Ceiling Heights puts each room's height in once (it could add the same height two to four times).",
-  "Plans clean faster: the text and the drawn lettering are read at the same time. Report a Problem also says which computer it was."
+  "Plans clean faster: the text and the drawn lettering are read at the same time. Report a Problem also says which computer it was.",
+  "Cleaning starts as soon as you draw the box, so it's often done or nearly done by the time you click Clean."
  ]
 }

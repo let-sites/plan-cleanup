@@ -18,7 +18,8 @@
   "Room names keep their own number (Bath 4 no longer becomes BATH 3).",
   "Builders: a \"Ready for the team\" checkbox. Until it's ticked, only the admin sees that builder, so a builder still being taught stays hidden.",
   "Elevations: busy elevations (stone and brick drawn as thousands of tiny shapes) clean several times faster and no longer seem to hang.",
-  "Switches on a 45-degree wall (a closet's cut corner) are found, and busy plans clean a little faster."
+  "Switches on a 45-degree wall (a closet's cut corner) are found, and busy plans clean a little faster.",
+  "Elevations: big revision clouds and pitch marks are taken off, and stone or brick under a note stays."
  ],
  "everything": [
   "Koelbel is live: their plans (printed small, with grey walls) clean like any other builder.",
@@ -40,6 +41,7 @@
   "Export DWGs warns you when a plan or option is missing its room names or ceiling heights.",
   "The CHECK list in the DWG is bigger, and each part of the drawing (plans, options) has its own list right beside it.",
   "Elevations: busy elevations (stone and brick drawn as thousands of tiny shapes) clean several times faster and no longer seem to hang.",
-  "Switches on a 45-degree wall (a closet's cut corner) are found, and busy plans clean a little faster."
+  "Switches on a 45-degree wall (a closet's cut corner) are found, and busy plans clean a little faster.",
+  "Elevations: big revision clouds and pitch marks are taken off, and stone or brick under a note stays."
  ]
 }

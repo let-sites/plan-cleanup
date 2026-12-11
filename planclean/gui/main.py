@@ -1468,6 +1468,7 @@ class MainWindow(QMainWindow):
         if d.exec() != QDialog.Accepted: return
         import re
         for f, cb in combos.items():
+            was = self.plan.file_elevations.get(f) or self._guess_file_elevation(f) or ''
             n = cb.currentText().strip()
             from planclean.plan import elevation_name
             n = elevation_name(n, self.plan.elevations)            # 'A' is saved as Elevation A
@@ -1476,7 +1477,9 @@ class MainWindow(QMainWindow):
             if n: self.plan.file_elevations[f] = n
             else: self.plan.file_elevations.pop(f, None)
             for it in self.plan.items:                     # areas already cleaned from it go with it too
-                if it.file == f and not is_elev(it.area_type): it.elevation = n
+                if it.file != f: continue
+                # an exterior elevation took its letter from the PDF unless its own title named another one
+                if not is_elev(it.area_type) or (it.elevation or '').upper() in ('', was.upper()): it.elevation = n
         self.plan.save(); keep = self.pages.currentRow()
         if self.result is None: self.load([f for f in self.plan.files if Path(f).exists()], max(keep, 0))
         else: self._label_sheets()
@@ -2218,12 +2221,12 @@ class MainWindow(QMainWindow):
         else: guess = 'Option' if (getattr(self, '_want_option', False) or is_option(res)) else 'Electrical plan'
         if guess == 'Electrical plan' and res.stats.get('blank'): guess = 'Blank plan'     # same place on the template
         if self.area_type.findText(guess) >= 0: self.area_type.setCurrentText(guess)
-        self.elev_cb.setVisible(not elev and bool(self.plan and len(self.plan.elevations) > 1))
+        self.elev_cb.setVisible(bool(self.plan and len(self.plan.elevations) > 1))     # (an elevation's too: a wrong letter can be fixed)
         if elev:
             self.summary.setText(f'Elevation: {res.stats.get("removed", 0)} notes, dimensions and leaders taken off. Click Show original to compare.')
         self.elev_cb.clear(); self.elev_cb.addItem('Elevation: not set', '')
         for n in (self.plan.elevations if self.plan else []): self.elev_cb.addItem(n if n.upper().startswith('ELEV') else f'Elevation: {n}', n)
-        if self.plan and len(self.plan.elevations) > 1: self.elev_cb.addItem('All Elevations (an option for every one)', ALL_ELEVATIONS)
+        if self.plan and len(self.plan.elevations) > 1 and not elev: self.elev_cb.addItem('All Elevations (an option for every one)', ALL_ELEVATIONS)
         if self.editing is not None and self.plan: ev = self.plan.items[self.editing].elevation
         else:
             ev = self.guess_elevation(res) or self.page_elevation(self.sheet)

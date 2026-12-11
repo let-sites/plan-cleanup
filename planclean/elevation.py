@@ -142,7 +142,7 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
     sig = defaultdict(list)
     for i, p in enumerate(pl):
         r = p['rect']
-        if pen_key(p) == opk or is_filled(p) or max(r.width, r.height) >= 20: continue      # (a stamp's filled slivers aren't lettering)
+        if pen_key(p) == opk or is_filled(p) or (p.get('width') or 0) < 0.1 or max(r.width, r.height) >= 20: continue   # (a stamp's filled slivers, fine dashes)
         sig[(pen_key(p), tuple(it[0] for it in p['items']))].append(i)
     prs = []                                              # (dx, dy, first, copy): same shape, same size within a hair
     for ids in sig.values():
@@ -180,6 +180,12 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
                 if q[2] in A or q[3] in B or q[2] in used or q[3] in used: continue
                 A[q[2]] = q[3]; B[q[3]] = q[2]
             if len(A) < 8 or box[2] - box[0] > 150 or box[3] - box[1] > 60 or set(A) & set(B): continue
+            # lettering has bent and slanted strokes (R, A, N, G); dashes of a dashed line drawn twice are all straight and square
+            def lettery(k):
+                it = pl[k]['items']
+                if len(it) > 1 or it[0][0] != 'l': return True
+                r = pl[k]['rect']; return r.width > 0.3 and r.height > 0.3
+            if sum(1 for k in A if lettery(k)) < 3: continue
             used |= set(A) | set(B)
             copies.append(((cx, cy), set(A), set(B)))
     second = {b for _, _, B in copies for b in B}

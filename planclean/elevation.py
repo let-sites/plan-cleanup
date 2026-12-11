@@ -5,7 +5,7 @@ lines, roof pitch marks, material notes (STONE, SIDING, TRIM, VERIFY ...) and th
 The sheet title (FRONT ELEVATION) and the scale line come back as clean text.
 """
 from __future__ import annotations
-import difflib, math, re
+import bisect, difflib, math, re
 from collections import defaultdict
 import numpy as np
 import pymupdf
@@ -142,23 +142,46 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
     sig = defaultdict(list)
     for i, p in enumerate(pl):
         r = p['rect']
-        if pen_key(p) == opk or max(r.width, r.height) >= 20: continue
-        sig[(pen_key(p), tuple(it[0] for it in p['items']), round(r.width, 1), round(r.height, 1))].append(i)
-    shifts = defaultdict(list)
+        if pen_key(p) == opk or is_filled(p) or max(r.width, r.height) >= 20: continue      # (a stamp's filled slivers aren't lettering)
+        sig[(pen_key(p), tuple(it[0] for it in p['items']))].append(i)
+    prs = []                                              # (dx, dy, first, copy): same shape, same size within a hair
     for ids in sig.values():
-        if len(ids) > 40: continue                       # a hatch's one stroke, everywhere
-        for a in ids:
-            for b in ids:
-                if b <= a: continue
-                dx = round(pl[b]['rect'].x0 - pl[a]['rect'].x0, 1); dy = round(pl[b]['rect'].y0 - pl[a]['rect'].y0, 1)
-                if 0.5 <= abs(dx) <= 8 and 0.5 <= abs(dy) <= 8: shifts[(dx, dy)].append((a, b))
-    for d, prs in shifts.items():
-        if len(prs) < 8: continue
-        A = [a for a, _ in prs]; B = [b for _, b in prs]
-        if len(set(A)) != len(A) or len(set(B)) != len(B) or set(A) & set(B): continue
-        rs = [pl[a]['rect'] for a in A]
-        if max(r.x1 for r in rs) - min(r.x0 for r in rs) > 150 or max(r.y1 for r in rs) - min(r.y0 for r in rs) > 60: continue
-        copies.append((d, set(A), set(B)))
+        ids = sorted(ids, key=lambda k: pl[k]['rect'].x0)
+        xs = [pl[k]['rect'].x0 for k in ids]
+        for n, a_ in enumerate(ids):
+            ra = pl[a_]['rect']
+            for b_ in ids[bisect.bisect_left(xs, ra.x0 - 8): bisect.bisect_right(xs, ra.x0 + 8)]:
+                if b_ == a_: continue
+                rb = pl[b_]['rect']; dx = rb.x0 - ra.x0; dy = rb.y0 - ra.y0
+                if not (0.5 <= abs(dx) <= 8 and 0.5 <= abs(dy) <= 8): continue
+                if abs(rb.width - ra.width) > 0.15 or abs(rb.height - ra.height) > 0.15: continue
+                if a_ < b_: prs.append((dx, dy, a_, b_))
+    bins = defaultdict(int)
+    for dx, dy, _, _ in prs: bins[(round(dx * 10), round(dy * 10))] += 1
+    used = set()
+    while prs:
+        def around(k): return sum(bins.get((k[0] + u, k[1] + v), 0) for u in (-1, 0, 1) for v in (-1, 0, 1))
+        best = max(bins, key=around, default=None)
+        if best is None or around(best) < 8: break
+        cx, cy = best[0] / 10, best[1] / 10
+        take = [q for q in prs if abs(q[0] - cx) <= 0.2 and abs(q[1] - cy) <= 0.2]
+        for q in take: bins[(round(q[0] * 10), round(q[1] * 10))] -= 1
+        prs = [q for q in prs if not (abs(q[0] - cx) <= 0.2 and abs(q[1] - cy) <= 0.2)]
+        # the pairs in one place (a note), one copy for each stroke
+        groups_c = []
+        for q in sorted(take, key=lambda q: (pl[q[2]]['rect'].x0, pl[q[2]]['rect'].y0)):
+            r = pl[q[2]]['rect']
+            g = next((g for g in groups_c if r.x0 <= g[0][2] + 10 and g[0][0] <= r.x1 + 10 and r.y0 <= g[0][3] + 10 and g[0][1] <= r.y1 + 10), None)
+            if g is None: groups_c.append([[r.x0, r.y0, r.x1, r.y1], [q]])
+            else: g[0] = [min(g[0][0], r.x0), min(g[0][1], r.y0), max(g[0][2], r.x1), max(g[0][3], r.y1)]; g[1].append(q)
+        for box, qs in groups_c:
+            A, B = {}, {}
+            for q in qs:
+                if q[2] in A or q[3] in B or q[2] in used or q[3] in used: continue
+                A[q[2]] = q[3]; B[q[3]] = q[2]
+            if len(A) < 8 or box[2] - box[0] > 150 or box[3] - box[1] > 60 or set(A) & set(B): continue
+            used |= set(A) | set(B)
+            copies.append(((cx, cy), set(A), set(B)))
     second = {b for _, _, B in copies for b in B}
     words = ocr.read_words([p for i, p in enumerate(pl) if pen_key(p) != opk and i not in second], region, page.rotation)
     for d, A, B in copies:

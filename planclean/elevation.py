@@ -135,7 +135,38 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
     X0, X1 = (min(r[0] for r in tall), max(r[2] for r in tall)) if wr else (dregion[0], dregion[2])
 
     progress('Reading the notes')
-    words = ocr.read_words([p for p in pl if pen_key(p) != opk], region, page.rotation)
+    # a note drawn twice, the copy a few points off (American Legend's RAILING): together they read as a smear.
+    # The copy's strokes are the first's exactly, shifted the same way on and off both axes. The reader gets
+    # one copy, and the word it reads is set over the other copy too.
+    copies = []                                           # (shift, the first copy's strokes, the second's)
+    sig = defaultdict(list)
+    for i, p in enumerate(pl):
+        r = p['rect']
+        if pen_key(p) == opk or max(r.width, r.height) >= 20: continue
+        sig[(pen_key(p), tuple(it[0] for it in p['items']), round(r.width, 1), round(r.height, 1))].append(i)
+    shifts = defaultdict(list)
+    for ids in sig.values():
+        if len(ids) > 40: continue                       # a hatch's one stroke, everywhere
+        for a in ids:
+            for b in ids:
+                if b <= a: continue
+                dx = round(pl[b]['rect'].x0 - pl[a]['rect'].x0, 1); dy = round(pl[b]['rect'].y0 - pl[a]['rect'].y0, 1)
+                if 0.5 <= abs(dx) <= 8 and 0.5 <= abs(dy) <= 8: shifts[(dx, dy)].append((a, b))
+    for d, prs in shifts.items():
+        if len(prs) < 8: continue
+        A = [a for a, _ in prs]; B = [b for _, b in prs]
+        if len(set(A)) != len(A) or len(set(B)) != len(B) or set(A) & set(B): continue
+        rs = [pl[a]['rect'] for a in A]
+        if max(r.x1 for r in rs) - min(r.x0 for r in rs) > 150 or max(r.y1 for r in rs) - min(r.y0 for r in rs) > 60: continue
+        copies.append((d, set(A), set(B)))
+    second = {b for _, _, B in copies for b in B}
+    words = ocr.read_words([p for i, p in enumerate(pl) if pen_key(p) != opk and i not in second], region, page.rotation)
+    for d, A, B in copies:
+        ra = [pl[a]['rect'] for a in A]
+        for w in list(words):
+            wb = pymupdf.Rect(w['bb'])
+            if sum(1 for r in ra if wb.contains(r.tl) or wb.intersects(r)) >= 3:
+                w2 = dict(w); w2['bb'] = (wb.x0 + d[0], wb.y0 + d[1], wb.x1 + d[0], wb.y1 + d[1]); words.append(w2)
     from .vec import page_text
     typed = ocr.typed_words(page_text(page, region), page.rotation)     # typed notes and title (Pulte): exact already
     words = words + typed

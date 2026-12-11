@@ -5,7 +5,7 @@ lines, roof pitch marks, material notes (STONE, SIDING, TRIM, VERIFY ...) and th
 The sheet title (FRONT ELEVATION) and the scale line come back as clean text.
 """
 from __future__ import annotations
-import difflib, math, re
+import bisect, difflib, math, re
 from collections import defaultdict
 import numpy as np
 import pymupdf
@@ -119,7 +119,67 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
     X0, X1 = (min(r[0] for r in tall), max(r[2] for r in tall)) if wr else (dregion[0], dregion[2])
 
     progress('Reading the notes')
-    words = ocr.read_words([p for p in pl if pen_key(p) != opk], region, page.rotation)
+    # a note drawn twice, the copy a few points off (American Legend's RAILING): together they read as a smear.
+    # The copy's strokes are the first's exactly, shifted the same way on and off both axes. The reader gets
+    # one copy, and the word it reads is set over the other copy too.
+    copies = []                                           # (shift, the first copy's strokes, the second's)
+    sig = defaultdict(list)
+    for i, p in enumerate(pl):
+        r = p['rect']
+        if pen_key(p) == opk or is_filled(p) or (p.get('width') or 0) < 0.1 or max(r.width, r.height) >= 20: continue   # (a stamp's filled slivers, fine dashes)
+        sig[(pen_key(p), tuple(it[0] for it in p['items']))].append(i)
+    prs = []                                              # (dx, dy, first, copy): same shape, same size within a hair
+    for ids in sig.values():
+        ids = sorted(ids, key=lambda k: pl[k]['rect'].x0)
+        xs = [pl[k]['rect'].x0 for k in ids]
+        for n, a_ in enumerate(ids):
+            ra = pl[a_]['rect']
+            for b_ in ids[bisect.bisect_left(xs, ra.x0 - 8): bisect.bisect_right(xs, ra.x0 + 8)]:
+                if b_ == a_: continue
+                rb = pl[b_]['rect']; dx = rb.x0 - ra.x0; dy = rb.y0 - ra.y0
+                if not (0.5 <= abs(dx) <= 8 and 0.5 <= abs(dy) <= 8): continue
+                if abs(rb.width - ra.width) > 0.15 or abs(rb.height - ra.height) > 0.15: continue
+                if a_ < b_: prs.append((dx, dy, a_, b_))
+    bins = defaultdict(int)
+    for dx, dy, _, _ in prs: bins[(round(dx * 10), round(dy * 10))] += 1
+    used = set()
+    while prs:
+        def around(k): return sum(bins.get((k[0] + u, k[1] + v), 0) for u in (-1, 0, 1) for v in (-1, 0, 1))
+        best = max(bins, key=around, default=None)
+        if best is None or around(best) < 8: break
+        cx, cy = best[0] / 10, best[1] / 10
+        take = [q for q in prs if abs(q[0] - cx) <= 0.2 and abs(q[1] - cy) <= 0.2]
+        for q in take: bins[(round(q[0] * 10), round(q[1] * 10))] -= 1
+        prs = [q for q in prs if not (abs(q[0] - cx) <= 0.2 and abs(q[1] - cy) <= 0.2)]
+        # the pairs in one place (a note), one copy for each stroke
+        groups_c = []
+        for q in sorted(take, key=lambda q: (pl[q[2]]['rect'].x0, pl[q[2]]['rect'].y0)):
+            r = pl[q[2]]['rect']
+            g = next((g for g in groups_c if r.x0 <= g[0][2] + 10 and g[0][0] <= r.x1 + 10 and r.y0 <= g[0][3] + 10 and g[0][1] <= r.y1 + 10), None)
+            if g is None: groups_c.append([[r.x0, r.y0, r.x1, r.y1], [q]])
+            else: g[0] = [min(g[0][0], r.x0), min(g[0][1], r.y0), max(g[0][2], r.x1), max(g[0][3], r.y1)]; g[1].append(q)
+        for box, qs in groups_c:
+            A, B = {}, {}
+            for q in qs:
+                if q[2] in A or q[3] in B or q[2] in used or q[3] in used: continue
+                A[q[2]] = q[3]; B[q[3]] = q[2]
+            if len(A) < 8 or box[2] - box[0] > 150 or box[3] - box[1] > 60 or set(A) & set(B): continue
+            # lettering has bent and slanted strokes (R, A, N, G); dashes of a dashed line drawn twice are all straight and square
+            def lettery(k):
+                it = pl[k]['items']
+                if len(it) > 1 or it[0][0] != 'l': return True
+                r = pl[k]['rect']; return r.width > 0.3 and r.height > 0.3
+            if sum(1 for k in A if lettery(k)) < 3: continue
+            used |= set(A) | set(B)
+            copies.append(((cx, cy), set(A), set(B)))
+    second = {b for _, _, B in copies for b in B}
+    words = ocr.read_words([p for i, p in enumerate(pl) if pen_key(p) != opk and i not in second], region, page.rotation)
+    for d, A, B in copies:
+        ra = [pl[a]['rect'] for a in A]
+        for w in list(words):
+            wb = pymupdf.Rect(w['bb'])
+            if sum(1 for r in ra if wb.contains(r.tl) or wb.intersects(r)) >= 3:
+                w2 = dict(w); w2['bb'] = (wb.x0 + d[0], wb.y0 + d[1], wb.x1 + d[0], wb.y1 + d[1]); words.append(w2)
     from .vec import page_text
     typed = ocr.typed_words(page_text(page, region), page.rotation)     # typed notes and title (Pulte): exact already
     words = words + typed

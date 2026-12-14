@@ -28,7 +28,8 @@
   "Elevations: a note the builder drew twice (a smeared RAILING) is now read and taken off with its arrows.",
   "Fixed a crash ('Quad' object has no attribute 'x') on some electrical plans.",
   "Elevations: bigger numbered revision triangles (hand-lettered numbers) now come off.",
-  "Plans: fan wires drawn with long dashes reach their switches (not the outlet beside them), the bath fan keeps its wire, and room sizes and cut-off labels no longer stay on as notes."
+  "Plans: fan wires drawn with long dashes reach their switches (not the outlet beside them), the bath fan keeps its wire, and room sizes and cut-off labels no longer stay on as notes.",
+  "Plans: switches on angled walls (like by a fireplace) are found, dashed outlets under the sink are found, and a fan's second switch wire reaches it."
  ],
  "everything": [
   "Koelbel is live: their plans (printed small, with grey walls) clean like any other builder.",
@@ -57,6 +58,7 @@
   "Elevations: a note the builder drew twice (a smeared RAILING) is now read and taken off with its arrows.",
   "Fixed a crash ('Quad' object has no attribute 'x') on some electrical plans.",
   "Elevations: bigger numbered revision triangles (hand-lettered numbers) now come off.",
-  "Plans: fan wires drawn with long dashes reach their switches (not the outlet beside them), the bath fan keeps its wire, and room sizes and cut-off labels no longer stay on as notes."
+  "Plans: fan wires drawn with long dashes reach their switches (not the outlet beside them), the bath fan keeps its wire, and room sizes and cut-off labels no longer stay on as notes.",
+  "Plans: switches on angled walls (like by a fireplace) are found, dashed outlets under the sink are found, and a fan's second switch wire reaches it."
  ]
 }

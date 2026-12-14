@@ -979,6 +979,9 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             return sum(1 for r in cut_bits if r.x0 <= g[2] and r.x1 >= g[0] and r.y0 <= g[3] and r.y1 >= g[1]) >= 2
         for w in [w for w in notes if _cut(w) and not re.match(r'\s*SC', ' '.join(w.get('lines', [w['n']])))]:   # (the title's scale line stays)
             notes.remove(w); res.dropped_labels.append(' '.join(w.get('lines', [w['n']])))
+    # a smoke/CO detector's 'CO/SD.' label misread or cut short ('COIS', 'CO/S'): the symbol says it already
+    for w in [w for w in notes if re.fullmatch(r"C[O0] ?[/I1l|]? ?S ?[D0]?\.?", ' '.join(w.get('lines', [w['n']])).strip())]:
+        notes.remove(w); res.dropped_labels.append(' '.join(w.get('lines', [w['n']])))
     # a room's size ('21'-6" X 21'-6"') isn't an electrical note
     ROOM_SIZE = re.compile(r"\d+ ?'? ?- ?\d+ ?\"? ?[X×] ?\d+ ?'? ?- ?\d+")
     for w in list(notes):
@@ -1519,6 +1522,24 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         return float(np.abs((q - q[0]) @ (np.array([-C[1], C[0]]) / Lc)).max()) < max(1.0, 0.03 * Lc)
     # (long curved dashes are still wire: some builders draw wires with long dashes)
     solid = [plen(q) > SOLID and straight(q) for q in wire_pieces]
+    # a long dash of a gently curving wire is near straight too: one that carries straight on from another wire
+    # piece's end, and at its other end carries on again or reaches a symbol, is a dash of that wire (a solid
+    # stroke doesn't line up end to end with the wire's dashes)
+    def _carries_on(k, e, u):
+        for m, r in enumerate(wire_pieces):
+            if m == k or len(r) < 2 or solid[m]: continue     # (a straight dashed line's dashes line up with each other)
+            for last in (False, True):
+                f_ = r[-1] if last else r[0]; g = f_ - e; dg = float(np.hypot(*g))
+                if dg > 16.0 or (dg > 1.0 and float(g @ u) / dg < 0.8): continue
+                if float(wiring._dir(r, last) @ u) < -0.8: return True
+        return False
+    def _at_symbol(e):
+        return bool(len(hxy)) and float(np.hypot(hxy[:, 0] - e[0], hxy[:, 1] - e[1]).min()) <= 25.0     # (a fan's wire stops at its blades)
+    for k, q in enumerate(wire_pieces):
+        if not solid[k] or plen(q) > 45.0: continue
+        a_, b_ = (q[0], wiring._dir(q, False)), (q[-1], wiring._dir(q, True))
+        ca, cb = _carries_on(k, *a_), _carries_on(k, *b_)
+        if (ca and (cb or _at_symbol(b_[0]))) or (cb and _at_symbol(a_[0])): solid[k] = False
     for q, sd in zip(wire_pieces, solid):
         if sd: res.lines.append(('wiring', [tx(*v) for v in q], False))
     wire_pieces = [q for q, sd in zip(wire_pieces, solid) if not sd]
@@ -1535,9 +1556,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             if d[i] <= ATTACH:
                 # lights are wired to switches: a switch just beside an outlet takes the wire
                 if hits[i]['cls'] in ('outlet', 'outlet_240'):
-                    # (an end that stops short of the outlet, not at it, is heading for the switches: a little more slack)
-                    more, cap = (14.0, ATTACH + 12) if d[i] > 12.0 else (10.0, ATTACH + 6)
-                    sw = [j for j in range(len(hits)) if hits[j]['cls'] in ('switch', 'dimmer') and d[j] <= min(d[i] + more, cap)]
+                    sw = [j for j in range(len(hits)) if hits[j]['cls'] in ('switch', 'dimmer') and d[j] <= min(d[i] + 10.0, ATTACH + 6)]
                     if sw: return min(sw, key=lambda j: d[j])
                     if tiny:       # (Koelbel) or a light just beside it: a plain outlet isn't switched
                         lt = [j for j in range(len(hits)) if hits[j]['cls'] in LIGHTS + ('recessed_can', 'fan', 'exhaust_fan') and d[j] <= min(d[i] + 10.0, ATTACH + 6)]
@@ -1556,11 +1575,6 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             if not wire_ok[i]: continue
             v = np.array([h['x'] - pt[0], h['y'] - pt[1]]); L = float(np.hypot(*v))
             if L < bd and L > 1e-6 and float(v @ d) / L > 0.9: best, bd = i, L
-        if best >= 0 and hits[best]['cls'] in ('outlet', 'outlet_240'):    # lights are wired to switches, not outlets
-            sw = [(float(v @ d) / L, i) for i, h in enumerate(hits) if h['cls'] in ('switch', 'dimmer')
-                  for v in [np.array([h['x'] - pt[0], h['y'] - pt[1]])] for L in [float(np.hypot(*v))]
-                  if 1e-6 < L <= min(bd + 15.0, reach + 5) and float(v @ d) / L > 0.85]
-            if sw: best = max(sw)[1]                  # (of a gang, the one it heads straight for)
         return best
     def to_note(i, pt):
         return i >= 0 and math.hypot(hits[i]['x'] - pt[0], hits[i]['y'] - pt[1]) > ATTACH
@@ -1708,7 +1722,9 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
     _ch = join_free_ends(split_at_symbols(wiring.chain(wire_pieces, gap=16.0)))
     # a wire that reaches the end of a switch's stem ends there: the chain can run on into the letters beside a
     # gang (the D, T or 3 by an S) and down to the next switch's stem (American Legend: SSS at a patio door)
-    sw_stem = np.array([pt for pt, i in stems if hits[i]['cls'] in ('switch', 'dimmer')], float).reshape(-1, 2)
+    # (both ends of a stem: on some sheets the stem runs through the S, the wire reaching it on the room side)
+    sw_stem = np.array([pt for pt, i in stems if hits[i]['cls'] in ('switch', 'dimmer')]
+                       + [pt for i, pts in hint_ends.items() if hits[i]['cls'] in ('switch', 'dimmer') for pt in pts], float).reshape(-1, 2)
     def stop_at_stem(seq):
         if not len(sw_stem) or len(seq) < 2: return seq
         def at_stem(v): return float(np.hypot(*(sw_stem - v).T).min()) <= 0.8

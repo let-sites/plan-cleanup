@@ -337,19 +337,19 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
     for i, p in enumerate(pl):
         if i in gone or i in below or pen_key(p) == opk: continue
         it = p['items']; r = rects[i]; size = max(r[2] - r[0], r[3] - r[1])
-        if len(it) != 3 or any(t[0] != 'l' for t in it) or not 12 <= size <= 60: continue
+        if len(it) != 3 or any(t[0] != 'l' for t in it) or not 12 <= size <= 64: continue
         if abs(it[0][1].x - it[-1][2].x) > 0.5 or abs(it[0][1].y - it[-1][2].y) > 0.5: continue      # closed
         if any(_inside_frac(b, r) > 0.6 for b in drop_g.near(r)): gone.add(i); continue
         # a delta whose number the reader didn't get: about as tall as wide, its sides about equal, and nothing
         # inside but a few little strokes in its own pen (the number)
-        if not 20 <= size <= 60: continue
+        if not 20 <= size <= 64: continue
         pts = [it[0][1] * M, it[1][1] * M, it[2][1] * M]
         sides = [abs(pts[a] - pts[(a + 1) % 3]) for a in range(3)]
         if min(sides) < 0.75 * max(sides): continue
         if not any(abs(pts[a].y - pts[(a + 1) % 3].y) < 0.5 for a in range(3)): continue      # a level side
         inner = [k for k in range(len(pl)) if k != i and _inside_frac(rects[k], r) > 0.9]
         if not 1 <= len(inner) <= 12: continue
-        if all(pen_key(pl[k]) == pen_key(p) and max(rects[k][2] - rects[k][0], rects[k][3] - rects[k][1]) < 12
+        if all(pen_key(pl[k]) == pen_key(p) and max(rects[k][2] - rects[k][0], rects[k][3] - rects[k][1]) < 16
                and k not in below for k in inner):
             gone.add(i); gone.update(inner)
     # a roof pitch mark whose figures the text reader missed (12 over the run, 8 by the rise): a small right

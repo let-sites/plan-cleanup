@@ -968,6 +968,26 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             w['room_c'] = ((min(q['bb'][0] for q in stack) + max(q['bb'][2] for q in stack)) / 2,
                            (stack[0]['bb'][1] + stack[-1]['bb'][3]) / 2)
     notes = ocr.stack_lines(notes)
+    # a note the box cuts through (its letters run on past the box's edge: the room size and floor of the room
+    # next door, a cut-off CO/SD) belongs to what's outside the box: it goes
+    def _crosses(r):
+        return max(r.width, r.height) < 14 and (r.x0 < region[0] < r.x1 or r.x0 < region[2] < r.x1 or r.y0 < region[1] < r.y1 or r.y0 < region[3] < r.y1)
+    cut_bits = [p['rect'] for p in allp if _crosses(p['rect'])]
+    if cut_bits:
+        def _cut(w):
+            b = w['bb']; g = (b[0] - 1.5, b[1] - 1.5, b[2] + 1.5, b[3] + 1.5)
+            return sum(1 for r in cut_bits if r.x0 <= g[2] and r.x1 >= g[0] and r.y0 <= g[3] and r.y1 >= g[1]) >= 2
+        for w in [w for w in notes if _cut(w)]:
+            notes.remove(w); res.dropped_labels.append(' '.join(w.get('lines', [w['n']])))
+    # a room's size ('21'-6" X 21'-6"') isn't an electrical note
+    ROOM_SIZE = re.compile(r"\d+ ?' ?- ?\d+ ?\"? ?[X×] ?\d+ ?' ?- ?\d+ ?\"?")
+    for w in list(notes):
+        ls = [ln for ln in w.get('lines', [w['n']]) if not ROOM_SIZE.search(ln)]
+        if len(ls) == len(w.get('lines', [w['n']])): continue
+        res.dropped_labels.append(' '.join(w.get('lines', [w['n']])))
+        if ls and not all(re.fullmatch(r'CARPET|TILE|VINYL|LVP|WOOD|HARDWOOD|CONC\.?|CONCRETE', ln.strip()) for ls_ in [ls] for ln in ls_):
+            w['lines'] = ls
+        else: notes.remove(w)
     blank_gone = []
     if blank:                             # a blank plan keeps only its ceiling heights ('9'-0" CLG.', 'VAULTED CLG.')
         keep = [w for w in notes if ceiling_note(' '.join(w['lines']))]
@@ -1515,7 +1535,9 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             if d[i] <= ATTACH:
                 # lights are wired to switches: a switch just beside an outlet takes the wire
                 if hits[i]['cls'] in ('outlet', 'outlet_240'):
-                    sw = [j for j in range(len(hits)) if hits[j]['cls'] in ('switch', 'dimmer') and d[j] <= min(d[i] + 10.0, ATTACH + 6)]
+                    # (an end that stops short of the outlet, not at it, is heading for the switches: a little more slack)
+                    more, cap = (14.0, ATTACH + 12) if d[i] > 12.0 else (10.0, ATTACH + 6)
+                    sw = [j for j in range(len(hits)) if hits[j]['cls'] in ('switch', 'dimmer') and d[j] <= min(d[i] + more, cap)]
                     if sw: return min(sw, key=lambda j: d[j])
                     if tiny:       # (Koelbel) or a light just beside it: a plain outlet isn't switched
                         lt = [j for j in range(len(hits)) if hits[j]['cls'] in LIGHTS + ('recessed_can', 'fan', 'exhaust_fan') and d[j] <= min(d[i] + 10.0, ATTACH + 6)]
@@ -1534,6 +1556,11 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             if not wire_ok[i]: continue
             v = np.array([h['x'] - pt[0], h['y'] - pt[1]]); L = float(np.hypot(*v))
             if L < bd and L > 1e-6 and float(v @ d) / L > 0.9: best, bd = i, L
+        if best >= 0 and hits[best]['cls'] in ('outlet', 'outlet_240'):    # lights are wired to switches, not outlets
+            sw = [(L, i) for i, h in enumerate(hits) if h['cls'] in ('switch', 'dimmer')
+                  for v in [np.array([h['x'] - pt[0], h['y'] - pt[1]])] for L in [float(np.hypot(*v))]
+                  if 1e-6 < L <= min(bd + 15.0, reach + 5) and float(v @ d) / L > 0.85]
+            if sw: best = min(sw)[1]
         return best
     def to_note(i, pt):
         return i >= 0 and math.hypot(hits[i]['x'] - pt[0], hits[i]['y'] - pt[1]) > ATTACH
@@ -1767,7 +1794,8 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         for b, w in zip(word_boxes_ext, words):
             if w['n'].startswith('TO'): continue              # wires do run up to 'TO LIGHT ABOVE'
             inside |= (P[:, 0] >= b[0]) & (P[:, 0] <= b[2]) & (P[:, 1] >= b[1]) & (P[:, 1] <= b[3])
-        if len(P) and inside.mean() >= 0.6 and not forced and not solid_wire:     # (symbol right to symbol: a wire)
+        sym_to_sym = curved and ia >= 0 and ib >= 0 and ia != ib and _tight(ia, P[0]) and _tight(ib, P[-1])
+        if len(P) and inside.mean() >= 0.6 and not forced and not solid_wire and not sym_to_sym:     # (symbol right to symbol: a wire)
             removed['text strokes'] = removed.get('text strokes', 0) + len(seq)
             continue
         def _attached(i, pt, inward):

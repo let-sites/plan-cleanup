@@ -27,7 +27,8 @@
   "Exterior elevations now change with their PDF's elevation (Set Elevation of This PDF), and the elevation can be picked by hand for an elevation box too.",
   "Elevations: a note the builder drew twice (a smeared RAILING) is now read and taken off with its arrows.",
   "Fixed a crash ('Quad' object has no attribute 'x') on some electrical plans.",
-  "Elevations: bigger numbered revision triangles (hand-lettered numbers) now come off."
+  "Elevations: bigger numbered revision triangles (hand-lettered numbers) now come off.",
+  "Plans: fan wires drawn with long dashes reach their switches (not the outlet beside them), the bath fan keeps its wire, and room sizes and cut-off labels no longer stay on as notes."
  ],
  "everything": [
   "Koelbel is live: their plans (printed small, with grey walls) clean like any other builder.",
@@ -55,6 +56,7 @@
   "Exterior elevations now change with their PDF's elevation (Set Elevation of This PDF), and the elevation can be picked by hand for an elevation box too.",
   "Elevations: a note the builder drew twice (a smeared RAILING) is now read and taken off with its arrows.",
   "Fixed a crash ('Quad' object has no attribute 'x') on some electrical plans.",
-  "Elevations: bigger numbered revision triangles (hand-lettered numbers) now come off."
+  "Elevations: bigger numbered revision triangles (hand-lettered numbers) now come off.",
+  "Plans: fan wires drawn with long dashes reach their switches (not the outlet beside them), the bath fan keeps its wire, and room sizes and cut-off labels no longer stay on as notes."
  ]
 }

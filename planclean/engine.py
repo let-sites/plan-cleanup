@@ -968,6 +968,29 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             w['room_c'] = ((min(q['bb'][0] for q in stack) + max(q['bb'][2] for q in stack)) / 2,
                            (stack[0]['bb'][1] + stack[-1]['bb'][3]) / 2)
     notes = ocr.stack_lines(notes)
+    # a note the box cuts through (its letters run on past the box's edge: the room size and floor of the room
+    # next door, a cut-off CO/SD) belongs to what's outside the box: it goes
+    def _crosses(r):
+        return max(r.width, r.height) < 14 and (r.x0 < region[0] < r.x1 or r.x0 < region[2] < r.x1 or r.y0 < region[1] < r.y1 or r.y0 < region[3] < r.y1)
+    cut_bits = [p['rect'] for p in allp if _crosses(p['rect'])]
+    if cut_bits:
+        def _cut(w):
+            b = w['bb']; g = (b[0] - 1.5, b[1] - 1.5, b[2] + 1.5, b[3] + 1.5)
+            return sum(1 for r in cut_bits if r.x0 <= g[2] and r.x1 >= g[0] and r.y0 <= g[3] and r.y1 >= g[1]) >= 2
+        for w in [w for w in notes if _cut(w) and not re.match(r'\s*SC', ' '.join(w.get('lines', [w['n']])))]:   # (the title's scale line stays)
+            notes.remove(w); res.dropped_labels.append(' '.join(w.get('lines', [w['n']])))
+    # a smoke/CO detector's 'CO/SD.' label misread or cut short ('COIS', 'CO/S'): the symbol says it already
+    for w in [w for w in notes if re.fullmatch(r"C[O0] ?[/I1l|]? ?S ?[D0]?\.?", ' '.join(w.get('lines', [w['n']])).strip())]:
+        notes.remove(w); res.dropped_labels.append(' '.join(w.get('lines', [w['n']])))
+    # a room's size ('21'-6" X 21'-6"') isn't an electrical note
+    ROOM_SIZE = re.compile(r"\d+ ?'? ?- ?\d+ ?\"? ?[X×] ?\d+ ?'? ?- ?\d+")
+    for w in list(notes):
+        ls = [ln for ln in w.get('lines', [w['n']]) if not ROOM_SIZE.search(ln)]
+        if len(ls) == len(w.get('lines', [w['n']])): continue
+        res.dropped_labels.append(' '.join(w.get('lines', [w['n']])))
+        if ls and not all(re.fullmatch(r'CARPET|TILE|VINYL|LVP|WOOD|HARDWOOD|CONC\.?|CONCRETE', ln.strip()) for ls_ in [ls] for ln in ls_):
+            w['lines'] = ls
+        else: notes.remove(w)
     blank_gone = []
     if blank:                             # a blank plan keeps only its ceiling heights ('9'-0" CLG.', 'VAULTED CLG.')
         keep = [w for w in notes if ceiling_note(' '.join(w['lines']))]
@@ -1499,6 +1522,24 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         return float(np.abs((q - q[0]) @ (np.array([-C[1], C[0]]) / Lc)).max()) < max(1.0, 0.03 * Lc)
     # (long curved dashes are still wire: some builders draw wires with long dashes)
     solid = [plen(q) > SOLID and straight(q) for q in wire_pieces]
+    # a long dash of a gently curving wire is near straight too: one that carries straight on from another wire
+    # piece's end, and at its other end carries on again or reaches a symbol, is a dash of that wire (a solid
+    # stroke doesn't line up end to end with the wire's dashes)
+    def _carries_on(k, e, u):
+        for m, r in enumerate(wire_pieces):
+            if m == k or len(r) < 2 or solid[m]: continue     # (a straight dashed line's dashes line up with each other)
+            for last in (False, True):
+                f_ = r[-1] if last else r[0]; g = f_ - e; dg = float(np.hypot(*g))
+                if dg > 16.0 or (dg > 1.0 and float(g @ u) / dg < 0.8): continue
+                if float(wiring._dir(r, last) @ u) < -0.8: return True
+        return False
+    def _at_symbol(e):
+        return bool(len(hxy)) and float(np.hypot(hxy[:, 0] - e[0], hxy[:, 1] - e[1]).min()) <= 25.0     # (a fan's wire stops at its blades)
+    for k, q in enumerate(wire_pieces):
+        if not solid[k] or plen(q) > 45.0: continue
+        a_, b_ = (q[0], wiring._dir(q, False)), (q[-1], wiring._dir(q, True))
+        ca, cb = _carries_on(k, *a_), _carries_on(k, *b_)
+        if (ca and (cb or _at_symbol(b_[0]))) or (cb and _at_symbol(a_[0])): solid[k] = False
     for q, sd in zip(wire_pieces, solid):
         if sd: res.lines.append(('wiring', [tx(*v) for v in q], False))
     wire_pieces = [q for q, sd in zip(wire_pieces, solid) if not sd]
@@ -1681,7 +1722,9 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
     _ch = join_free_ends(split_at_symbols(wiring.chain(wire_pieces, gap=16.0)))
     # a wire that reaches the end of a switch's stem ends there: the chain can run on into the letters beside a
     # gang (the D, T or 3 by an S) and down to the next switch's stem (American Legend: SSS at a patio door)
-    sw_stem = np.array([pt for pt, i in stems if hits[i]['cls'] in ('switch', 'dimmer')], float).reshape(-1, 2)
+    # (both ends of a stem: on some sheets the stem runs through the S, the wire reaching it on the room side)
+    sw_stem = np.array([pt for pt, i in stems if hits[i]['cls'] in ('switch', 'dimmer')]
+                       + [pt for i, pts in hint_ends.items() if hits[i]['cls'] in ('switch', 'dimmer') for pt in pts], float).reshape(-1, 2)
     def stop_at_stem(seq):
         if not len(sw_stem) or len(seq) < 2: return seq
         def at_stem(v): return float(np.hypot(*(sw_stem - v).T).min()) <= 0.8
@@ -1767,7 +1810,8 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         for b, w in zip(word_boxes_ext, words):
             if w['n'].startswith('TO'): continue              # wires do run up to 'TO LIGHT ABOVE'
             inside |= (P[:, 0] >= b[0]) & (P[:, 0] <= b[2]) & (P[:, 1] >= b[1]) & (P[:, 1] <= b[3])
-        if len(P) and inside.mean() >= 0.6 and not forced and not solid_wire:     # (symbol right to symbol: a wire)
+        sym_to_sym = curved and ia >= 0 and ib >= 0 and ia != ib and _tight(ia, P[0]) and _tight(ib, P[-1])
+        if len(P) and inside.mean() >= 0.6 and not forced and not solid_wire and not sym_to_sym:     # (symbol right to symbol: a wire)
             removed['text strokes'] = removed.get('text strokes', 0) + len(seq)
             continue
         def _attached(i, pt, inward):

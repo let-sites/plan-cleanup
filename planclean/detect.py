@@ -76,9 +76,12 @@ def turns(ex):
     return [0, 1, 2, 3] if ex.cls in TURN_FREE else ex.rotations
 
 # a switch on a wall run at 45 degrees (a closet's cut corner) is drawn turned that way too: its S is tried on the
-# slant as well. A slanted match must be a clear one, as a slanted picture fits more of a sheet's odd strokes.
+# slant as well, every 5 degrees (a fireplace's or a bay's angled wall needn't be at 45: Opt. Fireplace, 55).
+# A slanted match must be a clear one, as a slanted picture fits more of a sheet's odd strokes.
 DIAGONAL = ('switch', 'dimmer')
 DIAGONAL_MIN = 0.8
+
+SLANTS = [a for a in range(5, 360, 5) if a % 90]
 
 def turn45(t, n):
     """The picture turned n x 45 degrees about its centre, the same size (its corners are blank paper anyway)."""
@@ -298,6 +301,30 @@ def segment_rings(paths, tiny=frozenset()):
             out.append((cx, cy, r, ticks))
     return out
 
+def dashed_rings(paths):
+    """Circles drawn dashed, each dash its own short bent stroke (American Legend's outlets under a counter: the
+    disposal's and the dishwasher's in the sink cabinet): (x, y, r) of each."""
+    arcs = []
+    for p in paths:
+        it = p['items']
+        if p['type'] != 's' or len(it) < 3 or any(i[0] != 'l' for i in it): continue
+        r_ = p['rect']
+        if max(r_.width, r_.height) > 6.5: continue
+        pts = [it[0][1]] + [i[2] for i in it]
+        (ax, ay), (bx, by), (cx_, cy_) = [(q.x, q.y) for q in (pts[0], pts[len(pts) // 2], pts[-1])]
+        d = 2 * (ax * (by - cy_) + bx * (cy_ - ay) + cx_ * (ay - by))
+        if abs(d) < 1e-6: continue
+        ux = ((ax * ax + ay * ay) * (by - cy_) + (bx * bx + by * by) * (cy_ - ay) + (cx_ * cx_ + cy_ * cy_) * (ay - by)) / d
+        uy = ((ax * ax + ay * ay) * (cx_ - bx) + (bx * bx + by * by) * (ax - cx_) + (cx_ * cx_ + cy_ * cy_) * (bx - ax)) / d
+        r = math.hypot(ax - ux, ay - uy)
+        if 3.5 <= r <= 7.0 and all(abs(math.hypot(q.x - ux, q.y - uy) - r) <= 0.4 for q in pts): arcs.append((ux, uy, r))
+    out = []
+    for x, y, r in arcs:
+        near = [(u, v, w) for u, v, w in arcs if math.hypot(u - x, v - y) <= 1.0 and abs(w - r) <= 0.5]
+        if len(near) >= 4 and not any(math.hypot(o[0] - x, o[1] - y) <= 2 for o in out):
+            out.append((sum(n[0] for n in near) / len(near), sum(n[1] for n in near) / len(near), sum(n[2] for n in near) / len(near)))
+    return out
+
 def ring_symbols(img, region, examples, rings, hits, classes):
     """At a drawn ring nothing was found at, the best of these types that still matches well enough there."""
     add = []
@@ -349,10 +376,10 @@ def classify(img, region, examples, anc, search=2.0, wall_bias=('wall_light', 'c
         for k in turns(ex):
             T.append((ex, k, np.ascontiguousarray(np.rot90(t, k))))
         if ex.kind == 'glyph' and ex.cls in DIAGONAL:
-            for n in (1, 3, 5, 7): T.append((ex, n / 2, turn45(t, n)))
-    found = []
+            for a in SLANTS: T.append((ex, a / 90, turn45(t, a / 45)))
+    found = []; gang_slant = []
     def match_at(ax, ay, kind):
-        best = None; per = {}; soft = None
+        best = None; per = {}; soft = None; slant = None
         for ex, k, t in T:
             if ex.kind != kind: continue
             m = max(ex.half, getattr(ex, 'half_y', 0) or ex.half) + search      # turned, a tall box is a wide one
@@ -363,14 +390,18 @@ def classify(img, region, examples, anc, search=2.0, wall_bias=('wall_light', 'c
             if win.shape[0] < t.shape[0] or win.shape[1] < t.shape[1]: continue
             res = cv2.matchTemplate(win, t, cv2.TM_CCOEFF_NORMED)
             _, mx, _, loc = cv2.minMaxLoc(res)
-            if isinstance(k, float) and mx < max(ex.threshold, DIAGONAL_MIN): mx = min(mx, ex.threshold - 0.01)   # (a loose slanted fit counts as no fit)
+            if isinstance(k, float) and mx < max(ex.threshold, DIAGONAL_MIN):
+                if mx >= ex.threshold and (slant is None or mx > slant['score']):     # (unless an S beside it fits clearly at that turn)
+                    slant = dict(cls=ex.cls, score=float(mx), x=region[0] + (x0 + loc[0] + t.shape[1] / 2) / S,
+                                 y=region[1] + (y0 + loc[1] + t.shape[0] / 2) / S, hw=t.shape[1] / 2 / S, hh=t.shape[0] / 2 / S, turn=k)
+                mx = min(mx, ex.threshold - 0.01)   # (a loose slanted fit counts as no fit)
             per[ex.cls] = max(per.get(ex.cls, 0), mx)
             if weak and ex.cls in weak_cls and ex.threshold - weak <= mx < ex.threshold and (soft is None or mx > soft['score']):
                 soft = dict(cls=ex.cls, score=float(mx), x=region[0] + (x0 + loc[0] + t.shape[1] / 2) / S,
                             y=region[1] + (y0 + loc[1] + t.shape[0] / 2) / S, hw=t.shape[1] / 2 / S, hh=t.shape[0] / 2 / S, weak=True)
             if mx >= ex.threshold and (best is None or mx > best['score']):
                 best = dict(cls=ex.cls, score=float(mx), x=region[0] + (x0 + loc[0] + t.shape[1] / 2) / S,
-                            y=region[1] + (y0 + loc[1] + t.shape[0] / 2) / S, hw=t.shape[1] / 2 / S, hh=t.shape[0] / 2 / S)
+                            y=region[1] + (y0 + loc[1] + t.shape[0] / 2) / S, hw=t.shape[1] / 2 / S, hh=t.shape[0] / 2 / S, turn=k)
         if best:
             a, b, margin = wall_bias
             if best['cls'] == a and per.get(b, 0) >= best['score'] - margin:
@@ -378,10 +409,19 @@ def classify(img, region, examples, anc, search=2.0, wall_bias=('wall_light', 'c
             best['scores'] = {k: round(float(v), 3) for k, v in per.items() if v > 0.4}
         elif soft:
             best = soft; best['scores'] = {k: round(float(v), 3) for k, v in per.items() if v > 0.4}
+        if slant and (best is None or best.get('weak')):
+            slant['scores'] = {k: round(float(v), 3) for k, v in per.items() if v > 0.4}; gang_slant.append(slant)
         return best
     for kind, ax, ay in anc:
         h = match_at(ax, ay, kind)
         if h: found.append(h)
+    # an S of a slanted gang that fits less clearly (a wire or the next S crossing it) counts when an S beside it
+    # (a gang's spacing away) fits clearly at the same turn: Opt. Fireplace's '3 S S 3'
+    clear = [h for h in found if isinstance(h.get('turn'), float) and h['cls'] in DIAGONAL and not h.get('weak')]
+    for g in gang_slant:
+        if any(math.hypot(g['x'] - c['x'], g['y'] - c['y']) <= 12.0 and abs(g['turn'] - c['turn']) <= 1 / 18 + 1e-9 for c in clear):
+            found = [h for h in found if not (h.get('weak') and math.hypot(h['x'] - g['x'], h['y'] - g['y']) < 4)]
+            found.append(g)
     # examples marked 'scan' have no anchor shape: search the whole sheet. First at a third of the size (fast,
     # light), then each likely spot again at full size. Only the best hit per spot: a loose example used to
     # give millions of hits, gigabytes of memory and minutes of sorting.
@@ -428,4 +468,5 @@ def classify(img, region, examples, anc, search=2.0, wall_bias=('wall_light', 'c
         if all((h['x'] - k['x']) ** 2 + (h['y'] - k['y']) ** 2 > 16 and not (
                 h['cls'] == k['cls'] and abs(h['x'] - k['x']) < k.get('hw', 0) and abs(h['y'] - k['y']) < k.get('hh', 0))
                for k in keep): keep.append(h)
+    for h in keep: h.pop('turn', None)
     return keep

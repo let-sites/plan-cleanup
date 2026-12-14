@@ -584,6 +584,11 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             if g and (g not in best or h['score'] > best[g]['score']): best[g] = h
         hits[:] = [h for h in hits if not on.get(id(h)) or best[on[id(h)]] is h]
     hits += typed_switches(texts, hits, profile)
+    # an outlet drawn dashed (under a counter: the disposal's and the dishwasher's in the sink cabinet) has no
+    # picture to match: a dashed ring of an outlet's size with nothing found on it is one
+    for x, y, r in detect.dashed_rings([p for p in pl if role(p) == 'electrical']):
+        if not any(math.hypot(h['x'] - x, h['y'] - y) < r + 2 for h in hits):
+            hits.append(dict(cls='outlet', score=0.7, x=x, y=y, hw=r + 3, hh=r + 3, scores={}))
     # a circle with a lone B or T typed in it is a chime or a thermostat (low voltage): not on the electrical plan
     bt = [((bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2) for l in texts if len(l['text'].strip()) == 1
           for c, bb in l['chars'] if c in 'BT']
@@ -1551,7 +1556,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             d = np.hypot(hxy[:, 0] - pt[0], hxy[:, 1] - pt[1]); d[~wire_ok] = 1e9
             for j, h in enumerate(hits):          # a fan's blades were erased: its wires end where the blades began
                 if h.get('blades') and d[j] <= h['hw'] + 14: d[j] = min(d[j], ATTACH)
-                elif h['cls'] == 'fan' and h.get('hw', 0) > 16 and d[j] <= h['hw'] + 4: d[j] = min(d[j], ATTACH)   # a taught fan's blades too
+                elif h['cls'] == 'fan' and h.get('hw', 0) > 16 and d[j] <= max(h['hw'], h.get('hh', 0)) + 4: d[j] = min(d[j], ATTACH)   # a taught fan's blades too (its longer side: a blade's tip)
             i = int(d.argmin())
             if d[i] <= ATTACH:
                 # lights are wired to switches: a switch just beside an outlet takes the wire

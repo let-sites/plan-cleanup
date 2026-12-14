@@ -39,7 +39,9 @@ def symbol_paths(paths, role, tiny=frozenset()):
 
 def _closed(p):
     it = p['items']
+    if any(i[0] in ('re', 'qu') for i in it): return False      # a box in the path (a rectangle or quad): not a many-sided circle
     a, b = it[0][1], it[-1][-1]
+    if not hasattr(a, 'x') or not hasattr(b, 'x'): return False
     return abs(a.x - b.x) + abs(a.y - b.y) < 0.2
 
 def _ring_centre(p):

@@ -977,10 +977,10 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         def _cut(w):
             b = w['bb']; g = (b[0] - 1.5, b[1] - 1.5, b[2] + 1.5, b[3] + 1.5)
             return sum(1 for r in cut_bits if r.x0 <= g[2] and r.x1 >= g[0] and r.y0 <= g[3] and r.y1 >= g[1]) >= 2
-        for w in [w for w in notes if _cut(w)]:
+        for w in [w for w in notes if _cut(w) and not re.match(r'\s*SC', ' '.join(w.get('lines', [w['n']])))]:   # (the title's scale line stays)
             notes.remove(w); res.dropped_labels.append(' '.join(w.get('lines', [w['n']])))
     # a room's size ('21'-6" X 21'-6"') isn't an electrical note
-    ROOM_SIZE = re.compile(r"\d+ ?' ?- ?\d+ ?\"? ?[X×] ?\d+ ?' ?- ?\d+ ?\"?")
+    ROOM_SIZE = re.compile(r"\d+ ?'? ?- ?\d+ ?\"? ?[X×] ?\d+ ?'? ?- ?\d+")
     for w in list(notes):
         ls = [ln for ln in w.get('lines', [w['n']]) if not ROOM_SIZE.search(ln)]
         if len(ls) == len(w.get('lines', [w['n']])): continue
@@ -1557,10 +1557,10 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             v = np.array([h['x'] - pt[0], h['y'] - pt[1]]); L = float(np.hypot(*v))
             if L < bd and L > 1e-6 and float(v @ d) / L > 0.9: best, bd = i, L
         if best >= 0 and hits[best]['cls'] in ('outlet', 'outlet_240'):    # lights are wired to switches, not outlets
-            sw = [(L, i) for i, h in enumerate(hits) if h['cls'] in ('switch', 'dimmer')
+            sw = [(float(v @ d) / L, i) for i, h in enumerate(hits) if h['cls'] in ('switch', 'dimmer')
                   for v in [np.array([h['x'] - pt[0], h['y'] - pt[1]])] for L in [float(np.hypot(*v))]
                   if 1e-6 < L <= min(bd + 15.0, reach + 5) and float(v @ d) / L > 0.85]
-            if sw: best = min(sw)[1]
+            if sw: best = max(sw)[1]                  # (of a gang, the one it heads straight for)
         return best
     def to_note(i, pt):
         return i >= 0 and math.hypot(hits[i]['x'] - pt[0], hits[i]['y'] - pt[1]) > ATTACH

@@ -89,6 +89,7 @@ def _clean_pdf_worker(pdf_path, page_index, region, profile, q, mode='auto'):
         from planclean.engine import clean_pdf
         from planclean import elevation
         page = pymupdf.open(pdf_path)[page_index]
+        region0 = tuple(region)                  # on the sheet as it is (the title is read off that)
         f = float(getattr(profile, 'print_factor', 1.0) or 1.0)
         if abs(f - 1.0) <= 0.05: f = 1.0
         from planclean.vec import working_page
@@ -102,7 +103,13 @@ def _clean_pdf_worker(pdf_path, page_index, region, profile, q, mode='auto'):
         prog = lambda m: q.put(('progress', m))
         if mode == 'auto':
             prog('Is it a plan or an elevation?')
-            mode = 'elevation' if elevation.looks_like_elevation(page, region) else 'blank?' if looks_blank(page, region) else 'plan'
+            e = elevation.looks_like_elevation(page, region)
+            # its title can be at the top of the box, and the bottom a neighbour's title cut in half ('TION - UT'):
+            # the title is read as Step 1 reads it (Clean clicked before Step 1 had read it)
+            if not e:
+                try: e = kind_from_title(read_title(pdf_path, page_index, region0)) == 'elevation'
+                except Exception: e = False
+            mode = 'elevation' if e else 'blank?' if looks_blank(page, region) else 'plan'
         if mode == 'elevation':
             res = elevation.clean_elevation(page, region, profile.inches_per_pt, progress=prog)
         else:

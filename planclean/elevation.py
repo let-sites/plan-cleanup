@@ -110,7 +110,8 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
     # a box drawn a hair tight (the drawing's edge a point or so past it) must not lose every siding course, roof
     # line and wall that reaches the edge: what overlaps the box and ends just past it is part of the drawing
     grown = (region[0] - 12, region[1] - 12, region[2] + 12, region[3] + 12)
-    pl = [p for p in page.get_drawings() if in_region(p, grown) and p['rect'].x1 >= region[0] and p['rect'].x0 <= region[2]
+    drawings = page.get_drawings()
+    pl = [p for p in drawings if in_region(p, grown) and p['rect'].x1 >= region[0] and p['rect'].x0 <= region[2]
           and p['rect'].y1 >= region[1] and p['rect'].y0 <= region[3]]
     # lettering the box cuts through (a note just below it): the letters mostly outside go, and the
     # bits of them that poke in with them
@@ -436,6 +437,40 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
         if hatch(p) and max(r[2] - r[0], r[3] - r[1]) < 6: continue
         if max(r[2] - r[0], r[3] - r[1]) < 30 and any(at_a_note(pt) for pt in ends[i]) and \
            any(abs(pt[0] - q[0]) < 1.5 and abs(pt[1] - q[1]) < 1.5 for pt in ends[i] for q in tipsL): gone.add(i)
+    # leaders the box cuts: the note is out past the box's edge, its leader runs in to an arrowhead inside
+    # (American Legend's TRIM / SIDING AS SPEC. at the sheet's left). The stroke can reach so far past the box that
+    # it's left out of the drawing while its arrowhead is in: the arrowhead goes, and the stroke when it's in.
+    def arrowhead(i):
+        r = rects[i]; w, h = r[2] - r[0], r[3] - r[1]
+        return 4 <= max(w, h) < 16 and min(w, h) <= 0.6 * max(w, h) and len(pl[i]['items']) == 3
+    hd = [i for i, p in enumerate(pl) if i not in gone and i not in below and is_filled(p) and pen_key(p) != 'fill #ffffff' and arrowhead(i)]
+    if hd:
+        hd_g = _Grid([rects[i] for i in hd]); hd_of = {rects[i]: i for i in hd}
+        in_pl = {id(p): i for i, p in enumerate(pl)}
+        def past_edge(pt): return not (dregion[0] + 1 < pt[0] < dregion[2] - 1 and dregion[1] + 1 < pt[1] < dregion[3] - 1)
+        for p in drawings:
+            r = p['rect']
+            if r.x1 < grown[0] or r.x0 > grown[2] or r.y1 < grown[1] or r.y0 > grown[3]: continue
+            if is_filled(p) or hatch(p) or pen_key(p) == opk or len(p['items']) > 4 or any(it[0] != 'l' for it in p['items']): continue
+            j = in_pl.get(id(p))
+            if j is not None and (j in gone or j in below): continue
+            segs = [(tuple(it[1] * M), tuple(it[2] * M)) for it in p['items']]
+            e = (ends[j] if j is not None else
+                 [tuple(pymupdf.Point(*q[0]) * M) for q in polylines(p)] + [tuple(pymupdf.Point(*q[-1]) * M) for q in polylines(p)])
+            if not any(past_edge(pt) for pt in e): continue
+            for a, b in segs:
+                for s0, s1 in ((a, b), (b, a)):           # s1: the stroke's end inside the box, at an arrowhead's base
+                    if past_edge(s1) or not any(abs(s1[0] - q[0]) < 0.3 and abs(s1[1] - q[1]) < 0.3 for q in e): continue
+                    dx, dy = s1[0] - s0[0], s1[1] - s0[1]; L2 = dx * dx + dy * dy
+                    if L2 < 1: continue
+                    for hr in hd_g.near((s1[0] - 2, s1[1] - 2, s1[0] + 2, s1[1] + 2)):
+                        if not _near(s1, hr, 1.5): continue
+                        c = ((hr[0] + hr[2]) / 2, (hr[1] + hr[3]) / 2)
+                        t = ((c[0] - s0[0]) * dx + (c[1] - s0[1]) * dy) / L2
+                        off = abs((c[0] - s0[0]) * dy - (c[1] - s0[1]) * dx) / L2 ** 0.5
+                        if t > 0.9 and off < 1.5:     # the arrowhead carries on along the stroke, past its end
+                            gone.add(hd_of[hr])
+                            if j is not None: gone.add(j); leader.add(j)
     def straight(p):
         if len(p['items']) != 1 or p['items'][0][0] != 'l': return None
         a, b = p['items'][0][1] * M, p['items'][0][2] * M

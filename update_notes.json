@@ -71,6 +71,7 @@
   "Plans: switches on angled walls (like by a fireplace) are found, dashed outlets under the sink are found, and a fan's second switch wire reaches it.",
   "Elevations: American Legend's plate and floor lines between views, revision clouds around stone and windows, and a few stray leaders and labels now come off.",
   "Elevations: more of American Legend's level lines (along the deck, by their labels) and a dimension inside a revision cloud now come off.",
-  "A little faster: the text reader now loads while the sheet is being opened, instead of after."
+  "A little faster: the text reader now loads while the sheet is being opened, instead of after.",
+  "Ceiling Heights: when a builder's plans show none, put the same height (like APPROX. 10'-0\" CLG.) under every room name."
  ]
 }

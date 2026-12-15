@@ -3054,8 +3054,9 @@ class MainWindow(QMainWindow):
             found = [(text, *res.to_page(t.x, t.y), (t.lines[0], *res.to_page(t.x, t.y))) for t in rooms]
             before = len(res.texts)
             self._add_heights(found, SimpleNamespace(label=f'the building section on {sh.label}'), each=True)
-            for t in res.texts[before:]:
-                t.review = t.review or f'Ceiling height measured on the building section ({sh.label}): check it'
+            new = res.texts[before:]
+            if new:     # one line in Needs a look for all of them, not one per room
+                new[0].review = new[0].review or f'Ceiling heights ({len(new)}) measured on the building section ({sh.label}): check them'
             self.fill_review()
         from types import SimpleNamespace
         run_in_thread(self, work, done, 'Measuring the ceiling height on the building section…')

@@ -154,3 +154,171 @@ def find(pages, K, progress=lambda m: None):
 def as_height(inches):
     """110.6 -> APPROX. 9'-3" CLG."""
     n = int(round(inches)); return f'APPROX. {n // 12}\'-{n % 12}" CLG.'
+
+
+# ---- Cleaning a building section ----------------------------------------------------------------------
+# After the elevation clean, a section still carries the architect's notation drawn as plain lines: level
+# and grid lines (rows of dashes running past the building), note frames whose words were taken off, detail
+# bubbles (a half circle and its number) and the leaders from both to what they point at.
+
+def _key(q, t=0.3):
+    return (round(q[0] / t), round(q[1] / t))
+
+
+def tidy(res, progress=lambda m: None):
+    """Take that notation off res (an elevation clean of a section). Returns how many lines went."""
+    import math
+    lines = res.lines
+    gone = set()
+    seg = lambda p: len(p) == 2
+    # A. level and grid lines: a row of dashes on one line, running far past any one room
+    rows = defaultdict(list)
+    for i, (role, p, f) in enumerate(lines):
+        if f or not seg(p): continue
+        (ax, ay), (bx, by) = p; L = math.dist(p[0], p[1])
+        if L > 40 or L < 0.5: continue
+        if abs(ay - by) < 0.05: rows['h'].append((ay, min(ax, bx), max(ax, bx), i))
+        elif abs(ax - bx) < 0.05: rows['v'].append((ax, min(ay, by), max(ay, by), i))
+    groups = []
+    for d, r in rows.items():                    # one line: within a hair of the same height (or x)
+        r.sort()
+        g = [r[0]] if r else []
+        for t in r[1:]:
+            if t[0] - g[-1][0] <= 0.15: g.append(t)
+            else: groups.append(g); g = [t]
+        if g: groups.append(g)
+    for g in groups:
+        r = sorted(t[1:] for t in g)
+        # follow the dashes: each to the next one starting a short gap after it (pieces of the drawing lying
+        # along the same line, touching or overlapping, are stepped over, not taken)
+        starts = [t[0] for t in r]
+        import bisect
+        nxt = {}
+        for k, (a0, b0, i) in enumerate(r):
+            j = bisect.bisect_left(starts, b0 + 1.0)
+            if j < len(r) and r[j][0] <= b0 + 12: nxt[k] = j
+        taken = set(nxt.values())
+        for k0 in range(len(r)):
+            if k0 in taken: continue
+            run = [r[k0]]; k = k0
+            while k in nxt: k = nxt[k]; run.append(r[k])
+            if len(run) < 5: continue
+            span = run[-1][1] - run[0][0]
+            L = [b0 - a0 for a0, b0, _ in run]
+            dashdot = sum(1 for x, y in zip(L, L[1:]) if max(x, y) >= 2.5 * min(x, y) and min(x, y) >= 0.5) >= 0.7 * (len(L) - 1)
+            if (len(run) >= 8 and span >= 250) or (span >= 90 and dashdot):    # (long, short, long: a level line)
+                gone.update(i for _, _, i in run)
+    # the graph of the remaining loose lines (notation is drawn on the 'misc' pens)
+    ends = defaultdict(list)
+    for i, (role, p, f) in enumerate(lines):
+        if i in gone or role != 'misc': continue
+        ends[_key(p[0])].append(i); ends[_key(p[-1])].append(i)
+    def chain(start_pts, limit=400):
+        """A leader from these points: the lines joined end to end, through its bends, to its arrowhead."""
+        out = set(); todo = list(start_pts)
+        while todo and len(out) < limit:
+            q = todo.pop(); k = _key(q)
+            nb = [j for j in ends[k] if j not in out and j not in gone]
+            if len(nb) > 2: continue               # a junction: the drawing itself
+            for j in nb:
+                out.add(j); p = lines[j][1]
+                todo.append(p[-1] if _key(p[0]) == k else p[0])
+        return out
+    def touching(b, d=0.5):
+        """The ends of loose lines that start on b's edge (where a leader leaves its frame or bubble)."""
+        x0, y0, x1, y1 = b; out = []
+        for i, (role, p, f) in enumerate(lines):
+            if i in gone or role != 'misc': continue
+            for q in (p[0], p[-1]):
+                if x0 - d <= q[0] <= x1 + d and y0 - d <= q[1] <= y1 + d and \
+                        min(abs(q[0] - x0), abs(q[0] - x1), abs(q[1] - y0), abs(q[1] - y1)) <= d:
+                    out.append(q)
+        return out
+    def inside(b, pad=0.0):
+        x0, y0, x1, y1 = b
+        return [i for i, (role, p, f) in enumerate(lines) if i not in gone and role == 'misc'
+                and all(x0 - pad <= x <= x1 + pad and y0 - pad <= y <= y1 + pad for x, y in p)]
+    # B. note frames: an empty box made of four lines, its words already taken off, and its leader
+    hseg = [(i, p) for i, (role, p, f) in enumerate(lines) if i not in gone and role == 'misc' and seg(p) and abs(p[0][1] - p[1][1]) < 0.05]
+    vby = defaultdict(list)
+    for i, (role, p, f) in enumerate(lines):
+        if i not in gone and role == 'misc' and seg(p) and abs(p[0][0] - p[1][0]) < 0.05:
+            vby[round(p[0][0], 1)].append((min(p[0][1], p[1][1]), max(p[0][1], p[1][1]), i))
+    for i, p in hseg:
+        x0, x1 = sorted((p[0][0], p[1][0])); y = p[0][1]
+        if not 12 <= x1 - x0 <= 70: continue
+        for side in (round(x0, 1), round(x1, 1)):
+            for a, b, j in vby.get(side, ()):
+                if abs(a - y) < 0.1 and 6 <= b - a <= 30: box = (x0, a, x1, b)
+                elif abs(b - y) < 0.1 and 6 <= b - a <= 30: box = (x0, a, x1, b)
+                else: continue
+                inn = inside(box, 0.2)
+                edge = [k for k in inn if all(abs(x - box[0]) < 0.2 or abs(x - box[2]) < 0.2 or abs(yy - box[1]) < 0.2 or abs(yy - box[3]) < 0.2
+                                              for x, yy in lines[k][1])]
+                on = lambda q: min(abs(q[0] - box[0]), abs(q[0] - box[2]), abs(q[1] - box[1]), abs(q[1] - box[3])) < 0.3
+                loose = [k for k in inn if k not in edge and not (on(lines[k][1][0]) and on(lines[k][1][-1]))]
+                if len(edge) < 4 or len(loose) > 2 or len(inn) - len(edge) > 6: continue   # words or a drawing inside: not an empty frame
+                corners = [(box[0], box[1]), (box[2], box[1]), (box[0], box[3]), (box[2], box[3])]
+                if any(len([m for m in ends[_key(c)] if m not in inn]) for c in corners): continue   # shares a corner: part of the drawing
+                gone.update(inn)
+                gone.update(chain(touching(box)))
+                break
+    # C. detail bubbles: a half circle (two quarter curves) with its number, sitting on its leader
+    arcs = []
+    for i, (role, p, f) in enumerate(lines):
+        if i in gone or role != 'misc' or len(p) < 5 or f: continue
+        a, b, c = p[0], p[len(p) // 2], p[-1]
+        d = 2 * (a[0] * (b[1] - c[1]) + b[0] * (c[1] - a[1]) + c[0] * (a[1] - b[1]))
+        if abs(d) < 1e-6: continue
+        ux = ((a[0] ** 2 + a[1] ** 2) * (b[1] - c[1]) + (b[0] ** 2 + b[1] ** 2) * (c[1] - a[1]) + (c[0] ** 2 + c[1] ** 2) * (a[1] - b[1])) / d
+        uy = ((a[0] ** 2 + a[1] ** 2) * (c[0] - b[0]) + (b[0] ** 2 + b[1] ** 2) * (a[0] - c[0]) + (c[0] ** 2 + c[1] ** 2) * (b[0] - a[0])) / d
+        rs = [math.hypot(x - ux, y - uy) for x, y in p]; r = sum(rs) / len(rs)
+        if 6 <= r <= 20 and max(rs) - min(rs) < 0.08 * r: arcs.append((ux, uy, r, i))
+    used = set()
+    for ux, uy, r, i in arcs:
+        if i in used: continue
+        mates = [a for a in arcs if math.hypot(a[0] - ux, a[1] - uy) < 0.1 * r and abs(a[2] - r) < 0.1 * r]
+        span = sum(math.dist(lines[a[3]][1][0], lines[a[3]][1][-1]) for a in mates)
+        if span < 1.9 * r: continue                                       # less than a half circle
+        used.update(a[3] for a in mates)
+        box = (ux - r, uy - r, ux + r, uy + r)
+        inn = [k for k in inside(box, 0.5) if max(abs(x - ux) for x, y in lines[k][1]) < r and max(abs(y - uy) for x, y in lines[k][1]) < r]
+        gone.update(a[3] for a in mates); gone.update(inn)
+        gone.update(chain(touching(box, 1.0)))
+    # D. dimension lines: a straight line with a dimension mark near each end: a short slash and a short
+    # stroke across the line meeting at one point (a window's mitred corner has a slash but long frame lines)
+    slash, stub = defaultdict(list), defaultdict(list)
+    for i, (role, p, f) in enumerate(lines):
+        if i in gone or not seg(p) or role == 'poche': continue
+        dx, dy = p[1][0] - p[0][0], p[1][1] - p[0][1]; L = math.hypot(dx, dy)
+        if 0.8 <= L <= 4 and abs(abs(dx) - abs(dy)) < 0.25 * L:
+            for q in p: slash[_key(q, 0.5)].append(i)
+        elif 0.5 <= L <= 6 and (abs(dx) < 0.05 or abs(dy) < 0.05):
+            for q in p: stub[_key(q, 0.5)].append((i, 'v' if abs(dx) < 0.05 else 'h'))
+    marks = {}
+    for k, ids in slash.items():
+        if k in stub: marks[k] = (ids, stub[k])
+    G = 4.0
+    mgrid = defaultdict(list)
+    for k in marks: mgrid[(int(k[0] * 0.5 // G), int(k[1] * 0.5 // G))].append(k)
+    for i, (role, p, f) in enumerate(lines):
+        if i in gone or not seg(p) or role == 'poche' or math.dist(*p) < 20: continue
+        horiz = abs(p[0][1] - p[1][1]) < 0.05
+        if not horiz and abs(p[0][0] - p[1][0]) >= 0.05: continue
+        x0, x1 = sorted((p[0][0], p[1][0])); y0, y1 = sorted((p[0][1], p[1][1]))
+        on = []
+        for end in (p[0], p[1]):
+            got = None
+            for gx in range(int((end[0] - 8) // G), int((end[0] + 8) // G) + 1):
+                for gy in range(int((end[1] - 8) // G), int((end[1] + 8) // G) + 1):
+                    for k in mgrid.get((gx, gy), ()):
+                        mx, my = k[0] * 0.5, k[1] * 0.5
+                        if math.hypot(mx - end[0], my - end[1]) > 8: continue
+                        if horiz and abs(my - p[0][1]) <= 0.4 and x0 - 0.5 <= mx <= x1 + 0.5 and any(o == 'v' for _, o in marks[k][1]): got = k
+                        if not horiz and abs(mx - p[0][0]) <= 0.4 and y0 - 0.5 <= my <= y1 + 0.5 and any(o == 'h' for _, o in marks[k][1]): got = k
+            on.append(got)
+        if all(on):
+            gone.add(i)
+            for k in on: gone.update(marks[k][0]); gone.update(j for j, _ in marks[k][1])
+    res.lines = [l for i, l in enumerate(lines) if i not in gone]
+    return len(gone)

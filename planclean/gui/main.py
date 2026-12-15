@@ -2142,7 +2142,7 @@ class MainWindow(QMainWindow):
         self.view.focus_region(True)
         if self.sheet.kind == 'pdf':
             prof, mode, self._want_option = self._pdf_clean_args(mode)
-            if not prof.symbols and mode not in ('elevation', 'blank', 'blank?'): QMessageBox.information(self, 'Builder setup', 'Teach this builder at least one symbol first (Teach symbols…).'); return
+            if not prof.symbols and mode not in ('elevation', 'section', 'blank', 'blank?'): QMessageBox.information(self, 'Builder setup', 'Teach this builder at least one symbol first (Teach symbols…).'); return
             self.run_pdf_job(self.sheet.doc.name, self.sheet.index, self.region, prof, mode); return
         else:
             doc, region = self.sheet.doc, self.region
@@ -2163,6 +2163,7 @@ class MainWindow(QMainWindow):
             mode = self.mode_cb.currentData()
             # guessed blank from its title: switches, outlets and lights on it still make it an electrical plan
             if mode == 'blank' and not self._mode_picked: mode = 'blank?'
+        if mode == 'elevation' and self.area_type.currentText() == 'Building section': mode = 'section'   # its notation goes too
         option = mode == 'option'
         if mode == 'option':            # cleaned like a plan (a blank one on a floor plan sheet), then placed as an option
             from planclean.jobs import looks_blank
@@ -2182,7 +2183,7 @@ class MainWindow(QMainWindow):
             if not (self.sheet and self.sheet.kind == 'pdf' and self.region and self.profile) or getattr(self, '_job', None): return
             if self.mode_cb.currentData() == 'auto' and self.mode_cb.itemText(0).startswith('Reading'): return   # the title's still being read
             prof, mode, _ = self._pdf_clean_args()
-            if not prof.symbols and mode not in ('elevation', 'blank', 'blank?'): return
+            if not prof.symbols and mode not in ('elevation', 'section', 'blank', 'blank?'): return
             key = self._job_key(self.sheet.doc.name, self.sheet.index, self.region, prof, mode)
             pre = getattr(self, '_pre', None)
             if pre and pre[0] == key and key is not None: return
@@ -2499,8 +2500,9 @@ class MainWindow(QMainWindow):
         """Switching between a plan, a blank plan and an elevation cleans the box again that way."""
         if not self.result or not (self.sheet and self.sheet.kind == 'pdf'): return
         t = self.area_type.currentText()
-        want = 'elevation' if is_elev(t) else 'blank' if t == 'Blank plan' else 'option' if t == 'Option' else 'plan'
-        was = 'elevation' if self.result.stats.get('kind') == 'elevation' else 'blank' if self.result.stats.get('blank') else 'plan'
+        want = 'section' if t == 'Building section' else 'elevation' if is_elev(t) else 'blank' if t == 'Blank plan' else 'option' if t == 'Option' else 'plan'
+        was = ('section' if self.result.stats.get('section') else 'elevation') if self.result.stats.get('kind') == 'elevation' \
+            else 'blank' if self.result.stats.get('blank') else 'plan'
         if want != was and not (want == 'option' and was in ('plan', 'blank')): self.run_clean(want)
 
     def guess_elevation(self, res):

@@ -110,8 +110,12 @@ def _clean_pdf_worker(pdf_path, page_index, region, profile, q, mode='auto'):
                 try: e = kind_from_title(read_title(pdf_path, page_index, region0)) == 'elevation'
                 except Exception: e = False
             mode = 'elevation' if e else 'blank?' if looks_blank(page, region) else 'plan'
-        if mode == 'elevation':
+        if mode in ('elevation', 'section'):
             res = elevation.clean_elevation(page, region, profile.inches_per_pt, progress=prog)
+            title = ' '.join(' '.join(t.lines) for t in res.texts if t.kind == 'title').upper()
+            if mode == 'section' or 'SECTION' in title:   # a building section: its level lines, note frames, bubbles and dimensions go too
+                from planclean import sections
+                prog('Taking off the section\'s notes'); sections.tidy(res); res.stats['section'] = True
         else:
             # 'blank?': its title says floor plan, but switches, outlets and lights on it make it an electrical plan
             blank = 'auto' if mode == 'blank?' else mode == 'blank'

@@ -268,6 +268,9 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
     tick_g = _Grid(ticks)
     def on_tick_pt(pt, d=1.5): return any(_near(pt, t, d) for t in tick_g.near((pt[0] - d, pt[1] - d, pt[0] + d, pt[1] + d)))
     def on_tick(i, d=1.5): return any(on_tick_pt(pt, d) for pt in ends[i])
+    # a revision cloud round a corner of the house isn't part of it (a dimension it crosses, out past the walls, still goes)
+    from .marks import revision_clouds
+    clouds = revision_clouds(pl)
     _struct = {}
     def structural(i, p):
         if i not in _struct: _struct[i] = _structural(i, p)
@@ -275,6 +278,7 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
     def _structural(i, p):
         r = rects[i]
         if (p.get('width') or 0) < 0.1 and not is_filled(p): return False        # hairlines: level lines, hatching
+        if i in clouds: return False
         if slanted1(p) or (is_filled(p) and max(r[2] - r[0], r[3] - r[1]) < 8): return False
         if in_note(r): return False
         if on_tick(i): return False  # a dimension line ends on a tick
@@ -353,8 +357,7 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
         if max(rects[k][2] for k in on) - min(rects[k][0] for k in on) < 0.6 * w: continue      # a row along it, not a mark in it
         gone.add(i); gone.update(on); note_gone.update(on)
     # revision marks: clouds, and the numbered triangles (deltas) whose number was just taken off
-    from .marks import revision_clouds
-    gone |= {i for i in revision_clouds(pl) if i not in below}
+    gone |= {i for i in clouds if i not in below}
     for i, p in enumerate(pl):
         if i in gone or i in below or pen_key(p) == opk: continue
         it = p['items']; r = rects[i]; size = max(r[2] - r[0], r[3] - r[1])
@@ -531,11 +534,12 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
     if lv:
         rows = defaultdict(list); taken = defaultdict(list)     # (the row's dashes past the walls, already off, still count)
         for i, p in enumerate(pl):
-            if i in below or pen_key(p) == opk or i in attached or straight(p) != 'h' or (p.get('width') or 0) >= 0.15: continue
+            if i in below or pen_key(p) == opk or straight(p) != 'h' or (p.get('width') or 0) >= 0.15: continue
+            if i in attached and (p.get('width') or 0) < 0.1: continue
             r = rects[i]
             if 2 <= r[2] - r[0] <= 80: (taken if i in gone else rows)[round((r[1] + r[3]) / 2)].append(i)
         segs_g = None
-        def loose(i, row):
+        def segs():
             nonlocal segs_g
             if segs_g is None:                    # the strokes that stay, piece by piece
                 segs_g = defaultdict(list)
@@ -547,11 +551,13 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
                             for cx in range(int(min(a[0], b[0]) // 24), int(max(a[0], b[0]) // 24) + 1):
                                 for cy in range(int(min(a[1], b[1]) // 24), int(max(a[1], b[1]) // 24) + 1):
                                     segs_g[(cx, cy)].append((k, a, b))
-            for pt in ends[i]:
-                for k, a, b in segs_g.get((int(pt[0] // 24), int(pt[1] // 24)), ()):
-                    if k == i or k in row or abs(a[1] - b[1]) < 0.5: continue     # (a dash lying along a level eave or wall line)
-                    if _seg_dist(pt, a, b) <= 0.75: return False
+            return segs_g
+        def loose_end(i, pt, row=()):
+            for k, a, b in segs().get((int(pt[0] // 24), int(pt[1] // 24)), ()):
+                if k == i or k in row or abs(a[1] - b[1]) < 0.5: continue     # (a dash lying along a level eave or wall line)
+                if _seg_dist(pt, a, b) <= 0.75: return False
             return True
+        def loose(i, row): return all(loose_end(i, pt, row) for pt in ends[i])
         for y, ids in rows.items():
             ids = ids + [i for i in rows.get(y - 1, []) + rows.get(y + 1, []) if i not in ids]
             if len(ids) < 2: continue
@@ -561,7 +567,21 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
             # pen and lined up with a FLOORLINE, end on the drawing's other lines)
             if any((pl[i].get('width') or 0) >= 0.1 for i in ids):
                 heavy = [i for i in ids if (pl[i].get('width') or 0) >= 0.1 and loose(i, ids)]
-                ids = [i for i in ids if (pl[i].get('width') or 0) < 0.1] + \
+                # one taken for part of the building (it crosses a deck drawn in the outline's pen) goes only in a
+                # run of the level line's own long-short dashes (American Legend: 45 and 9, 9 apart); a basement's
+                # foundation, dashed evenly, stays
+                if any(i in attached for i in heavy):
+                    hs = sorted(heavy, key=lambda i: rects[i][0]); rhythm = set(); run = [hs[0]]
+                    def lng(i): return rects[i][2] - rects[i][0]
+                    for a_, b_ in zip(hs, hs[1:]):
+                        if 4 <= rects[b_][0] - rects[a_][2] <= 14 and (lng(a_) >= 25) != (lng(b_) >= 25) and min(lng(a_), lng(b_)) <= 12:
+                            run.append(b_)
+                        else:
+                            if len(run) >= 4: rhythm.update(run)
+                            run = [b_]
+                    if len(run) >= 4: rhythm.update(run)
+                    heavy = [i for i in heavy if i not in attached or i in rhythm]
+                ids = [i for i in ids if (pl[i].get('width') or 0) < 0.1 and i not in attached] + \
                       (heavy if any(rects[i][2] - rects[i][0] >= 30 for i in heavy) else [])
                 if len(ids) < 2: continue
             xa = min(rects[i][0] for i in ids); xb = max(rects[i][2] for i in ids)
@@ -572,6 +592,18 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
             near = [b for b in lv if abs(y - (b[1] + b[3]) / 2) < 12 and xa - 40 <= b[2] and b[0] <= xb + 40]
             if near and (any(b not in lv_cut for b in near) or any(rects[i][2] - rects[i][0] >= 30 for i in ids)):
                 gone.update(ids)
+        # the last dash of a level line, alone by its label (the rest of the row already off, or none drawn): it
+        # runs up to the label's side and its end there touches nothing
+        full = [b for b in lv if b not in lv_cut]
+        for y, ids in rows.items():
+            for i in ids:
+                if i in gone or i in attached: continue
+                r = rects[i]
+                if not 8 <= r[2] - r[0] <= 80: continue
+                for b in full:
+                    if abs(y - (b[1] + b[3]) / 2) > 8: continue
+                    by = [pt for pt in ends[i] if b[0] - 12 <= pt[0] <= b[0] + 4 or b[2] - 4 <= pt[0] <= b[2] + 12]
+                    if by and loose_end(i, by[0]): gone.add(i); break
     # a note's frame (NOTE: ... in a box): a closed box round a taken-off note, with nothing left inside it
     for i, p in enumerate(pl):
         if i in gone or i in below or pen_key(p) == opk or is_filled(p) or len(p['items']) != 1 or p['items'][0][0] not in ('re', 'qu'): continue

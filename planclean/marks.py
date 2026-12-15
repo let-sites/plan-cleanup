@@ -382,7 +382,18 @@ def revision_clouds(pl):
         (ax, ay), (bx, by) = _ends(p); return math.hypot(bx - ax, by - ay)
     arcs = [k for k, p in enumerate(pl) if p['type'] == 's' and 1 <= len(p['items']) <= 3
             and all(i[0] == 'c' for i in p['items']) and max(p['rect'].width, p['rect'].height) <= 52 and 5 <= chord(p) <= 50]   # (American Legend's big scallops: up to 48)
-    key = lambda q: (round(q[0] * 2), round(q[1] * 2))
+    # ends within a hair are one point (neighbouring scallops' ends can miss by 0.08 pt, across a half-point line)
+    pts = {}; cells = defaultdict(list)
+    for k in arcs:
+        for q in _ends(pl[k]):
+            qk = (round(q[0], 3), round(q[1], 3))
+            if qk in pts: continue
+            cx, cy = int(math.floor(q[0] * 2)), int(math.floor(q[1] * 2))
+            near = [pts[o] for u in (-1, 0, 1) for v in (-1, 0, 1) for o in cells[(cx + u, cy + v)]
+                    if math.hypot(o[0] - q[0], o[1] - q[1]) <= 0.3]
+            pts[qk] = near[0] if near else (round(q[0] * 2), round(q[1] * 2))
+            cells[(cx, cy)].append(qk)
+    key = lambda q: pts.get((round(q[0], 3), round(q[1], 3)), (round(q[0] * 2), round(q[1] * 2)))
     at = defaultdict(list)
     for k in arcs:
         for q in _ends(pl[k]): at[key(q)].append(k)

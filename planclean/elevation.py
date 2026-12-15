@@ -496,16 +496,23 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
     # 7. level lines: a row of fine dashes along a level's label (PLATELINE, FLOORLINE) that was taken off, its
     #    dashes out past the walls (American Legend: each dash its own stroke, so none runs out past the house).
     #    The basement's are its foundation, drawn the same way: they stay.
-    lv = [b for t, b in drop_w if re.search(r'PLATE|FLOOR|LEVEL', t) and 'BASE' not in t]
+    lv = [b for t, b in drop_w if re.search(r'PLATE|FLOOR|LEVEL|TELINE|ORLINE', t) and 'BASE' not in t]   # (cut by the box: 'TELINE')
     if lv:
         rows = defaultdict(list); taken = defaultdict(list)     # (the row's dashes past the walls, already off, still count)
         for i, p in enumerate(pl):
-            if i in below or pen_key(p) == opk or i in attached or straight(p) != 'h' or (p.get('width') or 0) >= 0.1: continue
+            if i in below or pen_key(p) == opk or i in attached or straight(p) != 'h' or (p.get('width') or 0) >= 0.15: continue
             r = rects[i]
             if 2 <= r[2] - r[0] <= 80: (taken if i in gone else rows)[round((r[1] + r[3]) / 2)].append(i)
         for y, ids in rows.items():
             ids = ids + [i for i in rows.get(y - 1, []) + rows.get(y + 1, []) if i not in ids]
             if len(ids) < 2: continue
+            # a row drawn a little heavier (American Legend: 0.12) is a level line only with its long dashes (a
+            # stone's hatch is short strokes of that pen)
+            if any((pl[i].get('width') or 0) >= 0.1 for i in ids):
+                ids = [i for i in ids if (pl[i].get('width') or 0) < 0.1] + \
+                      ([i for i in ids if (pl[i].get('width') or 0) >= 0.1]
+                       if any(rects[i][2] - rects[i][0] >= 30 for i in ids if (pl[i].get('width') or 0) >= 0.1) else [])
+                if len(ids) < 2: continue
             xa = min(rects[i][0] for i in ids); xb = max(rects[i][2] for i in ids)
             for i in sorted(taken.get(y, []) + taken.get(y - 1, []) + taken.get(y + 1, []), key=lambda i: rects[i][0]):
                 if xb < rects[i][0] <= xb + 20: xb = rects[i][2]        # the row carries on, dash by dash, to its label

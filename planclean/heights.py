@@ -231,6 +231,29 @@ def _plan_match(page, plan, sheets, progress, min_score, inset):
         _PLANS[k] = _find_direct([p for p in page.get_drawings() if in_region(p, plan)], tuple(plan), sheets, progress, min_score, inset)
     return _PLANS[k]
 
+def _auto_plan(page, region, e):
+    """No plan box saved on the option's sheet: where the option sits in the drawing beside it on the same sheet
+    (anywhere on it but the option itself), and that drawing's own extent (its lines, closed up across the gaps
+    between rooms; the legends and notes around it stand apart)."""
+    import cv2, numpy as np
+    r = page.rect if page.rotation % 180 == 0 else page.mediabox
+    got = _in_plan(page, (r.x0, r.y0, r.x1, r.y1), region, e)
+    if not got: return None
+    (ox, oy), _ = got
+    o, _ = sheet_look(page)
+    ink = (o > 20).astype(np.uint8)
+    ink = cv2.dilate(ink, cv2.getStructuringElement(cv2.MORPH_RECT, (13, 13)))      # 6 points each way
+    n, lab, st, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
+    x0, y0 = int((region[0] + ox - r.x0) * 0.5), int((region[1] + oy - r.y0) * 0.5)
+    x1, y1 = int((region[2] + ox - r.x0) * 0.5), int((region[3] + oy - r.y0) * 0.5)
+    ids, cnt = np.unique(lab[max(y0, 0):y1 + 1, max(x0, 0):x1 + 1], return_counts=True)
+    cnt = cnt[ids > 0]; ids = ids[ids > 0]
+    if not len(ids): return None
+    k = ids[np.argmax(cnt)]; bx, by, bw, bh, _ = st[k]
+    box = (float(r.x0 + bx / 0.5), float(r.y0 + by / 0.5), float(r.x0 + (bx + bw) / 0.5), float(r.y0 + (by + bh) / 0.5))
+    if (box[2] - box[0]) * (box[3] - box[1]) > 0.6 * r.width * r.height: return None        # the border: it all ran together
+    return box
+
 def _option_heights(area_paths, page, plans, region, sheets, progress, min_score, inset):
     """An option is a small piece of a floor: alone it matches many places (often another floor's), and the floor
     plan's own drawing of the option seldom carries a height (that's on the plan). So it's found in the plan drawn
@@ -239,8 +262,11 @@ def _option_heights(area_paths, page, plans, region, sheets, progress, min_score
     only. Returns as find_heights, or None when there's no plan to go by."""
     plans = [tuple(p) for p in plans if not (p[0] <= region[0] and p[1] <= region[1] and p[2] >= region[2] and p[3] >= region[3])]
     mine = _strokes(area_paths)
-    if not plans or len(mine) < 5: return None
+    if len(mine) < 5: return None
     e = _blurred(mine, region, 0.5)
+    if not plans:       # the plan beside it isn't cleaned up yet: found on the sheet by the option's own drawing
+        plans = [p for p in [_auto_plan(page, region, e)] if p]
+        if not plans: return None
     spots = sorted(((got, plan) for plan in plans for got in [_in_plan(page, plan, region, e)] if got), key=lambda g: -g[0][1])
     for ((ox, oy), _), plan in spots:
         m = _plan_match(page, plan, sheets, progress, min_score, inset)
@@ -269,11 +295,12 @@ def _option_heights(area_paths, page, plans, region, sheets, progress, min_score
         return got or (m[0], [], (0.0, 0.0), 0.0)
     return None
 
-def find_heights(area_paths, region, sheets, progress=lambda m: None, min_score=0.45, inset=24.0, page=None, plans=()):
+def find_heights(area_paths, region, sheets, progress=lambda m: None, min_score=0.45, inset=24.0, page=None, plans=None):
     """Look through the other sheets for the one whose drawing matches this area and that has ceiling heights
     there. sheets: [(key, page)]. Returns (key, words, (dx, dy), score) or None. dx, dy move that sheet onto
-    this one. An option: page is its own sheet and plans the boxes of the plans on it (see _option_heights)."""
-    if page is not None and plans:
+    this one. An option: page is its own sheet and plans the boxes of the plans on it, [] when none are saved yet
+    (see _option_heights)."""
+    if page is not None and plans is not None:
         got = _option_heights(area_paths, page, plans, region, sheets, progress, min_score, inset)
         if got is not None: return got
     return _find_direct(area_paths, region, sheets, progress, min_score, inset)
@@ -293,10 +320,12 @@ def _find_direct(area_paths, region, sheets, progress=lambda m: None, min_score=
             matches.append([s, key, pg, typed, (region[0] - (r.x0 + loc[0] / 0.5), region[1] - (r.y0 + loc[1] / 0.5))])
     matches.sort(key=lambda m: -m[0])
     if not matches: return None
-    matches = [m for m in matches if m[0] >= matches[0][0] - 0.3][:8]
+    matches = [m for m in matches if m[0] >= matches[0][0] - 0.3][:24]
     # Heights are words: a sheet of typed words says at once whether it has some there. Drawn letters have to be
     # read (seconds each), so the likeliest sheet goes first: the floor plan carries far more writing in the area
     # (dimensions, notes, the heights) than this sheet or its twins (the other electrical and plumbing sheets).
+    # Those twins match the walls best (the same drawing, the same symbols): with the other elevations' files in
+    # the plan there are many, so they aren't allowed to crowd the floor plan out, and the most written go first.
     mine_letters = len(_letters(area_paths, region))
     def inside(words, dx, dy):
         return [w for w in words if is_height(w['n'].upper()) and region[0] + inset <= w['cx'] + dx <= region[2] - inset
@@ -308,14 +337,16 @@ def _find_direct(area_paths, region, sheets, progress=lambda m: None, min_score=
             if inside(typed, dx, dy): typed_hit.append(m)
             continue
         oreg = (region[0] - dx, region[1] - dy, region[2] - dx, region[3] - dy)
-        drawn.append((_letter_count(pg, oreg) >= 1.3 * mine_letters, s, m))
+        n = _letter_count(pg, oreg)
+        drawn.append((n >= 1.3 * mine_letters, n, s, m))
     best = None
     if typed_hit:
         s, key, pg, typed, (dx, dy) = typed_hit[0]
         best = (key, typed, (dx, dy), s, pg.get_drawings())
     else:
-        drawn.sort(key=lambda d: (not d[0], -d[1]))
-        for more, s, (_, key, pg, typed, (dx, dy)) in drawn[:4]:
+        top = max((d[1] for d in drawn), default=0)       # the floor plans: dimensions everywhere, ten times the twins' writing
+        drawn.sort(key=lambda d: (not d[0], d[1] < 0.5 * top, -d[2]))
+        for more, _, s, (_, key, pg, typed, (dx, dy)) in drawn[:4]:
             progress('Reading the ceiling heights')
             oreg = (region[0] - dx, region[1] - dy, region[2] - dx, region[3] - dy)
             paths = pg.get_drawings(); lt = _letters(paths, oreg)

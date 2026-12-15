@@ -3005,7 +3005,7 @@ class MainWindow(QMainWindow):
             return heights.find_heights(mine, reg, [(k, sh.page) for k, sh in enumerate(others)], prog, page=page, plans=plans)
         def done(r):
             if r is None:
-                self._heights_everywhere()        # none on the plans (Koelbel): one height, measured on the section, in every room
+                self._heights_from_section(others)    # none on the plans (Koelbel): measured off the building section
                 return
             k, words, off, _ = r; sh = others[k]
             near = any(w.get('near') for w in words)
@@ -3021,23 +3021,45 @@ class MainWindow(QMainWindow):
                 self.fill_review()
         run_in_thread(self, work, done, 'Looking for the ceiling heights…')
 
-    def _heights_everywhere(self):
-        """One ceiling height under every room name (a builder whose plans show none: measured off the sections)."""
+    def _heights_from_section(self, others):
+        """No heights printed on the plans: measure this floor's ceiling off the building section (level line to the
+        floor framing above it) and put it under every room name, marked APPROX. and in Review to check."""
         res = self.result
         rooms = [t for t in res.texts if t.kind == 'room' and t.lines]
         if not rooms:
-            QMessageBox.information(self, 'Ceiling heights', 'This plan has no room names to put them under. Add the room names first.'); return
-        dlg = QInputDialog(self); dlg.setWindowTitle('Ceiling heights')
-        dlg.setLabelText('No ceiling heights found on the other sheets.\nMeasure one on the building section to put in every room:')
-        dlg.setTextValue(getattr(self, '_same_height', ''))          # what you typed last time (same plan, same house)
-        from PySide6.QtWidgets import QLineEdit
-        le = dlg.findChild(QLineEdit)
-        if le is not None: le.setPlaceholderText('e.g. APPROX. 10\'-0" CLG.')
-        if dlg.exec() != QDialog.Accepted or not dlg.textValue().strip(): return
-        self._same_height = text = dlg.textValue().strip().upper()
+            QMessageBox.information(self, 'Ceiling heights', 'No ceiling heights found, and this plan has no room names to put them under.'); return
+        from planclean import sections
+        K = self._pdf_clean_args()[0].inches_per_pt
+        srcs = [(sh.doc.name, sh.index) for sh in others]
+        title = ' '.join(' '.join(t.lines) for t in res.texts if t.kind == 'title')
+        n = sections.story_number(title) or {'Main': 1, 'Upper': 2}.get(self.level_cb.currentData() or '', 0)
+        def work(prog):
+            import pymupdf
+            docs = {}; pages = []
+            for k, (path, i) in enumerate(srcs):        # its own copy: the pages on screen aren't touched from here
+                if path not in docs: docs[path] = pymupdf.open(path)
+                pages.append((k, docs[path][i]))
+            return sections.find(pages, K, prog)
+        def done(r):
+            if r is None:
+                QMessageBox.information(self, 'Ceiling heights', 'No ceiling heights found, and no building section to measure them on.\n\n'
+                                        'Add the sheet with the building section to this plan (File ▸ Add files to this plan…) and try again.'); return
+            k, stories = r; sh = others[k]
+            heights = {m: sections.as_height(c) for m, c, _ in stories}
+            text = heights.get(n)
+            if text is None and len(set(heights.values())) == 1: text = next(iter(heights.values()))
+            if text is None:
+                listed = '\n'.join(f'Level {m}: {h}' for m, h in heights.items())
+                QMessageBox.information(self, 'Ceiling heights', f'Measured on {sh.label}:\n\n{listed}\n\n'
+                                        'Couldn\'t tell which level this plan is (its title doesn\'t say), so nothing was added.'); return
+            found = [(text, *res.to_page(t.x, t.y), (t.lines[0], *res.to_page(t.x, t.y))) for t in rooms]
+            before = len(res.texts)
+            self._add_heights(found, SimpleNamespace(label=f'the building section on {sh.label}'))
+            for t in res.texts[before:]:
+                t.review = t.review or f'Ceiling height measured on the building section ({sh.label}): check it'
+            self.fill_review()
         from types import SimpleNamespace
-        found = [(text, *res.to_page(t.x, t.y), (t.lines[0], *res.to_page(t.x, t.y))) for t in rooms]
-        self._add_heights(found, SimpleNamespace(label='what you typed'))
+        run_in_thread(self, work, done, 'Measuring the ceiling height on the building section…')
 
     def _heights_pick(self, others):
         """The old way: you say which sheet, and they're lined up by the room names both sheets share."""

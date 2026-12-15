@@ -10,12 +10,37 @@ from .vec import raster
 
 import threading
 _local = threading.local()
+_warm = None                     # a reader being loaded ahead (while the sheet is read): the first thread to need one takes it
+_warm_lock = threading.Lock()
+
+def _new_engine():
+    from rapidocr_onnxruntime import RapidOCR
+    return RapidOCR()
+
+def warm():
+    """Start loading a text reader in the background (its models take seconds to load on a slow machine)."""
+    global _warm
+    with _warm_lock:
+        if _warm is not None: return
+        from concurrent.futures import Future
+        f = _warm = Future()
+    def run():
+        try: f.set_result(_new_engine())
+        except BaseException as ex: f.set_exception(ex)
+    threading.Thread(target=run, daemon=True).start()
+
 def engine():
     """The text reader, one per thread (two readings can run side by side; each keeps its own)."""
+    global _warm
     e = getattr(_local, 'engine', None)
     if e is None:
-        from rapidocr_onnxruntime import RapidOCR
-        e = _local.engine = RapidOCR()
+        with _warm_lock:
+            f, _warm = _warm, (False if _warm is not None else None)    # (taken: later threads load their own)
+        if f:
+            try: e = f.result()
+            except Exception: e = None
+        if e is None: e = _new_engine()
+        _local.engine = e
     return e
 
 def norm(t):

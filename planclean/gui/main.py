@@ -3001,12 +3001,10 @@ class MainWindow(QMainWindow):
         def done(r):
             if r is None:
                 box = QMessageBox(QMessageBox.Question, 'Ceiling heights',
-                    'Couldn\'t find ceiling heights for this area on the other sheets in this plan. (Porches and patios often don\'t have one.)\n\n'
-                    'If the floor plan isn\'t in this plan yet, add it (File ▸ Add files to this plan…) and try again. '
-                    'Some builders show no heights on their plans at all (Koelbel): put the same one in every room instead.',
+                    'No ceiling heights found on the other sheets.',
                     QMessageBox.Cancel, self)
                 pick = box.addButton('Pick the Sheet…', QMessageBox.ActionRole)
-                same = box.addButton('Same Height in Every Room…', QMessageBox.ActionRole); box.exec()
+                same = box.addButton('Type One for Every Room…', QMessageBox.ActionRole); box.exec()
                 if box.clickedButton() is pick: self._heights_pick(others)
                 elif box.clickedButton() is same: self._heights_everywhere()
                 return
@@ -3025,10 +3023,14 @@ class MainWindow(QMainWindow):
         rooms = [t for t in res.texts if t.kind == 'room' and t.lines]
         if not rooms:
             QMessageBox.information(self, 'Ceiling heights', 'This plan has no room names to put them under. Add the room names first.'); return
-        last = getattr(self, '_same_height', 'APPROX. 10\'-0" CLG.')
-        text, ok = QInputDialog.getText(self, 'Ceiling heights', f'Ceiling height to put under all {len(rooms)} room names:', text=last)
-        if not (ok and text.strip()): return
-        self._same_height = text = text.strip().upper()
+        dlg = QInputDialog(self); dlg.setWindowTitle('Ceiling heights')
+        dlg.setLabelText('Measure it on the building section, then type it:')
+        dlg.setTextValue(getattr(self, '_same_height', ''))          # what you typed last time (same plan, same house)
+        from PySide6.QtWidgets import QLineEdit
+        le = dlg.findChild(QLineEdit)
+        if le is not None: le.setPlaceholderText('e.g. APPROX. 10\'-0" CLG.')
+        if dlg.exec() != QDialog.Accepted or not dlg.textValue().strip(): return
+        self._same_height = text = dlg.textValue().strip().upper()
         from types import SimpleNamespace
         found = [(text, *res.to_page(t.x, t.y), (t.lines[0], *res.to_page(t.x, t.y))) for t in rooms]
         self._add_heights(found, SimpleNamespace(label='what you typed'))

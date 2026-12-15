@@ -202,10 +202,83 @@ def _letters(paths, reg):
 def _read_heights(letters, oreg, rotation, turns):
     return snap_heights([dict(w, n=fix_reading(w['n'])) for w in ocr.read_words(letters, oreg, rotation, scale=3, turns=turns)])
 
-def find_heights(area_paths, region, sheets, progress=lambda m: None, min_score=0.45, inset=24.0):
+_PLANS = {}
+
+def _in_plan(page, plan, region, e, min_score=0.6):
+    """Where this option sits in the plan beside it on its own sheet (the same CAD, the same symbols): (ox, oy)
+    moving the option onto that spot, and the score; or None. The spot may stick out of the plan's box (a deck
+    off the back) but sits mostly in it."""
+    o, _ = sheet_look(page)
+    r = page.rect if page.rotation % 180 == 0 else page.mediabox
+    w, h = region[2] - region[0], region[3] - region[1]
+    px = lambda v, a: max(int((v - a) * 0.5), 0)        # past the far edge is fine: a slice stops there
+    x0, y0, x1, y1 = px(plan[0] - w, r.x0), px(plan[1] - h, r.y0), px(plan[2] + w, r.x0) + 1, px(plan[3] + h, r.y0) + 1
+    o = o[y0:y1, x0:x1].copy()
+    o[max(px(region[1], r.y0) - y0, 0):max(px(region[3], r.y0) + 1 - y0, 0),
+      max(px(region[0], r.x0) - x0, 0):max(px(region[2], r.x0) + 1 - x0, 0)] = 0        # not the option itself
+    s, loc = _match(o, e)
+    if s < min_score: return None
+    ox, oy = r.x0 + (x0 + loc[0]) / 0.5 - region[0], r.y0 + (y0 + loc[1]) / 0.5 - region[1]
+    iw = min(region[2] + ox, plan[2]) - max(region[0] + ox, plan[0]); ih = min(region[3] + oy, plan[3]) - max(region[1] + oy, plan[1])
+    if iw <= 0 or ih <= 0 or iw * ih < 0.5 * w * h: return None        # another option beside the plan, not in it
+    return (ox, oy), s
+
+def _plan_match(page, plan, sheets, progress, min_score, inset):
+    """The plan's own match to the floor plan (kept: every option beside it asks again)."""
+    k = (page.parent.name, page.number, tuple(plan), tuple(id(pg) for _, pg in sheets))
+    if k not in _PLANS:
+        from .vec import in_region
+        _PLANS[k] = _find_direct([p for p in page.get_drawings() if in_region(p, plan)], tuple(plan), sheets, progress, min_score, inset)
+    return _PLANS[k]
+
+def _option_heights(area_paths, page, plans, region, sheets, progress, min_score, inset):
+    """An option is a small piece of a floor: alone it matches many places (often another floor's), and the floor
+    plan's own drawing of the option seldom carries a height (that's on the plan). So it's found in the plan drawn
+    beside it on its own sheet, that plan is matched to the floor plan as a whole, and the heights are carried
+    over to the option. Not found in the plan (a deck the plan doesn't draw): it's looked for on that floor plan
+    only. Returns as find_heights, or None when there's no plan to go by."""
+    plans = [tuple(p) for p in plans if not (p[0] <= region[0] and p[1] <= region[1] and p[2] >= region[2] and p[3] >= region[3])]
+    mine = _strokes(area_paths)
+    if not plans or len(mine) < 5: return None
+    e = _blurred(mine, region, 0.5)
+    spots = sorted(((got, plan) for plan in plans for got in [_in_plan(page, plan, region, e)] if got), key=lambda g: -g[0][1])
+    for ((ox, oy), _), plan in spots:
+        m = _plan_match(page, plan, sheets, progress, min_score, inset)
+        if m is None: continue
+        key, words, (dx, dy), s = m
+        dx, dy = dx - ox, dy - oy           # the floor plan onto the option
+        hs = [w for w in words if is_height(w['n'].upper())]
+        if not any(region[0] + inset <= w['cx'] + dx <= region[2] - inset and region[1] + inset <= w['cy'] + dy <= region[3] - inset for w in hs):
+            # the option shows only part of its room (a fireplace, a door): the height printed just past its edge is its room's
+            g = 60.0
+            cx, cy = (region[0] + region[2]) / 2, (region[1] + region[3]) / 2
+            near = [w for w in hs if region[0] - g <= w['cx'] + dx <= region[2] + g and region[1] - g <= w['cy'] + dy <= region[3] + g]
+            if near:
+                w = min(near, key=lambda w: math.hypot(w['cx'] + dx - cx, w['cy'] + dy - cy))
+                k = inset + 6
+                words = words + [dict(w, cx=min(max(w['cx'] + dx, region[0] + k), region[2] - k) - dx,
+                                      cy=min(max(w['cy'] + dy, region[1] + k), region[3] - k) - dy, near=True)]
+            else:       # none on the plan there: the floor plan's own drawing of the option may print one (a wet bar)
+                got = _find_direct(area_paths, region, [sp for sp in sheets if sp[0] == key], progress, min_score, inset)
+                if got is not None: return got
+        return key, words, (dx, dy), s
+    for plan in plans:          # not in the plan: on that plan's floor plan only, never another floor's
+        m = _plan_match(page, plan, sheets, progress, min_score, inset)
+        if m is None: continue
+        got = _find_direct(area_paths, region, [sp for sp in sheets if sp[0] == m[0]], progress, min_score, inset)
+        return got or (m[0], [], (0.0, 0.0), 0.0)
+    return None
+
+def find_heights(area_paths, region, sheets, progress=lambda m: None, min_score=0.45, inset=24.0, page=None, plans=()):
     """Look through the other sheets for the one whose drawing matches this area and that has ceiling heights
     there. sheets: [(key, page)]. Returns (key, words, (dx, dy), score) or None. dx, dy move that sheet onto
-    this one."""
+    this one. An option: page is its own sheet and plans the boxes of the plans on it (see _option_heights)."""
+    if page is not None and plans:
+        got = _option_heights(area_paths, page, plans, region, sheets, progress, min_score, inset)
+        if got is not None: return got
+    return _find_direct(area_paths, region, sheets, progress, min_score, inset)
+
+def _find_direct(area_paths, region, sheets, progress=lambda m: None, min_score=0.45, inset=24.0):
     mine = _strokes(area_paths)
     if len(mine) < 5: return None
     e = _blurred(mine, region, 0.5)

@@ -2995,9 +2995,14 @@ class MainWindow(QMainWindow):
         from planclean import heights
         from planclean.vec import in_region
         page, reg = self.sheet.page, tuple(self.region)
+        plans = []      # an option is found in the plan beside it on its sheet, and gets that plan's heights
+        if self._area_type() == 'Option' or is_option(self.result):
+            plans = [tuple(it.region) for it in (self.plan.items if getattr(self, 'plan', None) else [])
+                     if it.area_type == 'Electrical plan' and it.file == self.sheet.path and it.kind == self.sheet.kind
+                     and it.page == getattr(self.sheet, 'index', 0)]
         def work(prog):
             mine = [p for p in page.get_drawings() if in_region(p, reg)]
-            return heights.find_heights(mine, reg, [(k, sh.page) for k, sh in enumerate(others)], prog)
+            return heights.find_heights(mine, reg, [(k, sh.page) for k, sh in enumerate(others)], prog, page=page, plans=plans)
         def done(r):
             if r is None:
                 b = QMessageBox.question(self, 'Ceiling heights',
@@ -3007,12 +3012,17 @@ class MainWindow(QMainWindow):
                 if b == QMessageBox.Yes: self._heights_pick(others)
                 return
             k, words, off, _ = r; sh = others[k]
+            near = any(w.get('near') for w in words)
             x0, y0, x1, y1 = reg; m = 24.0      # a height near the edge of the box belongs to a room cut off by it
             res = self.result
             # by the walls only: each height lands where it sits on the floor plan (under the room name when there's one right there)
             found = [f for f in heights.transfer(words, [], self.profile.room_names if self.profile else {}, off)
                      if x0 + m <= f[1] <= x1 - m and y0 + m <= f[2] <= y1 - m]
+            before = len(res.texts)
             self._add_heights(found, sh, exact=True)
+            if near and len(res.texts) > before:     # the option shows only part of its room: its room's height, from just past its edge
+                res.texts[before].review = res.texts[before].review or f'Ceiling height for this option is its room\'s on {sh.label}: check it'
+                self.fill_review()
         run_in_thread(self, work, done, 'Looking for the ceiling heights…')
 
     def _heights_pick(self, others):

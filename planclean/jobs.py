@@ -83,6 +83,8 @@ def _clean_pdf_worker(pdf_path, page_index, region, profile, q, mode='auto'):
     """mode: 'auto' (an elevation or a blank floor plan is recognised by its title), 'plan', 'blank', 'blank?' (titled a
     floor plan: blank unless switches, outlets and lights are on it) or 'elevation'."""
     try:
+        from planclean import ocr
+        ocr.warm()                               # the text reader loads while the sheet is opened and looked over
         import pymupdf
         from planclean.engine import clean_pdf
         from planclean import elevation

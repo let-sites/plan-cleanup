@@ -32,7 +32,10 @@
   "Plans: switches on angled walls (like by a fireplace) are found, dashed outlets under the sink are found, and a fan's second switch wire reaches it.",
   "Elevations: American Legend's plate and floor lines between views, revision clouds around stone and windows, and a few stray leaders and labels now come off.",
   "Elevations: more of American Legend's level lines (along the deck, by their labels) and a dimension inside a revision cloud now come off.",
-  "A little faster: the text reader now loads while the sheet is being opened, instead of after."
+  "A little faster: the text reader now loads while the sheet is being opened, instead of after.",
+  "Sheets and Cleaned Up Plans are grouped by elevation when a plan has more than one, and each group folds away with its arrow.",
+  "Export DWGs warns you when a plan or option is missing its room names or ceiling heights.",
+  "The CHECK list in the DWG is bigger, and each part of the drawing (plans, options) has its own list right beside it."
  ],
  "everything": [
   "Koelbel is live: their plans (printed small, with grey walls) clean like any other builder.",

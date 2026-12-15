@@ -3003,16 +3003,21 @@ class MainWindow(QMainWindow):
         from planclean import heights
         from planclean.vec import in_region
         page, reg = self.sheet.page, tuple(self.region)
-        plans = []      # an option is found in the plan beside it on its sheet, and gets that plan's heights
-        if self._area_type() == 'Option' or is_option(self.result):
+        plans = None    # an option is found in the plan beside it on its sheet, and gets that plan's heights
+        option = self._area_type() == 'Option' or is_option(self.result)
+        if option:      # [] when that plan isn't saved yet: found on the sheet instead
+            same = lambda f: os.path.normcase(os.path.abspath(f or '')) == os.path.normcase(os.path.abspath(self.sheet.path or ''))
             plans = [tuple(it.region) for it in (self.plan.items if getattr(self, 'plan', None) else [])
-                     if it.area_type == 'Electrical plan' and it.file == self.sheet.path and it.kind == self.sheet.kind
-                     and it.page == getattr(self.sheet, 'index', 0)]
+                     if it.area_type == 'Electrical plan' and same(it.file) and it.kind == self.sheet.kind
+                     and it.page == getattr(self.sheet, 'index', 0) and tuple(it.region) != reg]
         def work(prog):
             mine = [p for p in page.get_drawings() if in_region(p, reg)]
             return heights.find_heights(mine, reg, [(k, sh.page) for k, sh in enumerate(others)], prog, page=page, plans=plans)
         def done(r):
             if r is None:
+                if option:      # an option has no room names of its own to measure a section's height under
+                    QMessageBox.information(self, 'Ceiling heights', 'Couldn\'t find this option on the floor plans. '
+                                            'Use Add Note to type its ceiling height in.'); return
                 self._heights_from_section(others)    # none on the plans (Koelbel): measured off the building section
                 return
             k, words, off, _ = r; sh = others[k]

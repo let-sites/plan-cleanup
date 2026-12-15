@@ -55,8 +55,8 @@ def _trash_icon():
 from .sources import PdfSheet, DwgSheet, PX_PER_PT
 from .start import StartDialog, _big, DropOverlay, _plan_url, _plan_urls, BuilderSettingsDialog, OpenPlanDialog, BuildersPage, edit_builder_settings
 THUMB_W = 200
-AREA_TYPES = ['Electrical plan', 'Option', 'Exterior elevation', 'Interior elevation']
-is_elev = lambda t: 'elevation' in t
+AREA_TYPES = ['Electrical plan', 'Option', 'Exterior elevation', 'Interior elevation', 'Building section']
+is_elev = lambda t: 'elevation' in t or 'section' in t      # a section is cleaned and exported like an elevation
 
 def area_name(it, elev=True):
     """How an area is named in the In this plan list and on its green box: Pg. 46 - Main, Pg. 46 - Option,
@@ -2250,7 +2250,11 @@ class MainWindow(QMainWindow):
         self.add_btn.setText('Update in Plan' if self.editing is not None else 'Add to Plan')
         elev = res.stats.get('kind') == 'elevation'
         if self.editing is not None and self.plan and is_elev(self.plan.items[self.editing].area_type) == elev: guess = self.plan.items[self.editing].area_type
-        elif elev: guess = 'Interior elevation' if is_elev(self.area_type.currentText()) and 'Interior' in self.area_type.currentText() else 'Exterior elevation'
+        elif elev:
+            cur = self.area_type.currentText()
+            title = ' '.join(' '.join(t.lines) for t in res.texts if t.kind == 'title').upper()
+            guess = ('Building section' if 'SECTION' in title or cur == 'Building section' else
+                     'Interior elevation' if is_elev(cur) and 'Interior' in cur else 'Exterior elevation')
         else: guess = 'Option' if (getattr(self, '_want_option', False) or is_option(res)) else 'Electrical plan'
         if guess == 'Electrical plan' and res.stats.get('blank'): guess = 'Blank plan'     # same place on the template
         if self.area_type.findText(guess) >= 0: self.area_type.setCurrentText(guess)

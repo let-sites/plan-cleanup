@@ -72,6 +72,7 @@
   "Elevations: American Legend's plate and floor lines between views, revision clouds around stone and windows, and a few stray leaders and labels now come off.",
   "Elevations: more of American Legend's level lines (along the deck, by their labels) and a dimension inside a revision cloud now come off.",
   "A little faster: the text reader now loads while the sheet is being opened, instead of after.",
-  "Ceiling Heights: when a builder's plans show no heights (Koelbel), it measures each floor's ceiling on the building section and puts it under every room name, marked APPROX. and in Review."
+  "Ceiling Heights: when a builder's plans show no heights (Koelbel), it measures each floor's ceiling on the building section and puts it under every room name, marked APPROX. and in Review.",
+  "New area type: Building section (cleaned and exported like an elevation)."
  ]
 }

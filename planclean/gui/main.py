@@ -3005,11 +3005,15 @@ class MainWindow(QMainWindow):
             return heights.find_heights(mine, reg, [(k, sh.page) for k, sh in enumerate(others)], prog, page=page, plans=plans)
         def done(r):
             if r is None:
-                b = QMessageBox.question(self, 'Ceiling heights',
+                box = QMessageBox(QMessageBox.Question, 'Ceiling heights',
                     'Couldn\'t find ceiling heights for this area on the other sheets in this plan. (Porches and patios often don\'t have one.)\n\n'
-                    'If the floor plan isn\'t in this plan yet, add it (File ▸ Add files to this plan…) and try again.\n\n'
-                    'Pick the sheet yourself instead? (It lines them up by the room names.)', QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-                if b == QMessageBox.Yes: self._heights_pick(others)
+                    'If the floor plan isn\'t in this plan yet, add it (File ▸ Add files to this plan…) and try again. '
+                    'Some builders show no heights on their plans at all (Koelbel): put the same one in every room instead.',
+                    QMessageBox.Cancel, self)
+                pick = box.addButton('Pick the Sheet…', QMessageBox.ActionRole)
+                same = box.addButton('Same Height in Every Room…', QMessageBox.ActionRole); box.exec()
+                if box.clickedButton() is pick: self._heights_pick(others)
+                elif box.clickedButton() is same: self._heights_everywhere()
                 return
             k, words, off, _ = r; sh = others[k]
             near = any(w.get('near') for w in words)
@@ -3024,6 +3028,20 @@ class MainWindow(QMainWindow):
                 res.texts[before].review = res.texts[before].review or f'Ceiling height for this option is its room\'s on {sh.label}: check it'
                 self.fill_review()
         run_in_thread(self, work, done, 'Looking for the ceiling heights…')
+
+    def _heights_everywhere(self):
+        """One ceiling height under every room name (a builder whose plans show none: measured off the sections)."""
+        res = self.result
+        rooms = [t for t in res.texts if t.kind == 'room' and t.lines]
+        if not rooms:
+            QMessageBox.information(self, 'Ceiling heights', 'This plan has no room names to put them under. Add the room names first.'); return
+        last = getattr(self, '_same_height', 'APPROX. 10\'-0" CLG.')
+        text, ok = QInputDialog.getText(self, 'Ceiling heights', f'Ceiling height to put under all {len(rooms)} room names:', text=last)
+        if not (ok and text.strip()): return
+        self._same_height = text = text.strip().upper()
+        from types import SimpleNamespace
+        found = [(text, *res.to_page(t.x, t.y), (t.lines[0], *res.to_page(t.x, t.y))) for t in rooms]
+        self._add_heights(found, SimpleNamespace(label='what you typed'))
 
     def _heights_pick(self, others):
         """The old way: you say which sheet, and they're lined up by the room names both sheets share."""

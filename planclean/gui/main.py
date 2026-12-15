@@ -3048,12 +3048,8 @@ class MainWindow(QMainWindow):
             return sections.find(pages, K, prog)
         def done(r):
             if r is None:
-                b = QMessageBox.question(self, 'Ceiling heights', 'Couldn\'t find ceiling heights for this area. (Porches and patios often don\'t have one.)\n\n'
-                                         'Pick the floor plan sheet yourself? (It lines them up by the room names.)\n\n'
-                                         'If the plans show no heights, add the sheet with the building section and try again.',
-                                         QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-                if b == QMessageBox.Yes: self._heights_pick(others)
-                return
+                QMessageBox.information(self, 'Ceiling heights', 'Couldn\'t find ceiling heights for this area. (Porches and patios often don\'t have one.)\n\n'
+                                        'If the plans show no heights, add the sheet with the building section and try again.'); return
             k, stories = r; sh = others[k]
             heights = {m: sections.as_height(c) for m, c in stories}
             text = heights.get(n)

@@ -3005,13 +3005,7 @@ class MainWindow(QMainWindow):
             return heights.find_heights(mine, reg, [(k, sh.page) for k, sh in enumerate(others)], prog, page=page, plans=plans)
         def done(r):
             if r is None:
-                box = QMessageBox(QMessageBox.Question, 'Ceiling heights',
-                    'No ceiling heights found on the other sheets.',
-                    QMessageBox.Cancel, self)
-                pick = box.addButton('Pick the Sheet…', QMessageBox.ActionRole)
-                same = box.addButton('Type One for Every Room…', QMessageBox.ActionRole); box.exec()
-                if box.clickedButton() is pick: self._heights_pick(others)
-                elif box.clickedButton() is same: self._heights_everywhere()
+                self._heights_everywhere()        # none on the plans (Koelbel): one height, measured on the section, in every room
                 return
             k, words, off, _ = r; sh = others[k]
             near = any(w.get('near') for w in words)
@@ -3034,7 +3028,7 @@ class MainWindow(QMainWindow):
         if not rooms:
             QMessageBox.information(self, 'Ceiling heights', 'This plan has no room names to put them under. Add the room names first.'); return
         dlg = QInputDialog(self); dlg.setWindowTitle('Ceiling heights')
-        dlg.setLabelText('Measure it on the building section, then type it:')
+        dlg.setLabelText('No ceiling heights found on the other sheets.\nMeasure one on the building section to put in every room:')
         dlg.setTextValue(getattr(self, '_same_height', ''))          # what you typed last time (same plan, same house)
         from PySide6.QtWidgets import QLineEdit
         le = dlg.findChild(QLineEdit)

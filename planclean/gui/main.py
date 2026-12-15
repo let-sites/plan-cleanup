@@ -165,7 +165,9 @@ def run_in_thread(parent, fn, on_done, title):
         except Exception: pass
         dlg.close(); th.quit(); return g
     def fin(res):
-        if not shut(): on_done(res)
+        if shut(): return
+        try: on_done(res)
+        except Exception: QMessageBox.critical(parent, 'Something went wrong', traceback.format_exc()[-2000:])   # never fail silently
     def err(msg):
         if not shut(): QMessageBox.critical(parent, 'Something went wrong', msg[-2000:])
     # A plain function connected to a signal runs on the thread that sends it, here the worker. Closing the
@@ -3036,7 +3038,7 @@ class MainWindow(QMainWindow):
         K = self._pdf_clean_args()[0].inches_per_pt
         srcs = [(sh.doc.name, sh.index) for sh in others]
         title = ' '.join(' '.join(t.lines) for t in res.texts if t.kind == 'title')
-        n = sections.story_number(title) or {'Main': 1, 'Upper': 2}.get(self.level_cb.currentData() or '', 0)
+        n = sections.story_number(title)      # Main/Upper on the dropdown can't say which of 3 or 4 levels it is: asked instead
         def work(prog):
             import pymupdf
             docs = {}; pages = []
@@ -3049,16 +3051,19 @@ class MainWindow(QMainWindow):
                 QMessageBox.information(self, 'Ceiling heights', 'No ceiling heights found, and no building section to measure them on.\n\n'
                                         'Add the sheet with the building section to this plan (File ▸ Add files to this plan…) and try again.'); return
             k, stories = r; sh = others[k]
-            heights = {m: sections.as_height(c) for m, c, _ in stories}
+            heights = {m: sections.as_height(c) for m, c in stories}
             text = heights.get(n)
             if text is None and len(set(heights.values())) == 1: text = next(iter(heights.values()))
-            if text is None:
-                listed = '\n'.join(f'Level {m}: {h}' for m, h in heights.items())
-                QMessageBox.information(self, 'Ceiling heights', f'Measured on {sh.label}:\n\n{listed}\n\n'
-                                        'Couldn\'t tell which level this plan is (its title doesn\'t say), so nothing was added.'); return
+            if text is None:        # the title doesn't say (Koelbel's is drawn as lines): one click to pick the level
+                items = [f'Level {m}: {h}' for m, h in heights.items()]
+                last = getattr(self, '_section_level', None)
+                choice, ok = QInputDialog.getItem(self, 'Ceiling heights', f'Measured on {sh.label}. Which level is this plan?', items,
+                                                  items.index(last) if last in items else 0, False)
+                if not ok: return
+                self._section_level = choice; text = heights[list(heights)[items.index(choice)]]
             found = [(text, *res.to_page(t.x, t.y), (t.lines[0], *res.to_page(t.x, t.y))) for t in rooms]
             before = len(res.texts)
-            self._add_heights(found, SimpleNamespace(label=f'the building section on {sh.label}'))
+            self._add_heights(found, SimpleNamespace(label=f'the building section on {sh.label}'), each=True)
             for t in res.texts[before:]:
                 t.review = t.review or f'Ceiling height measured on the building section ({sh.label}): check it'
             self.fill_review()
@@ -3095,7 +3100,7 @@ class MainWindow(QMainWindow):
         found = [f for f in heights.transfer(words, rooms, names, off) if x0 <= f[1] <= x1 and y0 <= f[2] <= y1]
         self._add_heights(found, sh)
 
-    def _add_heights(self, found, sh, exact=False):
+    def _add_heights(self, found, sh, exact=False, each=False):
         """found: [(text, x, y, room or None)] in page points. exact: the sheets were lined up by the drawing,
         so a height with no room name can stay right where it was."""
         from planclean.heights import is_height
@@ -3136,7 +3141,7 @@ class MainWindow(QMainWindow):
         def already(text, x, y, rt):
             """The same height in the same room (nothing but open floor between them), already on this plan
             (or just put there: the floor plan often shows a room's height twice, and it can be read twice)."""
-            for t in res.texts:
+            for t in (before if each else res.texts):     # each: one per room, even in rooms open to each other
                 n = ' '.join(t.lines)
                 if t.kind != 'note' or not is_height(n.upper()) or value(n) != value(text): continue
                 px, py = res.to_page(t.x, t.y)

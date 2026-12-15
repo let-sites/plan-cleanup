@@ -95,6 +95,30 @@ def align(fp, plan, reach=4.0, step=0.25):
     return float(best[2]), float(best[3])
 
 
+def _chain(polys, tol=0.05):
+    """Join pieces that meet end to end (and nothing else meets there) into one line: some plans draw a
+    curve (a tub's end) as dozens of short strokes, and each alone looks like a bit of lettering."""
+    key = lambda q: (round(q[0] / tol), round(q[1] / tol))
+    ends = defaultdict(list)
+    for i, p in enumerate(polys):
+        ends[key(p[0])].append(i); ends[key(p[-1])].append(i)
+    used = [False] * len(polys); out = []
+    for i, p in enumerate(polys):
+        if used[i]: continue
+        used[i] = True; line = list(p)
+        for fwd in (True, False):
+            while True:
+                k = key(line[-1] if fwd else line[0])
+                js = [j for j in ends[k] if not used[j]]
+                if len(ends[k]) != 2 or len(js) != 1: break
+                j = js[0]; used[j] = True; q = list(polys[j])
+                if key(q[0]) != k: q.reverse()
+                if fwd: line += q[1:]
+                else: line = q[::-1][:-1] + line
+        out.append(line)
+    return out
+
+
 def fixture_lines(fp, plan, debug=None):
     """fp: the floor plan cleaned as a blank plan, its box moved so it lines up with plan (the electrical one).
     Returns the polylines (plan's units) of the fixtures plan doesn't have."""
@@ -134,8 +158,9 @@ def fixture_lines(fp, plan, debug=None):
         return sum(1 for x, y in d if not near(x, y)) >= 0.7 * len(d)                   # not on the plan already
     kept_lines = [pts for role, pts, f in fp.lines if role not in ('wall', 'poche', 'wiring')]
     tier_a = [p for p in kept_lines if usable(p)]
-    orig = [p for p in getattr(fp, 'original', []) or [] if len(p) >= 2]
-    tiny = [p for p in orig if max(size(p)) < 7]                    # the floor plan's lettering
+    raw = [p for p in getattr(fp, 'original', []) or [] if len(p) >= 2]
+    tiny = [p for p in raw if max(size(p)) < 7]                     # the floor plan's lettering
+    orig = _chain(raw)
     tier_b = [p for p in orig if usable(p, small_ok=False)]
     # what's left of the notation in it: a tag's circle or a name's box (letters inside), a dimension line
     # (loose at both ends, past its extension lines)
@@ -149,13 +174,17 @@ def fixture_lines(fp, plan, debug=None):
     names = [(t.x, t.y) for t in getattr(fp, 'texts', []) if t.kind == 'room']
     def small_arc(p):          # a piece of a tag's circle
         if len(p) < 3: return False
-        a, b, c = p[0], p[len(p) // 2], p[-1]
+        a, b, c = p[0], p[len(p) // 3], p[2 * len(p) // 3]        # (a whole circle, too: it starts and ends at one spot)
         d = 2 * (a[0] * (b[1] - c[1]) + b[0] * (c[1] - a[1]) + c[0] * (a[1] - b[1]))
         if abs(d) < 1e-9: return False
         ux = ((a[0] ** 2 + a[1] ** 2) * (b[1] - c[1]) + (b[0] ** 2 + b[1] ** 2) * (c[1] - a[1]) + (c[0] ** 2 + c[1] ** 2) * (a[1] - b[1])) / d
         uy = ((a[0] ** 2 + a[1] ** 2) * (c[0] - b[0]) + (b[0] ** 2 + b[1] ** 2) * (a[0] - c[0]) + (c[0] ** 2 + c[1] ** 2) * (b[0] - a[0])) / d
         rs = [math.hypot(x - ux, y - uy) for x, y in p]; r = sum(rs) / len(rs)
-        return r <= 10 and max(rs) - min(rs) < 0.1 * r
+        return (ux, uy, r) if r <= 10 and max(rs) - min(rs) < 0.1 * r else False
+    def tag_circle(p):         # a tag's circle with its letters inside (the cleaned floor plan can keep those)
+        c = small_arc(p)
+        return bool(c) and sum(1 for t in tiny if all(math.hypot(x - c[0], y - c[1]) < c[2] for x, y in t)) > 2
+    tier_a = [p for p in tier_a if not tag_circle(p)]
     def notation(k, p):
         w, h = size(p)
         if small_arc(p): return True

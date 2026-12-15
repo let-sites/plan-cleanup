@@ -1507,7 +1507,25 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
     for n, p in enumerate(poche):         # (each fill numbered: its rings go together, a hole in it stays a hole)
         for q in contours(p): res.lines.append(('poche', [tx(*v) for v in q], n + 1))
     # what the builder had that is not in the result as-is (for the 'show what was removed' view)
-    res.original = [[tx(*v) for v in q] for k, p in enumerate(pl) if k not in kept_verbatim for q in polylines(p)]
+    # (not a white mask: a fill with no outline that hides what's under it, like the box behind a tub, never shows on paper)
+    _ink = {}
+    def mask(p):
+        if p.get('type') != 'f' or p.get('fill') is None or min(p['fill']) < 0.95 or page.rotation: return False
+        if 'im' not in _ink:              # the sheet as printed, to see whether its edges show
+            import pymupdf as _pm
+            _ink['z'] = 4.0; _ink['o'] = (region[0], region[1])
+            pix = page.get_pixmap(clip=_pm.Rect(*region), matrix=_pm.Matrix(4, 4), colorspace=_pm.csGRAY, alpha=False)
+            _ink['im'] = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.stride)[:, :pix.width]
+        im, z, (ox, oy) = _ink['im'], _ink['z'], _ink['o']; r = p['rect']
+        pts = [(r.x0 + (r.x1 - r.x0) * t / 20, y) for t in range(21) for y in (r.y0, r.y1)] + \
+              [(x, r.y0 + (r.y1 - r.y0) * t / 20) for t in range(21) for x in (r.x0, r.x1)]
+        dark = 0
+        for x, y in pts:
+            i, j = int((y - oy) * z), int((x - ox) * z)
+            win = im[max(i - 2, 0):i + 3, max(j - 2, 0):j + 3]
+            dark += bool(win.size) and int(win.min()) < 128
+        return dark < 0.5 * len(pts)      # its edges don't show: it only hides what's under it
+    res.original = [[tx(*v) for v in q] for k, p in enumerate(pl) if k not in kept_verbatim and not mask(p) for q in polylines(p)]
 
     # 5b. wiring: join the builder's dashes back together and redraw each wire as one clean
     #     arc (or line) that runs from the centre of one symbol to the centre of the other

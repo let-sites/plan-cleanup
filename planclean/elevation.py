@@ -50,6 +50,12 @@ def _inside_frac(r, b):
     return max(iw, 1e-6) * max(ih, 1e-6) / a
 
 
+def _seg_dist(p, a, b):
+    dx, dy = b[0] - a[0], b[1] - a[1]; L = dx * dx + dy * dy
+    t = 0 if L == 0 else max(0, min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L))
+    return math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy)
+
+
 def _near(pt, b, d):
     return b[0] - d <= pt[0] <= b[2] + d and b[1] - d <= pt[1] <= b[3] + d
 
@@ -311,14 +317,17 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
     def in_note_of(i, p):
         r = rects[i]
         return any(_inside_frac(r, b) > 0.6 and not (hatch(p) and note_pen.get(id(b)) != pen_key(p)) for b in drop_g.near(r))
-    note_gone = set()
+    note_gone = set(); out_letters = []     # (little strokes off past the building's sides: a note's letters the reader may not have got)
     for i, p in enumerate(pl):
         if pen_key(p) == opk: continue
         r = rects[i]; size = max(r[2] - r[0], r[3] - r[1])
         if i in below: continue                                                   # under the building: the title and scale, kept as drawn
         long_bar = is_filled(p) and (r[2] - r[0]) > 0.3 * (X1 - X0)            # the ground line
         # 1. everything to the left or right of the building: dimensions, notes, leaders, level lines
-        if not long_bar and i not in attached and (r[2] <= X0 + 1.5 or r[0] >= X1 - 1.5): gone.add(i); continue
+        if not long_bar and i not in attached and (r[2] <= X0 + 1.5 or r[0] >= X1 - 1.5):
+            gone.add(i)
+            if size < 12 and not is_filled(p) and not hatch(p): out_letters.append(r)
+            continue
         # 2. the letters of a note
         if in_note_of(i, p): gone.add(i); note_gone.add(i); continue
         # 3. pitch marks: small shapes next to the 5 / 12 / PITCH numbers
@@ -331,6 +340,18 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
         r = rects[i]; size = max(r[2] - r[0], r[3] - r[1])
         if any(_inside_frac(r, m) > 0.6 for m in masks): gone.add(i); note_gone.add(i); continue
         if size < 32 and any(_inside_frac(r, _grow(m, 18)) > 0.9 for m in masks): gone.add(i); note_gone.add(i)
+    # a word lettered on its own white patch (American Legend's FLOORLINE over a stair rail) that the reader
+    # didn't get: a long low patch with a row of little strokes in one pen drawn on top of it, and nothing bigger
+    for i, p in enumerate(pl):
+        if i in gone or i in below or not is_filled(p) or pen_key(p) != 'fill #ffffff': continue
+        r = rects[i]; w, h = r[2] - r[0], r[3] - r[1]
+        if not (4 <= h <= 14 and 2.5 * h <= w <= 120): continue
+        on = [k for k in range(i + 1, len(pl)) if _inside_frac(rects[k], _grow(r, 0.5)) > 0.8]
+        if len(on) < 5 or any(k in below or pen_key(pl[k]) == opk or is_filled(pl[k])
+                              or max(rects[k][2] - rects[k][0], rects[k][3] - rects[k][1]) >= 10 for k in on): continue
+        if len({pen_key(pl[k]) for k in on}) != 1: continue
+        if max(rects[k][2] for k in on) - min(rects[k][0] for k in on) < 0.6 * w: continue      # a row along it, not a mark in it
+        gone.add(i); gone.update(on); note_gone.update(on)
     # revision marks: clouds, and the numbered triangles (deltas) whose number was just taken off
     from .marks import revision_clouds
     gone |= {i for i in revision_clouds(pl) if i not in below}
@@ -339,7 +360,11 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
         it = p['items']; r = rects[i]; size = max(r[2] - r[0], r[3] - r[1])
         if len(it) != 3 or any(t[0] != 'l' for t in it) or not 12 <= size <= 64: continue
         if abs(it[0][1].x - it[-1][2].x) > 0.5 or abs(it[0][1].y - it[-1][2].y) > 0.5: continue      # closed
-        if any(_inside_frac(b, r) > 0.6 for b in drop_g.near(r)): gone.add(i); continue
+        if any(_inside_frac(b, r) > 0.6 for b in drop_g.near(r)):
+            # and the rest of its number, in its own pen (the 1 of a 19 read as only 9)
+            gone.add(i); gone.update(k for k in range(len(pl)) if k != i and k not in below and pen_key(pl[k]) == pen_key(p)
+                                    and max(rects[k][2] - rects[k][0], rects[k][3] - rects[k][1]) < 16 and _inside_frac(rects[k], r) > 0.9)
+            continue
         # a delta whose number the reader didn't get: about as tall as wide, its sides about equal, and nothing
         # inside but a few little strokes in its own pen (the number)
         if not 20 <= size <= 64: continue
@@ -388,13 +413,15 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
             dx, dy = abs(b.x - a.x), abs(b.y - a.y)
             if dx > 1 and dy > 1 and 0.09 < dy / dx < 11: return True
         return False
-    leader = set()
+    leader = set(); out_g = _Grid(out_letters)
     for i, p in enumerate(pl):
         if i in gone or i in below or pen_key(p) == opk or is_filled(p): continue
         if len(p['items']) > 4 or any(it[0] != 'l' for it in p['items']): continue
         if hatch(p) and max(rects[i][2] - rects[i][0], rects[i][3] - rects[i][1]) < 6: continue    # a stone's hatch stroke at a note's edge, not a leader
         e = ends[i]
-        at_note = [pt for pt in e if at_a_note(pt)]
+        # (or at lettering off past the building's sides that the reader didn't get: TRIM ——> on American Legend)
+        at_note = [pt for pt in e if at_a_note(pt) or (not X0 - 2 <= pt[0] <= X1 + 2 and
+                                                       any(_near(pt, q, 3) for q in out_g.near((pt[0] - 3, pt[1] - 3, pt[0] + 3, pt[1] + 3))))]
         if not at_note: continue
         far = [pt for pt in e if pt not in at_note]
         if slanted(p) or any(_near(pt, h, 2.5) for pt in far for h in heads): gone.add(i); leader.add(i)
@@ -496,29 +523,54 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
     # 7. level lines: a row of fine dashes along a level's label (PLATELINE, FLOORLINE) that was taken off, its
     #    dashes out past the walls (American Legend: each dash its own stroke, so none runs out past the house).
     #    The basement's are its foundation, drawn the same way: they stay.
-    lv = [b for t, b in drop_w if re.search(r'PLATE|FLOOR|LEVEL|TELINE|ORLINE', t) and 'BASE' not in t]   # (cut by the box: 'TELINE')
+    lv = [b for t, b in drop_w if re.search(r'PLATE|FLOOR|LEVEL', t) and 'BASE' not in t]
+    # a label the box cuts ('TELINE', 'OORLINE') marks a row only with a long dash in it: by a stone's hatch at the
+    # sheet's edge its little strokes line up too
+    lv_cut = [b for t, b in drop_w if re.search(r'TELINE|ORLINE', t) and not re.search(r'PLATE|FLOOR|LEVEL|BASE', t)]
+    lv = lv + lv_cut
     if lv:
         rows = defaultdict(list); taken = defaultdict(list)     # (the row's dashes past the walls, already off, still count)
         for i, p in enumerate(pl):
             if i in below or pen_key(p) == opk or i in attached or straight(p) != 'h' or (p.get('width') or 0) >= 0.15: continue
             r = rects[i]
             if 2 <= r[2] - r[0] <= 80: (taken if i in gone else rows)[round((r[1] + r[3]) / 2)].append(i)
+        segs_g = None
+        def loose(i, row):
+            nonlocal segs_g
+            if segs_g is None:                    # the strokes that stay, piece by piece
+                segs_g = defaultdict(list)
+                for k, q in enumerate(pl):
+                    if k in gone: continue
+                    for poly in polylines(q):
+                        vs = [tuple(pymupdf.Point(*v) * M) for v in poly]
+                        for a, b in zip(vs, vs[1:] or vs):
+                            for cx in range(int(min(a[0], b[0]) // 24), int(max(a[0], b[0]) // 24) + 1):
+                                for cy in range(int(min(a[1], b[1]) // 24), int(max(a[1], b[1]) // 24) + 1):
+                                    segs_g[(cx, cy)].append((k, a, b))
+            for pt in ends[i]:
+                for k, a, b in segs_g.get((int(pt[0] // 24), int(pt[1] // 24)), ()):
+                    if k == i or k in row or abs(a[1] - b[1]) < 0.5: continue     # (a dash lying along a level eave or wall line)
+                    if _seg_dist(pt, a, b) <= 0.75: return False
+            return True
         for y, ids in rows.items():
             ids = ids + [i for i in rows.get(y - 1, []) + rows.get(y + 1, []) if i not in ids]
             if len(ids) < 2: continue
             # a row drawn a little heavier (American Legend: 0.12) is a level line only with its long dashes (a
             # stone's hatch is short strokes of that pen)
+            # and only dashes whose two ends touch nothing (a garage door's panel edges and trim, drawn with that
+            # pen and lined up with a FLOORLINE, end on the drawing's other lines)
             if any((pl[i].get('width') or 0) >= 0.1 for i in ids):
+                heavy = [i for i in ids if (pl[i].get('width') or 0) >= 0.1 and loose(i, ids)]
                 ids = [i for i in ids if (pl[i].get('width') or 0) < 0.1] + \
-                      ([i for i in ids if (pl[i].get('width') or 0) >= 0.1]
-                       if any(rects[i][2] - rects[i][0] >= 30 for i in ids if (pl[i].get('width') or 0) >= 0.1) else [])
+                      (heavy if any(rects[i][2] - rects[i][0] >= 30 for i in heavy) else [])
                 if len(ids) < 2: continue
             xa = min(rects[i][0] for i in ids); xb = max(rects[i][2] for i in ids)
             for i in sorted(taken.get(y, []) + taken.get(y - 1, []) + taken.get(y + 1, []), key=lambda i: rects[i][0]):
                 if xb < rects[i][0] <= xb + 20: xb = rects[i][2]        # the row carries on, dash by dash, to its label
             for i in sorted(taken.get(y, []) + taken.get(y - 1, []) + taken.get(y + 1, []), key=lambda i: -rects[i][2]):
                 if xa - 20 <= rects[i][2] < xa: xa = rects[i][0]
-            if any(abs(y - (b[1] + b[3]) / 2) < 12 and xa - 40 <= b[2] and b[0] <= xb + 40 for b in lv):
+            near = [b for b in lv if abs(y - (b[1] + b[3]) / 2) < 12 and xa - 40 <= b[2] and b[0] <= xb + 40]
+            if near and (any(b not in lv_cut for b in near) or any(rects[i][2] - rects[i][0] >= 30 for i in ids)):
                 gone.update(ids)
     # a note's frame (NOTE: ... in a box): a closed box round a taken-off note, with nothing left inside it
     for i, p in enumerate(pl):

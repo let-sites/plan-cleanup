@@ -3277,18 +3277,28 @@ class MainWindow(QMainWindow):
                         except Exception: pass
                         dlg.close()
                         if kind == 'failed': QMessageBox.critical(self, 'Something went wrong', str(payload)[-2000:]); return
-                        self._add_fixtures(fixtures.fixture_lines(payload, self.result), sh); return
+                        import copy as _c
+                        mine = _c.copy(self.result); mine.lines = [l for l in self.result.lines if not self._is_fixture(l)]   # (the last Fixtures' don't count as already there)
+                        self._add_fixtures(fixtures.fixture_lines(payload, mine), sh); return
             def cancel():
                 timer.stop(); job.cancel(); self.statusBar().showMessage('Cancelled.', 4000)
             dlg.canceled.connect(cancel)
             timer.timeout.connect(tick); job.start(); timer.start(200)
         run_in_thread(self, work, found, 'Looking for the floor plan…')
 
+    def _is_fixture(self, l):
+        keys = self.result.stats.get('fixtures') or ()
+        return l[0] == 'opening' and len(l[1]) >= 2 and (round(l[1][0][0], 2), round(l[1][0][1], 2), round(l[1][-1][0], 2), round(l[1][-1][1], 2)) in keys
+
     def _add_fixtures(self, lines, sh):
         if not lines:
             QMessageBox.information(self, 'Fixtures', f'Found the floor plan on {sh.label}, but it has no fixtures here that this plan doesn\'t.'); return
         self._snap()
+        if self.result.stats.get('fixtures'):        # Fixtures again: these replace the ones it put here before
+            keep = [l for l in self.result.lines if not self._is_fixture(l)]
+            self.result.lines = keep
         self.result.lines += [('opening', p, False) for p in lines]
+        self.result.stats['fixtures'] = {(round(p[0][0], 2), round(p[0][1], 2), round(p[-1][0], 2), round(p[-1][1], 2)) for p in lines}
         self.draw_result(); self.fill_review()
         QMessageBox.information(self, 'Fixtures', f'Added the toilets, sinks, counters, tubs, showers and stairs from {sh.label}, '
                                 'lined up by the walls.\n\n⌘Z undoes it.')

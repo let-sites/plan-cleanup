@@ -161,9 +161,10 @@ def sheet_look(page):
         r = page.rect if page.rotation % 180 == 0 else page.mediabox
         img = np.zeros((int(r.height * 0.5) + 1, int(r.width * 0.5) + 1), np.uint8)
         T = np.linspace(0, 1, 10)[:, None]
-        lines, fills = [], []
+        lines, fills, small = [], [], []
         for p in page.get_cdrawings():
             x0, y0, x1, y1 = p['rect']
+            if p['type'] not in ('f', 'fs') and max(x1 - x0, y1 - y0) < 30: small.append((x0, y0, x1, y1))     # drawn letters (_letter_count)
             if max(x1 - x0, y1 - y0) <= 12: continue
             pcs = []
             for it in p['items']:
@@ -185,15 +186,17 @@ def sheet_look(page):
         for f in fills: cv2.fillPoly(img, [f], 255, cv2.LINE_AA, shift=4)     # one by one: together, overlaps cancel out
         if lines: cv2.polylines(img, lines, False, 255, 1, cv2.LINE_AA, shift=4)
         _SHEETS[k] = (cv2.GaussianBlur(img.astype(np.float32), (0, 0), 1.5), ocr.typed_words(page_text(page), page.rotation))
+        _SMALL[k] = np.array(small, float).reshape(-1, 4)
     return _SHEETS[k]
 
+_SMALL = {}
+
 def _letter_count(page, reg):
-    """How much small drawn writing (letters drawn as lines) the sheet has in reg."""
-    n = 0
-    for p in page.get_cdrawings():
-        x0, y0, x1, y1 = p['rect']
-        if p['type'] not in ('f', 'fs') and max(x1 - x0, y1 - y0) < 30 and x0 >= reg[0] and x1 <= reg[2] and y0 >= reg[1] and y1 <= reg[3]: n += 1
-    return n
+    """How much small drawn writing (letters drawn as lines) the sheet has in reg. From the list sheet_look kept:
+    the sheet's lines aren't read again for each place it's asked about."""
+    sheet_look(page)
+    a = _SMALL[(page.parent.name, page.number, page.rotation)]
+    return int(((a[:, 0] >= reg[0]) & (a[:, 2] <= reg[2]) & (a[:, 1] >= reg[1]) & (a[:, 3] <= reg[3])).sum())
 
 def _letters(paths, reg):
     return [p for p in paths if not is_filled(p) and max(p['rect'].width, p['rect'].height) < 30
@@ -310,6 +313,8 @@ def _find_direct(area_paths, region, sheets, progress=lambda m: None, min_score=
     if len(mine) < 5: return None
     e = _blurred(mine, region, 0.5)
     matches = []
+    seen = set()        # the same page added twice (the same file in the plan again): searched and read once
+    sheets = [sp for sp in sheets if (sp[1].parent.name, sp[1].number) not in seen and not seen.add((sp[1].parent.name, sp[1].number))]
     for n, (key, pg) in enumerate(sheets):
         progress(f'Looking for the floor plan ({n + 1} of {len(sheets)} sheets)')
         o, typed = sheet_look(pg)
@@ -320,13 +325,20 @@ def _find_direct(area_paths, region, sheets, progress=lambda m: None, min_score=
             matches.append([s, key, pg, typed, (region[0] - (r.x0 + loc[0] / 0.5), region[1] - (r.y0 + loc[1] / 0.5))])
     matches.sort(key=lambda m: -m[0])
     if not matches: return None
-    matches = [m for m in matches if m[0] >= matches[0][0] - 0.3][:24]
+    # Only those near the best. But not the best if it's this very sheet again (the same electrical plan in the B and
+    # C files: the same drawing, the same writing, a score near 1): that would push the floor plan (0.6 or so, under
+    # its dimensions and notes) out, as it isn't with the A file alone.
+    mine_letters = len(_letters(area_paths, region))
+    def copy(m):
+        s, key, pg, typed, (dx, dy) = m
+        return s >= 0.9 and len(typed) < 20 and abs(_letter_count(pg, (region[0] - dx, region[1] - dy, region[2] - dx, region[3] - dy)) - mine_letters) <= 0.05 * mine_letters
+    top = next((m[0] for m in matches if not copy(m)), matches[0][0])
+    matches = [m for m in matches if m[0] >= top - 0.3][:24]
     # Heights are words: a sheet of typed words says at once whether it has some there. Drawn letters have to be
     # read (seconds each), so the likeliest sheet goes first: the floor plan carries far more writing in the area
     # (dimensions, notes, the heights) than this sheet or its twins (the other electrical and plumbing sheets).
     # Those twins match the walls best (the same drawing, the same symbols): with the other elevations' files in
     # the plan there are many, so they aren't allowed to crowd the floor plan out, and the most written go first.
-    mine_letters = len(_letters(area_paths, region))
     def inside(words, dx, dy):
         return [w for w in words if is_height(w['n'].upper()) and region[0] + inset <= w['cx'] + dx <= region[2] - inset
                 and region[1] + inset <= w['cy'] + dy <= region[3] - inset]

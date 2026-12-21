@@ -308,7 +308,18 @@ class AutoReview(QDialog):
                       'When it looks right, click <b>Clean</b>: they\'re cleaned one by one in the background and go into '
                       'the plan, then Export DWGs as usual.')
         head.setWordWrap(True); head.setStyleSheet('font-size:13px;padding:4px'); v.addWidget(head)
-        sp = QSplitter(Qt.Horizontal); v.addWidget(sp, 1)
+        # while the sheets are being read: a progress bar only (the review opens when they're all read)
+        from PySide6.QtWidgets import QStackedWidget, QProgressBar
+        self.stack = QStackedWidget(); v.addWidget(self.stack, 1)
+        wait = QWidget(); wv = QVBoxLayout(wait); wv.addStretch(2)
+        self.wait_lbl = QLabel('<b>Finding the drawings on every sheet…</b>'); self.wait_lbl.setAlignment(Qt.AlignCenter)
+        self.wait_lbl.setStyleSheet('font-size:18px'); wv.addWidget(self.wait_lbl)
+        self.bar = QProgressBar(); self.bar.setFixedWidth(520); self.bar.setTextVisible(True)
+        r_ = QHBoxLayout(); r_.addStretch(); r_.addWidget(self.bar); r_.addStretch(); wv.addLayout(r_)
+        self.wait_sub = QLabel(''); self.wait_sub.setAlignment(Qt.AlignCenter); self.wait_sub.setWordWrap(True)
+        self.wait_sub.setStyleSheet('font-size:13px;color:#555'); wv.addWidget(self.wait_sub); wv.addStretch(3)
+        self.stack.addWidget(wait)
+        sp = QSplitter(Qt.Horizontal); self.stack.addWidget(sp)
         self.pages = QListWidget(); self.pages.setMinimumWidth(210); self.pages.currentRowChanged.connect(self._show_page); sp.addWidget(self.pages)
         self.view = SheetBoxes(); self.view.boxDrawn.connect(self._add_box); sp.addWidget(self.view)
         side = QWidget(); sv = QVBoxLayout(side); sv.setContentsMargins(6, 0, 0, 0); sp.addWidget(side)
@@ -476,7 +487,11 @@ class AutoReview(QDialog):
             missing = [i for i in range(len(self.docs[f])) if self.found.page(f, i) is None]
             if first and first[0] == f and first[1] in missing: missing.remove(first[1]); missing.insert(0, first[1])
             if missing: todo.append((f, missing))
-        if not todo: self.job = None; self._update_status(); return
+        if not todo:
+            self.job = None
+            for f in self.files: self._settle_floor_plans(f)
+            self.found.save(); self._update_status(); return
+        self._t0 = time.time(); self._read0 = self._read_count()
         cache = str(Path(self.plan.folder) / 'autofind_cache')
         self.job = FindJob(todo, cache); self.job.start(); self._finding = 'Starting'
         self._update_status()
@@ -516,18 +531,36 @@ class AutoReview(QDialog):
     def _todo(self):
         return [(f, i, d) for f, i, d in self.found.all_items() if f in self.files and d['keep'] and d.get('state') in ('', 'failed', None)]
 
+    def _read_count(self):
+        return sum(1 for f in self.files for i in range(len(self.docs[f])) if self.found.page(f, i) is not None)
+
     def _update_status(self):
-        read = sum(1 for f in self.files for i in range(len(self.docs[f])) if self.found.page(f, i) is not None)
+        read = self._read_count()
         total = len(self.sheets); n = len(self._todo())
+        finding = read < total and self.job is not None
+        self.stack.setCurrentIndex(0 if finding else 1)
+        if finding:
+            self.bar.setRange(0, total); self.bar.setValue(read); self.bar.setFormat(f'{read} of {total} sheets')
+            done_now = read - getattr(self, '_read0', 0); spent = time.time() - getattr(self, '_t0', time.time())
+            left = ''
+            if done_now >= 2:
+                m = round(spent / done_now * (total - read) / 60)
+                left = f'About {m} minute{"s" if m != 1 else ""} left. ' if m >= 1 else 'Almost done. '
+            self.wait_sub.setText(left + 'You can leave this window open and do something else: the boxes show up for you to '
+                                  'look over when every sheet is read. (Close stops it; Auto mode carries on from there next time.)')
+            if not getattr(self, '_was_finding', False): self._was_finding = True
+        elif getattr(self, '_was_finding', False):
+            self._was_finding = False
+            if self.cur: self._draw_boxes()
         busy = getattr(self.main, 'auto_cleaner', None)
         parts = []
-        if read < total: parts.append(f'Finding drawings: {read} of {total} sheets read ({getattr(self, "_finding", "")}). '
-                                      'You can start looking them over now.')
+        if finding: parts.append(f'Finding drawings: {read} of {total} sheets read.')
+        elif read < total: parts.append(f'{read} of {total} sheets read: open Auto mode again to read the rest.')
         else: parts.append(f'All {total} sheets read.')
         if busy and busy.busy(): parts.append(busy.text())
         self.status.setText(' '.join(parts))
         self.clean_btn.setText(f'Clean {n} drawing{"s" if n != 1 else ""}' if n else 'Clean')
-        self.clean_btn.setEnabled(n > 0)
+        self.clean_btn.setEnabled(n > 0 and not finding)
 
     def _clean(self):
         todo = self._todo()

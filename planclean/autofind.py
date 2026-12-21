@@ -162,7 +162,8 @@ def kind_of(title):
             or re.search(r'WALL\s*SECT', t): return 'detail'
     if re.search(r'\b3D\b|AXON|PERSPECTIVE|ISOMETRIC|RENDER|\bVIEW\b|BIRD', t): return '3d view'
     if re.search(r'KEY\s*PLAN|SITE\s*PLAN|PLOT\s*PLAN|VICINITY', t): return 'key plan'
-    if re.search(r'INTERIOR\s+ELEV|CABINET|\bINT\.?\s+ELEV|FIREPLACE|VANITY', t) or \
+    if re.search(r'INTERIOR\s+ELEV|CABINET|\bINT\.?\s+ELEV|VANITY', t) or \
+            (re.search(r'FIREPLACE', t) and not re.search(r'PLAN', t)) or \
             re.search(r'(KITCHEN|BATH|PWDR|POWDER|LAUNDRY|MUD\s*ROOM|PANTRY|CLOSET|\bBAR)\b[\s\d.]*ELEV', t) or \
             (re.search(r'KITCHEN|ISLAND', t) and not re.search(r'PLAN|LEVEL|FLOOR', t)): return 'interior elevation'
     if re.search(r'SECT[I1][O0]N', t): return 'section'

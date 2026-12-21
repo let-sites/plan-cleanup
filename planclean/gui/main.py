@@ -554,6 +554,7 @@ class MainWindow(QMainWindow):
         self.mode_cb = QComboBox(); self.mode_cb.addItem('Found automatically', 'auto')
         self.mode_cb.addItem('An electrical plan', 'plan'); self.mode_cb.addItem('An option', 'option')
         self.mode_cb.addItem('A blank plan (no electrical)', 'blank'); self.mode_cb.addItem('An elevation', 'elevation')
+        self.mode_cb.addItem('A building section', 'section')
         self.mode_cb.setToolTip('An elevation is recognised by its title (FRONT ELEVATION...). Pick it yourself if the title isn\'t in your box.')
         grid.addWidget(self.mode_cb, 0, 1)
         grid.addWidget(QLabel('Scale'), 1, 0)
@@ -2256,7 +2257,7 @@ class MainWindow(QMainWindow):
         elif elev:
             cur = self.area_type.currentText()
             title = ' '.join(' '.join(t.lines) for t in res.texts if t.kind == 'title').upper()
-            guess = ('Building section' if 'SECTION' in title or cur == 'Building section' else
+            guess = ('Building section' if 'SECTION' in title or cur == 'Building section' or res.stats.get('section') else
                      'Interior elevation' if is_elev(cur) and 'Interior' in cur else 'Exterior elevation')
         else: guess = 'Option' if (getattr(self, '_want_option', False) or is_option(res)) else 'Electrical plan'
         if guess == 'Electrical plan' and res.stats.get('blank'): guess = 'Blank plan'     # same place on the template
@@ -2317,7 +2318,7 @@ class MainWindow(QMainWindow):
                 at = _scale_name(round(k, 1))
                 if page_ft < 50:
                     why = 'This sheet looks printed smaller than its scale says, so sizes would come out wrong.'
-                elif self.mode_cb.currentData() in ('plan', 'blank', 'elevation') and box_ft < 22:
+                elif self.mode_cb.currentData() in ('plan', 'blank', 'elevation', 'section') and box_ft < 22:
                     why = 'This sheet looks printed smaller than its scale says, so sizes would come out wrong.'
         except Exception: why = ''
         lbl.setText(f'⚠ {why} Click Measure the Scale… and click both ends of a dimension.' if why else '')

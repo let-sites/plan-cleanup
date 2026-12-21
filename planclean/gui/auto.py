@@ -1,0 +1,576 @@
+"""Auto mode: a whole PDF at once. The drawings on every sheet are found by themselves (planclean.autofind), you look
+them over (fix a box, change what it is, untick what you don't want, add one it missed), and the ticked ones are
+cleaned one after another in the background and go into the plan, ready for Export DWGs.
+
+Manual mode (drag a box, Clean up this area) is untouched: this is a second way in, beside it.
+
+What was found, and what you changed, is kept in the plan's folder (auto_found.json), so closing the window or the
+app loses nothing: Auto mode picks up where it was.
+"""
+from __future__ import annotations
+import json, multiprocessing as mp, os, queue, re, time, traceback
+from pathlib import Path
+
+import pymupdf
+from PySide6.QtCore import Qt, QRectF, QPointF, QTimer, Signal
+from PySide6.QtGui import QPen, QColor, QBrush, QFont, QPainter, QCursor
+from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QListWidget, QListWidgetItem,
+                               QGraphicsView, QGraphicsScene, QGraphicsRectItem, QGraphicsSimpleTextItem, QSplitter,
+                               QWidget, QComboBox, QCheckBox, QMessageBox, QFrame, QScrollArea, QSizePolicy)
+
+from .sources import PdfSheet
+
+# What a found drawing goes in the plan as: (what it's cleaned as, where it goes on the template)
+CHOICES = {
+    'Floor plan':          ('blank?', 'Electrical plan'),    # blank, unless switches and lights are found on it
+    'Electrical plan':     ('plan', 'Electrical plan'),
+    'Option':              ('option', 'Option'),
+    'Exterior elevation':  ('elevation', 'Exterior elevation'),
+    'Building section':    ('section', 'Building section'),
+    'Let it decide':       ('auto', ''),
+}
+FROM_KIND = {'floor plan': 'Floor plan', 'electrical plan': 'Electrical plan', 'elevation': 'Exterior elevation',
+             'section': 'Building section'}
+OPTION_RE = re.compile(r'\bOPT(\.|ION|IONAL)?\b')
+
+FOUND_FILE = 'auto_found.json'
+
+
+def choice_for(d):
+    """What a found drawing is, as Auto mode offers it."""
+    c = FROM_KIND.get(d.get('kind'), 'Let it decide')
+    if c in ('Floor plan', 'Electrical plan') and OPTION_RE.search((d.get('title') or '').upper()): c = 'Option'
+    return c
+
+
+# ---------------------------------------------------------------- what was found, kept with the plan
+
+class Found:
+    """{file: {'pages': {page: {'turn', 'items': [drawing]}}, 'done': bool}} kept in the plan's folder.
+    A drawing: {'box', 'title', 'kind', 'choice', 'keep', 'scale', 'state'}; state '' (not cleaned yet), 'queued',
+    'cleaning', 'added', 'failed'."""
+    def __init__(self, folder):
+        self.path = Path(folder) / FOUND_FILE
+        try: self.files = json.loads(self.path.read_text())['files']
+        except Exception: self.files = {}
+
+    def save(self):
+        tmp = self.path.with_suffix('.tmp')
+        tmp.write_text(json.dumps({'files': self.files}, indent=1)); os.replace(tmp, self.path)
+
+    def file(self, f):
+        return self.files.setdefault(f, {'pages': {}, 'done': False})
+
+    def page(self, f, i):
+        return self.file(f)['pages'].get(str(i))
+
+    def set_page(self, f, i, r):
+        items = []
+        for d in r['drawings']:
+            items.append({'box': [round(v, 2) for v in d['box']], 'title': d['title'], 'kind': d['kind'],
+                          'choice': choice_for(d), 'keep': bool(d['keep']), 'scale': d.get('scale', 0), 'state': ''})
+        self.file(f)['pages'][str(i)] = {'turn': r.get('turn', 0), 'items': items}
+
+    def all_items(self):
+        for f, v in self.files.items():
+            for i, p in v['pages'].items():
+                for d in p['items']: yield f, int(i), d
+
+
+# ---------------------------------------------------------------- finding, in its own process
+
+def _find_worker(jobs, cache_dir, q):
+    """jobs: [(pdf path, [page indexes])]. Puts ('page', path, i, result), ('progress', text), ('file_done', path),
+    ('done', None) or ('failed', traceback)."""
+    try:
+        from planclean import autofind
+        os.makedirs(cache_dir, exist_ok=True)
+        for path, pages in jobs:
+            n = len(pymupdf.open(path))
+            for r in autofind.find_in_pdf(path, pages, cache_dir=cache_dir):
+                q.put(('page', path, r['page'], {'drawings': r['drawings'], 'turn': r['turn']}))
+                q.put(('progress', f'{Path(path).stem}: sheet {r["page"] + 1} of {n} read', None, None))
+            q.put(('file_done', path, None, None))
+        q.put(('done', None, None, None))
+    except Exception:
+        q.put(('failed', traceback.format_exc(), None, None))
+
+
+class FindJob:
+    def __init__(self, jobs, cache_dir):
+        ctx = mp.get_context('spawn'); self.q = ctx.Queue()
+        self.proc = ctx.Process(target=_find_worker, args=(jobs, cache_dir, self.q), daemon=True)
+        self.finished = False
+
+    def start(self): self.proc.start()
+
+    def poll(self):
+        out = []
+        while True:
+            try: m = self.q.get_nowait()
+            except queue.Empty: break
+            out.append(m)
+            if m[0] in ('done', 'failed'): self.finished = True
+        if not self.finished and not self.proc.is_alive():
+            try: m = self.q.get(timeout=0.5); out.append(m); self.finished = m[0] in ('done', 'failed')
+            except queue.Empty: pass
+            if not self.finished:
+                self.finished = True; out.append(('failed', f'Finding stopped unexpectedly (exit code {self.proc.exitcode}).', None, None))
+        return out
+
+    def cancel(self):
+        if self.proc.is_alive(): self.proc.terminate(); self.proc.join(2)
+        self.finished = True
+
+
+# ---------------------------------------------------------------- a box you can move, resize and pick
+
+KEEP_PEN = QColor('#2f7fb0'); SKIP_PEN = QColor('#9a9a9a'); DONE_PEN = QColor('#3c9a5f'); FAIL_PEN = QColor('#c0392b')
+EDGE = 7          # px on screen: how close to an edge grabs it for resizing
+
+
+class BoxItem(QGraphicsRectItem):
+    def __init__(self, rect, d, on_change, on_pick):
+        super().__init__(rect)
+        self.d = d; self.on_change = on_change; self.on_pick = on_pick
+        self.setFlags(QGraphicsRectItem.ItemIsSelectable | QGraphicsRectItem.ItemIsFocusable)
+        self.setAcceptHoverEvents(True); self.setZValue(5)
+        self.label = QGraphicsSimpleTextItem('', self); self.label.setFont(QFont('Arial', 11, QFont.Bold))
+        self.label.setFlag(QGraphicsSimpleTextItem.ItemIgnoresTransformations); self.label.setZValue(6)
+        self._grab = None
+        self.restyle()
+
+    def restyle(self):
+        d = self.d
+        st = d.get('state', '')
+        c = DONE_PEN if st == 'added' else FAIL_PEN if st == 'failed' else KEEP_PEN if d['keep'] else SKIP_PEN
+        pen = QPen(c, 3.5 if self.isSelected() else 2.2); pen.setCosmetic(True)
+        if not d['keep'] and st != 'added': pen.setStyle(Qt.DashLine)
+        self.setPen(pen)
+        a = 40 if self.isSelected() else 18
+        self.setBrush(QBrush(QColor(c.red(), c.green(), c.blue(), a if (d['keep'] or st == 'added') else 8)))
+        mark = '✓ ' if st == 'added' else '⚠ ' if st == 'failed' else '' if d['keep'] else '✗ '
+        what = d['choice'] if (d['keep'] or st) else f'skip ({d.get("kind") or "?"})'
+        self.label.setText(f'{mark}{what}: {d.get("title") or "(no title)"}'[:70])
+        self.label.setBrush(c.darker(130)); self.label.setPos(self.rect().topLeft() + QPointF(3, 3))
+
+    def itemChange(self, change, value):
+        if change == QGraphicsRectItem.ItemSelectedHasChanged:
+            self.restyle()
+            if value: self.on_pick(self)
+        return super().itemChange(change, value)
+
+    def _edges(self, pos):
+        """Which edges the point is near: a string of l, r, t, b."""
+        v = self.scene().views()[0] if self.scene() and self.scene().views() else None
+        k = EDGE / max(1e-6, v.transform().m11()) if v else EDGE
+        r = self.rect(); e = ''
+        if abs(pos.x() - r.left()) < k: e += 'l'
+        elif abs(pos.x() - r.right()) < k: e += 'r'
+        if abs(pos.y() - r.top()) < k: e += 't'
+        elif abs(pos.y() - r.bottom()) < k: e += 'b'
+        return e
+
+    def hoverMoveEvent(self, e):
+        ed = self._edges(e.pos())
+        self.setCursor(Qt.SizeFDiagCursor if ed in ('lt', 'rb') else Qt.SizeBDiagCursor if ed in ('rt', 'lb')
+                       else Qt.SizeHorCursor if ed in ('l', 'r') else Qt.SizeVerCursor if ed in ('t', 'b') else Qt.SizeAllCursor)
+
+    def mousePressEvent(self, e):
+        if e.button() != Qt.LeftButton: return super().mousePressEvent(e)
+        self.scene().clearSelection(); self.setSelected(True)
+        self._grab = (self._edges(e.pos()) or 'move', e.scenePos(), QRectF(self.rect()))
+        e.accept()
+
+    def mouseMoveEvent(self, e):
+        if not self._grab: return
+        how, p0, r0 = self._grab; dx = e.scenePos().x() - p0.x(); dy = e.scenePos().y() - p0.y()
+        r = QRectF(r0)
+        if how == 'move': r.translate(dx, dy)
+        else:
+            if 'l' in how: r.setLeft(min(r0.left() + dx, r0.right() - 10))
+            if 'r' in how: r.setRight(max(r0.right() + dx, r0.left() + 10))
+            if 't' in how: r.setTop(min(r0.top() + dy, r0.bottom() - 10))
+            if 'b' in how: r.setBottom(max(r0.bottom() + dy, r0.top() + 10))
+        self.setRect(r); self.label.setPos(r.topLeft() + QPointF(3, 3))
+
+    def mouseReleaseEvent(self, e):
+        if self._grab and self.rect() != self._grab[2]: self.on_change(self)
+        self._grab = None
+
+
+class SheetBoxes(QGraphicsView):
+    """A sheet with its found boxes. Scroll or pinch to zoom, drag the paper to move around; in Add mode, drag a new box."""
+    boxDrawn = Signal(QRectF)
+
+    def __init__(self):
+        super().__init__()
+        self.scene_ = QGraphicsScene(self); self.setScene(self.scene_)
+        self.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        self.setDragMode(QGraphicsView.ScrollHandDrag); self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
+        self.setBackgroundBrush(QColor('#e9e9e9')); self.adding = False; self._start = None; self._band = None
+
+    def set_adding(self, on):
+        self.adding = on
+        self.setDragMode(QGraphicsView.NoDrag if on else QGraphicsView.ScrollHandDrag)
+        self.viewport().setCursor(Qt.CrossCursor if on else Qt.OpenHandCursor)
+
+    def wheelEvent(self, e):
+        f = 1.0015 ** e.angleDelta().y(); self.scale(f, f)
+
+    def fit(self):
+        if self.scene_.items(): self.fitInView(self.scene_.itemsBoundingRect(), Qt.KeepAspectRatio)
+
+    def mousePressEvent(self, e):
+        if self.adding and e.button() == Qt.LeftButton:
+            self._start = self.mapToScene(e.position().toPoint())
+            pen = QPen(KEEP_PEN, 2, Qt.DashLine); pen.setCosmetic(True)
+            self._band = self.scene_.addRect(QRectF(self._start, self._start), pen); self._band.setZValue(9); return
+        super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        if self._band is not None:
+            self._band.setRect(QRectF(self._start, self.mapToScene(e.position().toPoint())).normalized()); return
+        super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if self._band is not None:
+            r = self._band.rect(); self.scene_.removeItem(self._band); self._band = None; self.set_adding(False)
+            if r.width() > 10 and r.height() > 10: self.boxDrawn.emit(r)
+            return
+        super().mouseReleaseEvent(e)
+
+
+# ---------------------------------------------------------------- the review window
+
+class AutoReview(QDialog):
+    """Every sheet with the drawings found on it. Tick, change, fix and add boxes; then Clean the ticked ones."""
+
+    def __init__(self, main, files):
+        super().__init__(main)
+        self.main = main; self.plan = main.plan; self.files = files
+        self.setWindowTitle(f'Auto mode: {self.plan.name}')
+        self.found = Found(self.plan.folder)
+        self.docs = {f: pymupdf.open(f) for f in files}
+        self.sheets = [(f, i) for f in files for i in range(len(self.docs[f]))]
+        self.job = None; self.cur = None; self.boxes = []; self._sheet = None; self._fit_next = True
+        self._build()
+        self._fill_pages()
+        self.pages.setCurrentRow(0)
+        self.timer = QTimer(self); self.timer.timeout.connect(self._tick); self.timer.start(300)
+        self._start_finding()
+
+    # layout
+    def _build(self):
+        v = QVBoxLayout(self)
+        head = QLabel('<b>Auto mode.</b> Each sheet\'s drawings are found and boxed by themselves. '
+                      '<span style="color:#2f7fb0"><b>Blue</b></span> boxes get cleaned, '
+                      '<span style="color:#888"><b>grey dashed</b></span> ones are skipped. '
+                      'Click a box to change what it is or skip it, drag it or its edges to fix it, or add one it missed. '
+                      'When it looks right, click <b>Clean</b>: they\'re cleaned one by one in the background and go into '
+                      'the plan, then Export DWGs as usual.')
+        head.setWordWrap(True); head.setStyleSheet('font-size:13px;padding:4px'); v.addWidget(head)
+        sp = QSplitter(Qt.Horizontal); v.addWidget(sp, 1)
+        self.pages = QListWidget(); self.pages.setMinimumWidth(210); self.pages.currentRowChanged.connect(self._show_page); sp.addWidget(self.pages)
+        self.view = SheetBoxes(); self.view.boxDrawn.connect(self._add_box); sp.addWidget(self.view)
+        side = QWidget(); sv = QVBoxLayout(side); sv.setContentsMargins(6, 0, 0, 0); sp.addWidget(side)
+        self.sheet_lbl = QLabel(''); self.sheet_lbl.setWordWrap(True); self.sheet_lbl.setStyleSheet('font-size:13px'); sv.addWidget(self.sheet_lbl)
+        self.list = QScrollArea(); self.list.setWidgetResizable(True); self.list.setFrameShape(QFrame.NoFrame)
+        self.list_w = QWidget(); self.list_v = QVBoxLayout(self.list_w); self.list_v.setContentsMargins(0, 0, 0, 0); self.list_v.addStretch(1)
+        self.list.setWidget(self.list_w); sv.addWidget(self.list, 1)
+        row = QHBoxLayout()
+        self.add_btn = QPushButton('+ Add a box'); self.add_btn.setToolTip('Then drag a box round a drawing it missed')
+        self.add_btn.clicked.connect(lambda: self.view.set_adding(True)); row.addWidget(self.add_btn)
+        self.del_btn = QPushButton('Delete box'); self.del_btn.clicked.connect(self._delete_selected); row.addWidget(self.del_btn)
+        sv.addLayout(row)
+        self.redo_btn = QPushButton('Find this sheet again'); self.redo_btn.setToolTip('Throw away this sheet\'s boxes and find them again')
+        self.redo_btn.clicked.connect(self._refind_sheet); sv.addWidget(self.redo_btn)
+        sp.setSizes([220, 1000, 340])
+        bot = QHBoxLayout()
+        self.status = QLabel(''); self.status.setStyleSheet('font-size:13px'); bot.addWidget(self.status, 1)
+        self.close_btn = QPushButton('Close'); self.close_btn.setToolTip('Everything here is kept: Auto mode opens where you left it')
+        self.close_btn.clicked.connect(self.close); bot.addWidget(self.close_btn)
+        self.clean_btn = QPushButton('Clean'); self.clean_btn.setProperty('kind', 'primary'); self.clean_btn.setMinimumHeight(38)
+        self.clean_btn.clicked.connect(self._clean); bot.addWidget(self.clean_btn)
+        v.addLayout(bot)
+        self.resize(1500, 950)
+        from PySide6.QtGui import QShortcut, QKeySequence
+        QShortcut(QKeySequence.Delete, self, self._delete_selected); QShortcut(QKeySequence(Qt.Key_Backspace), self, self._delete_selected)
+
+    # sheets list
+    def _page_text(self, f, i):
+        many = len(self.files) > 1
+        name = f'{Path(f).stem} · Page {i + 1}' if many else f'Page {i + 1}'
+        p = self.found.page(f, i)
+        if p is None: return f'{name}   …'
+        n = sum(1 for d in p['items'] if d['keep'])
+        done = sum(1 for d in p['items'] if d.get('state') == 'added')
+        return f'{name}   ' + (f'{n} to clean' if n else 'nothing to clean') + (f', {done} ✓' if done else '')
+
+    def _fill_pages(self):
+        keep = self.pages.currentRow()
+        self.pages.blockSignals(True); self.pages.clear()
+        for f, i in self.sheets: self.pages.addItem(QListWidgetItem(self._page_text(f, i)))
+        self.pages.blockSignals(False)
+        if keep >= 0: self.pages.setCurrentRow(keep)
+
+    def _update_page_row(self, f, i):
+        k = self.sheets.index((f, i)); self.pages.item(k).setText(self._page_text(f, i))
+
+    # one sheet
+    def _show_page(self, k):
+        if k < 0: return
+        f, i = self.sheets[k]; self.cur = (f, i)
+        sh = PdfSheet(self.docs[f], i); self._sheet = sh
+        self.view.scene_.clear(); self.boxes = []
+        pm = self.view.scene_.addPixmap(sh.pixmap()); pm.setZValue(0)
+        self.view.setSceneRect(pm.boundingRect())
+        self._draw_boxes()
+        self.view.fit()
+
+    def _rect_of(self, box):
+        (ax, ay), (bx, by) = self._sheet.to_view(box[0], box[1]), self._sheet.to_view(box[2], box[3])
+        return QRectF(min(ax, bx), min(ay, by), abs(bx - ax), abs(by - ay))
+
+    def _draw_boxes(self):
+        for b in self.boxes: self.view.scene_.removeItem(b)
+        self.boxes = []
+        f, i = self.cur; p = self.found.page(f, i)
+        if p is not None:
+            for d in p['items']:
+                b = BoxItem(self._rect_of(d['box']), d, self._box_moved, self._box_picked); self.view.scene_.addItem(b); self.boxes.append(b)
+        self._fill_side()
+
+    def _fill_side(self, picked=None):
+        while self.list_v.count() > 1:
+            w = self.list_v.takeAt(0).widget()
+            if w: w.deleteLater()
+        f, i = self.cur; p = self.found.page(f, i)
+        if p is None:
+            self.sheet_lbl.setText('<i>Still reading this sheet…</i>'); return
+        n = len(p['items'])
+        self.sheet_lbl.setText(f'<b>{n} drawing{"s" if n != 1 else ""} found on this sheet.</b>' if n else
+                               '<b>No drawings found on this sheet.</b> Use + Add a box if it has one.')
+        for b in self.boxes:
+            d = b.d
+            card = QFrame(); card.setFrameShape(QFrame.StyledPanel)
+            sel = b.isSelected()
+            card.setStyleSheet('QFrame{border:2px solid %s;border-radius:6px;background:%s}' %
+                               ('#2f7fb0' if sel else '#d5dde3', '#f2f8fc' if sel else 'white'))
+            cv = QVBoxLayout(card); cv.setContentsMargins(8, 6, 8, 6)
+            t = QLabel(d.get('title') or '(no title)'); t.setWordWrap(True); t.setStyleSheet('border:none;font-weight:600')
+            cv.addWidget(t)
+            r = QHBoxLayout()
+            if d.get('state') == 'added':
+                lab = QLabel(f'✓ In the plan as {d["choice"]}'); lab.setStyleSheet('border:none;color:#2e7d4c'); r.addWidget(lab)
+            else:
+                cb = QCheckBox('Clean'); cb.setChecked(d['keep']); cb.setStyleSheet('border:none')
+                cb.toggled.connect(lambda on, b=b: self._set_keep(b, on)); r.addWidget(cb)
+                combo = QComboBox(); combo.addItems(list(CHOICES)); combo.setCurrentText(d['choice'])
+                combo.currentTextChanged.connect(lambda c, b=b: self._set_choice(b, c)); r.addWidget(combo, 1)
+            cv.addLayout(r)
+            extra = []
+            if d.get('state') == 'failed': extra.append('⚠ Cleaning it failed last time.')
+            if not d['keep'] and d.get('state') != 'added' and not d.get('user'):
+                extra.append(f'Read as a {d["kind"]}, so skipped.' if d.get('kind') not in (None, '', 'unknown', 'floor plan')
+                             else 'Skipped: this set has electrical plans, and this sheet has none.')
+            if extra:
+                e = QLabel(' '.join(extra)); e.setWordWrap(True); e.setStyleSheet('border:none;color:#777;font-size:12px'); cv.addWidget(e)
+            card.mousePressEvent = lambda ev, b=b: (self.view.scene_.clearSelection(), b.setSelected(True), self.view.centerOn(b))
+            self.list_v.insertWidget(self.list_v.count() - 1, card)
+
+    def _box_picked(self, b):
+        QTimer.singleShot(0, self._fill_side)
+
+    def _box_moved(self, b):
+        b.d['box'] = [round(v, 2) for v in self._sheet.region_from_view(b.rect())]
+        if b.d.get('state') == 'added': b.d['state'] = ''          # moved after cleaning: clean it again
+        self._changed()
+
+    def _set_keep(self, b, on):
+        b.d['keep'] = on; b.d['user'] = True; b.restyle(); self._changed(); self._fill_side()
+
+    def _set_choice(self, b, c):
+        b.d['choice'] = c; b.d['keep'] = True; b.d['user'] = True; b.restyle(); self._changed(); self._fill_side()
+
+    def _add_box(self, r):
+        f, i = self.cur; p = self.found.page(f, i)
+        if p is None: p = self.found.file(f)['pages'].setdefault(str(i), {'turn': 0, 'items': []})
+        d = {'box': [round(v, 2) for v in self._sheet.region_from_view(r)], 'title': '', 'kind': 'unknown',
+             'choice': 'Let it decide', 'keep': True, 'scale': 0, 'state': '', 'user': True}
+        p['items'].append(d); self._changed(); self._draw_boxes()
+        for b in self.boxes:
+            if b.d is d: b.setSelected(True)
+
+    def _delete_selected(self):
+        sel = [b for b in self.boxes if b.isSelected()]
+        if not sel or self.cur is None: return
+        f, i = self.cur; p = self.found.page(f, i)
+        for b in sel: p['items'].remove(b.d)
+        self._changed(); self._draw_boxes()
+
+    def _refind_sheet(self):
+        if self.cur is None: return
+        f, i = self.cur
+        self.found.file(f)['pages'].pop(str(i), None); self.found.file(f)['done'] = False; self._changed(); self._draw_boxes()
+        if self.job and not self.job.finished: self.job.cancel()
+        self._start_finding(first=(f, i))
+
+    def _changed(self):
+        self.found.save()
+        if self.cur: self._update_page_row(*self.cur)
+        self._update_status()
+
+    # finding
+    def _start_finding(self, first=None):
+        todo = []
+        for f in self.files:
+            missing = [i for i in range(len(self.docs[f])) if self.found.page(f, i) is None]
+            if first and first[0] == f and first[1] in missing: missing.remove(first[1]); missing.insert(0, first[1])
+            if missing: todo.append((f, missing))
+        if not todo: self.job = None; self._update_status(); return
+        cache = str(Path(self.plan.folder) / 'autofind_cache')
+        self.job = FindJob(todo, cache); self.job.start(); self._finding = 'Starting'
+        self._update_status()
+
+    def _tick(self):
+        if self.job is not None and not self.job.finished:
+            for kind, a, b, c in self.job.poll():
+                if kind == 'page':
+                    self.found.set_page(a, b, c); self.found.save(); self._update_page_row(a, b)
+                    if self.cur == (a, b): self._draw_boxes()
+                elif kind == 'progress': self._finding = a
+                elif kind == 'file_done':
+                    self.found.file(a)['done'] = True; self._settle_floor_plans(a); self.found.save()
+                elif kind == 'failed':
+                    QMessageBox.warning(self, 'Auto mode', 'Finding the drawings stopped:\n\n' + str(a)[-1500:])
+            if self.job.finished: self.job = None
+        self._update_status()
+
+    def _settle_floor_plans(self, f):
+        """A set with electrical plans: its floor plans are the same levels without the electrical, so plans on
+        sheets with no electrical plan (floor plan, plumbing and roof sheets, options on them too) are skipped.
+        On an electrical sheet everything stays ticked, and anything you ticked yourself stays ticked."""
+        pages = self.found.file(f)['pages']
+        elec = {i for i, p in pages.items() if any(d['kind'] == 'electrical plan' for d in p['items'])}
+        if not elec: return
+        for i, p in pages.items():
+            if i in elec: continue
+            for d in p['items']:
+                if d['choice'] in ('Floor plan', 'Option', 'Let it decide') and not d.get('user') and d.get('state') != 'added':
+                    d['keep'] = False
+        if self.cur and self.cur[0] == f: self._draw_boxes()
+        self._fill_pages()
+
+    def _todo(self):
+        return [(f, i, d) for f, i, d in self.found.all_items() if f in self.files and d['keep'] and d.get('state') in ('', 'failed', None)]
+
+    def _update_status(self):
+        read = sum(1 for f in self.files for i in range(len(self.docs[f])) if self.found.page(f, i) is not None)
+        total = len(self.sheets); n = len(self._todo())
+        busy = getattr(self.main, 'auto_cleaner', None)
+        parts = []
+        if read < total: parts.append(f'Finding drawings: {read} of {total} sheets read ({getattr(self, "_finding", "")}). '
+                                      'You can start looking them over now.')
+        else: parts.append(f'All {total} sheets read.')
+        if busy and busy.busy(): parts.append(busy.text())
+        self.status.setText(' '.join(parts))
+        self.clean_btn.setText(f'Clean {n} drawing{"s" if n != 1 else ""}' if n else 'Clean')
+        self.clean_btn.setEnabled(n > 0)
+
+    def _clean(self):
+        todo = self._todo()
+        if not todo: return
+        if self.job is not None and not self.job.finished:
+            r = QMessageBox.question(self, 'Auto mode', 'Some sheets are still being read. Clean the drawings found so far now? '
+                                     '(The rest can be cleaned when they\'re found: click Clean again.)')
+            if r != QMessageBox.Yes: return
+        self.main.auto_clean([(f, i, d) for f, i, d in todo], self.found)
+        self._draw_boxes(); self._fill_pages(); self._update_status()
+
+    def closeEvent(self, e):
+        # finding carries on only while the window is open (it starts again where it stopped next time)
+        if self.job is not None and not self.job.finished: self.job.cancel()
+        self.timer.stop(); self.found.save()
+        self.main._auto_dialog = None
+        super().closeEvent(e)
+
+
+# ---------------------------------------------------------------- cleaning the ticked drawings, in the background
+
+class AutoCleaner:
+    """Cleans found drawings one after another (a couple at once on a fast computer) and adds each to the plan.
+    Lives on the main window, so it carries on with the review window closed."""
+
+    def __init__(self, main):
+        self.main = main; self.queue = []; self.running = []; self.done = 0; self.failed = 0; self.total = 0
+        self.timer = QTimer(main); self.timer.timeout.connect(self._tick)
+        self.at_once = max(1, min(3, (os.cpu_count() or 2) // 3))
+
+    def busy(self): return bool(self.queue or self.running)
+
+    def text(self):
+        if not self.busy(): return ''
+        return (f'Cleaning: {self.done + self.failed} of {self.total} done'
+                + (f' ({self.failed} failed)' if self.failed else '') + '.')
+
+    def add(self, tasks, found):
+        self.found = found
+        for t in tasks:
+            t[2]['state'] = 'queued'; self.queue.append(t)
+        found.save()
+        if not self.running: self.done = self.failed = 0; self.total = 0
+        self.total += len(tasks)
+        self.timer.start(300); self._tick()
+
+    def cancel(self):
+        for job, f, i, d in self.running: job.cancel(); d['state'] = ''
+        for f, i, d in self.queue: d['state'] = ''
+        self.running = []; self.queue = []; self.timer.stop(); self.found.save(); self._show()
+
+    def _start_next(self):
+        from planclean.jobs import CleanJob
+        while self.queue and len(self.running) < self.at_once:
+            f, i, d = self.queue.pop(0)
+            try:
+                prof, mode = self.main._auto_clean_args(f, i, d)
+                job = CleanJob(f, i, d['box'], prof, mode); job.start(); job.prof = prof
+                d['state'] = 'cleaning'; self.running.append((job, f, i, d))
+            except Exception:
+                d['state'] = 'failed'; d['error'] = traceback.format_exc()[-800:]; self.failed += 1
+
+    def _tick(self):
+        from planclean.jobs import attach_to_page
+        self._start_next()
+        for entry in list(self.running):
+            job, f, i, d = entry
+            for kind, payload in job.poll():
+                if kind == 'done':
+                    try:
+                        payload.stats['inches_per_pt'] = job.prof.inches_per_pt
+                        self.main._auto_add(f, i, d, attach_to_page(payload, job.prof, d['box']))
+                        d['state'] = 'added'; self.done += 1
+                    except Exception:
+                        d['state'] = 'failed'; d['error'] = traceback.format_exc()[-800:]; self.failed += 1
+                elif kind == 'failed':
+                    d['state'] = 'failed'; d['error'] = str(payload)[-800:]; self.failed += 1
+            if job.finished: self.running.remove(entry)
+        self._start_next()
+        self.found.save()
+        self._show()
+        if not self.busy():
+            self.timer.stop()
+            msg = f'Auto mode: {self.done} drawing{"s" if self.done != 1 else ""} cleaned and added to the plan'
+            msg += f', {self.failed} failed (shown in red in Auto mode).' if self.failed else '. Look them over, then Export DWGs.'
+            self.main.statusBar().showMessage(msg, 0)
+
+    def _show(self):
+        m = self.main
+        if self.busy(): m.statusBar().showMessage('Auto mode: ' + self.text() + ' You can keep working.')
+        dlg = getattr(m, '_auto_dialog', None)
+        if dlg is not None:
+            try:
+                for f, i in dlg.sheets: dlg._update_page_row(f, i)
+                for b in dlg.boxes: b.restyle()
+                dlg._update_status()
+            except RuntimeError: pass

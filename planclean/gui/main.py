@@ -369,6 +369,8 @@ class MainWindow(QMainWindow):
         self.resize(1500, 950)
         self._undo = []
         self.file_name = ''; self.plan: Plan | None = None; self.editing = None   # editing: index of the plan area being redone
+        from .auto import AutoCleaner
+        self.auto_cleaner = AutoCleaner(self); self._auto_dialog = None
         self.statusBar().showMessage('Click New plan to start.')
 
     # ---------- layout
@@ -377,6 +379,10 @@ class MainWindow(QMainWindow):
         # only before a plan is open; once in a plan they're in the File menu
         self.new_btn = _big('New plan…', primary=True); self.new_btn.clicked.connect(lambda: self.new_cleanup()); self.new_act_tb = tb.addWidget(self.new_btn)
         self.open_btn = _big('Open plan…'); self.open_btn.clicked.connect(self.open_plan_dialog); self.open_act_tb = tb.addWidget(self.open_btn)
+        # Auto mode: the whole PDF at once (manual mode, a box at a time, stays as it is)
+        self.auto_btn = _big('Auto mode…'); self.auto_btn.clicked.connect(self.open_auto)
+        self.auto_btn.setToolTip('Find every plan, elevation and section in the PDF by itself; you look the boxes over, then they\'re all cleaned')
+        tb.addWidget(self.auto_btn)
         self.info = QLabel(''); self.info.setStyleSheet('font-size:14px;padding-left:12px'); tb.addWidget(self.info)
         self.names_btn = QPushButton('Plan Names'); self.names_btn.setCursor(Qt.PointingHandCursor)
         self.names_btn.setToolTip('Plan name, community and elevation names (they fill the template\'s labels)')
@@ -410,6 +416,7 @@ class MainWindow(QMainWindow):
         self.recent_menu = m.addMenu('Open recent'); self.recent_menu.aboutToShow.connect(self._fill_recent)
         m.addSeparator()
         act(m, 'Add files to this plan…', self.add_files)
+        act(m, 'Auto mode…', self.open_auto, tip='Find and clean every drawing in the plan\'s PDFs')
         act(m, 'Plan names…', self.edit_names)
         m.addSeparator()
         self.save_act = act(m, 'Export DWGs', self.save_plan_dwg, QKeySequence.Save, tip='Last step: write the plan into your drawings')
@@ -3605,6 +3612,84 @@ class MainWindow(QMainWindow):
         back = box.addButton('Go Back', QMessageBox.RejectRole); go = box.addButton('Export Anyway', QMessageBox.AcceptRole)
         box.setDefaultButton(back); box.exec()
         return box.clickedButton() is go
+
+    # ---------- Auto mode
+    def open_auto(self):
+        """Auto mode: every drawing in the plan's PDFs found by itself, looked over, then cleaned in the background."""
+        if self._auto_dialog is not None:
+            self._auto_dialog.raise_(); self._auto_dialog.activateWindow(); return
+        if not self.plan:
+            self.new_cleanup()
+            if not self.plan: return
+        if not self.profile:
+            QMessageBox.information(self, 'Auto mode', 'Choose the builder first (New plan).'); return
+        files = []
+        for f in self.plan.files:
+            try:
+                with open(f, 'rb') as fh:
+                    if fh.read(5) == b'%PDF-': files.append(f)
+            except OSError: pass
+        if not files:
+            QMessageBox.information(self, 'Auto mode', 'Auto mode works on PDFs: this plan has none. Add one with File ▸ Add files to this plan.'); return
+        from .auto import AutoReview
+        self._auto_dialog = AutoReview(self, files)
+        self._auto_dialog.setAttribute(Qt.WA_DeleteOnClose); self._auto_dialog.show()
+
+    def auto_clean(self, tasks, found):
+        """Clean the drawings Auto mode found (and you ticked), one after another, adding each to the plan."""
+        self._fresh_profile()
+        if not self.profile.symbols and any(d['choice'] in ('Electrical plan', 'Option', 'Let it decide') for _, _, d in tasks):
+            QMessageBox.information(self, 'Auto mode', 'This builder has no symbols taught yet, so electrical plans will come out '
+                                    'without their switches, outlets and lights. (Teach symbols… on the Builder setup tab.)')
+        self.auto_cleaner.add(tasks, found)
+
+    def _auto_clean_args(self, f, i, d):
+        """The builder (at the drawing's scale) and the mode a found drawing is cleaned with, as Clean up this area would."""
+        import copy as _copy
+        from .auto import CHOICES
+        from planclean.jobs import looks_blank
+        self._fresh_profile()
+        prof = _copy.copy(self.profile)
+        m = getattr(self, '_measured', {}).get(f)
+        pf = m[1] if m else float(getattr(prof, 'print_factor', 1.0) or 1.0)
+        k = (d.get('scale') or 0) * pf
+        if not k and pf != 1.0: k = prof.inches_per_pt * 72 * pf
+        if k: prof.inches_per_pt = k / 72
+        prof.print_factor = pf
+        mode = CHOICES.get(d['choice'], ('auto', ''))[0]
+        if mode == 'option':
+            page = pymupdf.open(f)[i]
+            mode = 'blank?' if looks_blank(page, tuple(d['box'])) else 'plan'
+        return prof, mode
+
+    def _auto_add(self, f, i, d, res):
+        """A drawing Auto mode cleaned, into the plan: what it is, its elevation and its level as Add to Plan would."""
+        from types import SimpleNamespace
+        si = self._sheet_index(f, i); sh = self.sheets[si] if si >= 0 else None
+        many = len(self.plan.files) > 1
+        lab = getattr(sh, 'label', None) or (f'{Path(f).stem} · Page {i + 1}' if many else f'Page {i + 1}')
+        c = d['choice']; elev = res.stats.get('kind') == 'elevation'
+        if c == 'Option' or (c != 'Exterior elevation' and c != 'Building section' and not elev and is_option(res)): at = 'Option'
+        elif c in ('Exterior elevation', 'Building section'): at = 'Building section' if (c == 'Building section' or res.stats.get('section')) else c
+        elif elev: at = 'Building section' if res.stats.get('section') else 'Exterior elevation'
+        else: at = 'Electrical plan'
+        ev = ''
+        try: ev = self.guess_elevation(res) or (self.page_elevation(sh) if sh is not None else '')
+        except Exception: pass
+        if not ev and self.plan.elevations:
+            from planclean.plan import guess_page_elevation
+            try: ev = guess_page_elevation(d.get('title') or '', self.plan.elevations)
+            except Exception: ev = ''
+        level = ''
+        if not is_elev(at):
+            t = ' '.join(' '.join(x.lines) for x in res.texts if x.kind == 'title') + ' ' + (d.get('title') or '')
+            n = re.search(r'\bLEVEL\s*([1-9])\b', (d.get('title') or '').upper())        # townhomes: LEVEL 1, LEVEL 2...
+            level = ('Main' if n.group(1) == '1' else 'Upper') if n else LEVELS[level_rank(SimpleNamespace(texts=[SimpleNamespace(kind='title', lines=[t])]))]
+        it = self.plan.add(res, f, i, 'pdf', tuple(d['box']), lab, at, ev or '', level)
+        m = re.search(r'\bOPT(\.|ION|IONAL)?\b.*', (d.get('title') or '').upper())
+        if at == 'Option' and m:                # its name from the title found on the sheet: OPTIONAL FLEX/BATH
+            it.title = re.sub(r'\s+', ' ', m.group(0)).strip(' -:').title(); self.plan.save()
+        self.fill_items()
 
     def save_plan_dwg(self):
         """Write every area in the plan into one drawing."""

@@ -162,13 +162,13 @@ def kind_of(title):
             or re.search(r'WALL\s*SECT', t): return 'detail'
     if re.search(r'\b3D\b|AXON|PERSPECTIVE|ISOMETRIC|RENDER|\bVIEW\b|BIRD', t): return '3d view'
     if re.search(r'KEY\s*PLAN|SITE\s*PLAN|PLOT\s*PLAN|VICINITY', t): return 'key plan'
-    if re.search(r'INTERIOR\s+ELEV|CABINET|\bINT\.?\s+ELEV|VANITY', t) or \
+    if re.search(r'INTER[I1]OR\s*EL|CABINET|\bINT\.?\s+ELEV|VANITY', t) or \
             (re.search(r'FIREPLACE', t) and not re.search(r'PLAN', t)) or \
             re.search(r'(KITCHEN|BATH|PWDR|POWDER|LAUNDRY|MUD\s*ROOM|PANTRY|CLOSET|\bBAR)\b[\s\d.]*ELEV', t) or \
             (re.search(r'KITCHEN|ISLAND', t) and not re.search(r'PLAN|LEVEL|FLOOR', t)): return 'interior elevation'
     if re.search(r'SECT[I1][O0]N', t): return 'section'
     if re.search(r'EL[EA]?[VY]AT[I1L]?[O0]N|\bELEV\b|ELEVS\b', t): return 'elevation'
-    if re.search(r'ROOF\s*(FRAMING\s*)?PLAN', t): return 'roof plan'
+    if re.search(r'R[O0][O0][FT]\s*(FRAMING\s*)?PLAN', t): return 'roof plan'
     if re.search(r'PLUMB', t): return 'plumbing plan'
     if re.search(r'ELECTR|LIGHTING|POWER|\bRCP\b|REFLECTED|CEILING', t): return 'electrical plan'
     if re.search(r'FRAMING|FOUNDATION\s+PLAN|STRUCT', t): return 'framing plan'
@@ -409,7 +409,16 @@ def _mk(T, b, f, up_shape, t, big_shape, z, page, shared=False):
         pts.append(pymupdf.Point(X / z, Y / z) * page.derotation_matrix)
     r = pymupdf.Rect(min(p.x for p in pts), min(p.y for p in pts), max(p.x for p in pts), max(p.y for p in pts))
     return {'box': tuple(r), 'pix': tuple(int(v) for v in b), 'title': T['title'], 'kind': kind,
-            'keep': kind in KEEP or kind == 'unknown', 'shared': shared}
+            'keep': kind in KEEP or kind == 'unknown', 'shared': shared, 'scale': scale_k(T.get('scale', ''))}
+
+
+def scale_k(text):
+    """A scale as read off the sheet ('1/4" = 1'-0"', 'SCALE: 3/16"=1'-0"') -> building inches per paper inch (48),
+    or 0 when it isn't one of the usual architectural scales."""
+    m = re.search(r'(\d+)\s*/\s*(\d+)\s*["\'”]*\s*=\s*1', (text or '').upper().replace('I/', '1/'))
+    if not m or not int(m.group(1)): return 0
+    k = round(12 * int(m.group(2)) / int(m.group(1)))
+    return k if k in (24, 32, 48, 64, 96, 128, 192) else 0
 
 
 def find_in_pdf(path, pages=None, progress=None, cache_dir=None):

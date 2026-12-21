@@ -320,5 +320,246 @@ def tidy(res, progress=lambda m: None):
         if all(on):
             gone.add(i)
             for k in on: gone.update(marks[k][0]); gone.update(j for j, _ in marks[k][1])
+    gone |= _loose_notation(lines, gone)
     res.lines = [l for i, l in enumerate(lines) if i not in gone]
     return len(gone)
+
+
+class _Near:
+    """Which lines pass within d of a point (lines already gone are left out)."""
+    G = 3.0
+
+    def __init__(self, lines, gone):
+        self.lines, self.gone, self.segs, self.grid, self.memo = lines, gone, [], defaultdict(set), {}
+        for i, (role, p, f) in enumerate(lines):
+            if i in gone: continue
+            for a, b in zip(p, p[1:]):
+                k = len(self.segs); self.segs.append((a, b, i))
+                for gx in range(int(min(a[0], b[0]) // self.G), int(max(a[0], b[0]) // self.G) + 1):
+                    for gy in range(int(min(a[1], b[1]) // self.G), int(max(a[1], b[1]) // self.G) + 1):
+                        self.grid[(gx, gy)].add(k)
+
+    def __call__(self, q, d, skip=frozenset()):
+        import math
+        key = (round(q[0], 3), round(q[1], 3), d)
+        out = self.memo.get(key)
+        if out is None:
+            out = set()
+            for gx in range(int((q[0] - d) // self.G), int((q[0] + d) // self.G) + 1):
+                for gy in range(int((q[1] - d) // self.G), int((q[1] + d) // self.G) + 1):
+                    for k in self.grid.get((gx, gy), ()):
+                        a, b, i = self.segs[k]
+                        if i in out: continue
+                        dx, dy = b[0] - a[0], b[1] - a[1]; l2 = dx * dx + dy * dy
+                        t = 0 if l2 == 0 else max(0, min(1, ((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / l2))
+                        if math.hypot(q[0] - a[0] - t * dx, q[1] - a[1] - t * dy) <= d: out.add(i)
+            self.memo[key] = out
+        return out - skip
+
+
+def _loose_notation(lines, gone):
+    """What's left of the notation once its words, bubbles and frames are off: bits of lettering the words
+    didn't take, dashed lines (detail outlines, stairs above), and lines that run out into empty space (grid
+    and section-cut lines, leaders, dimension and extension lines)."""
+    import math
+    out = set()
+    # G. lettering left behind: tiny filled shapes
+    for i, (role, p, f) in enumerate(lines):
+        if i in gone or not f or role == 'poche': continue
+        xs = [q[0] for q in p]; ys = [q[1] for q in p]
+        if max(max(xs) - min(xs), max(ys) - min(ys)) <= 6: out.add(i)
+    # and bigger lettering (a title the words missed): filled shapes up to 14 tall standing in a row
+    boxes = []
+    for ax in (0, 1):
+        rows = defaultdict(list)
+        for i, (role, p, f) in enumerate(lines):
+            if i in gone or i in out or not f or role == 'poche': continue
+            xs = [q[0] for q in p]; ys = [q[1] for q in p]
+            if max(max(xs) - min(xs), max(ys) - min(ys)) > 14: continue
+            lo, hi = (min(ys), max(ys)) if ax == 0 else (min(xs), max(xs))
+            a0, a1 = (min(xs), max(xs)) if ax == 0 else (min(ys), max(ys))
+            if hi - lo < 4: continue
+            rows[(round(lo), round(hi))].append((a0, a1, i))
+        for r in rows.values():
+            r.sort(); run = [r[0]]
+            for t in r[1:] + [None]:
+                if t is not None and t[0] - run[-1][1] <= 25: run.append(t); continue
+                if len(run) >= 3:
+                    out.update(i for _, _, i in run)
+                    pts = [q for _, _, i in run for q in lines[i][1]]
+                    ex, ey = (60, 2) if ax == 0 else (2, 60)    # along the row, to letters it lost
+                    boxes.append((min(q[0] for q in pts) - ex, min(q[1] for q in pts) - ey, max(q[0] for q in pts) + ex, max(q[1] for q in pts) + ey))
+                if t is not None: run = [t]
+    for i, (role, p, f) in enumerate(lines):     # the strokes of the same letters
+        if i in gone or i in out or role == 'poche': continue
+        if math.dist(p[0], p[-1]) <= 14 and any(all(b[0] <= q[0] <= b[2] and b[1] <= q[1] <= b[3] for q in p) for b in boxes): out.add(i)
+    near = _Near(lines, gone | out)
+    # F. dashed lines: short strokes with nothing at their ends, each lined up with the next a short gap on
+    K = lambda q: (round(q[0], 2), round(q[1], 2))
+    ends = defaultdict(list)
+    for i, (role, p, f) in enumerate(lines):
+        if i in gone or i in out or f: continue
+        ends[K(p[0])].append(i); ends[K(p[-1])].append(i)
+    seen, dashes = set(), []
+    for i, (role, p, f) in enumerate(lines):
+        if i in seen or i in gone or i in out or f: continue
+        st = [i]; seen.add(i); E = [p[0], p[-1]]
+        for side in (0, 1):
+            q = E[side]
+            while len(ends[K(q)]) == 2 and len(st) < 60:
+                nb = [j for j in ends[K(q)] if j not in st]
+                if not nb or nb[0] in seen: break
+                j = nb[0]; seen.add(j); st.append(j); pj = lines[j][1]
+                q = pj[-1] if K(pj[0]) == K(q) else pj[0]
+            E[side] = q
+        a, b = E
+        ln = sum(math.dist(u, v) for j in st for u, v in zip(lines[j][1], lines[j][1][1:]))
+        if not 1.0 <= ln <= 12 or math.dist(a, b) < 0.5: continue
+        if near(a, 0.1, set(st)) or near(b, 0.1, set(st)): continue
+        tan = []
+        for q in (a, b):
+            for j in st:
+                pj = lines[j][1]
+                if K(pj[0]) == K(q): o = pj[1]; break
+                if K(pj[-1]) == K(q): o = pj[-2]; break
+            dx, dy = q[0] - o[0], q[1] - o[1]; l = math.hypot(dx, dy)
+            tan.append((dx / l, dy / l) if l > 1e-6 else None)
+        if None in tan: continue
+        segs = [(u, v) for j in st for u, v in zip(lines[j][1], lines[j][1][1:]) if math.dist(u, v) > 0.05]
+        if any(K(u1) == K(v0) and ((u1[0] - u0[0]) * (v1[0] - v0[0]) + (u1[1] - u0[1]) * (v1[1] - v0[1])) <
+               0.5 * math.dist(u0, u1) * math.dist(v0, v1) for u0, u1 in segs for v0, v1 in segs):
+            continue                                       # a sharp bend: not a dash
+        dashes.append((st, (a, b), tan))
+    eg = defaultdict(list)
+    for k, (st, pe, tan) in enumerate(dashes):
+        for e in (0, 1): eg[(int(pe[e][0] // 5), int(pe[e][1] // 5))].append((k, e))
+    link = defaultdict(set)
+    for k, (st, pe, tan) in enumerate(dashes):
+        for e in (0, 1):
+            q, t = pe[e], tan[e]
+            for gx in range(int(q[0] // 5) - 2, int(q[0] // 5) + 3):
+                for gy in range(int(q[1] // 5) - 2, int(q[1] // 5) + 3):
+                    for m, e2 in eg.get((gx, gy), ()):
+                        if m == k: continue
+                        f2 = dashes[m][1][e2]; g = math.dist(q, f2)
+                        if not 0.8 <= g <= 8: continue
+                        u = ((f2[0] - q[0]) / g, (f2[1] - q[1]) / g); t2 = dashes[m][2][e2]
+                        if u[0] * t[0] + u[1] * t[1] > 0.85 and -(u[0] * t2[0] + u[1] * t2[1]) > 0.85:
+                            link[k].add(m); link[m].add(k)
+    found, done = [], set()
+    for k in list(link):
+        if k in done: continue
+        comp = {k}; todo = [k]
+        while todo:
+            for y in link[todo.pop()]:
+                if y not in comp: comp.add(y); todo.append(y)
+        done |= comp
+        if len(comp) < 3: continue
+        angs = set()
+        for x in comp:
+            st, (a, b), _ = dashes[x]
+            if len(st) == 1:
+                t = math.degrees(math.atan2(b[1] - a[1], b[0] - a[0])) % 180
+                if min(t % 90, 90 - t % 90) > 5: angs.add(t)
+        if angs and max(min(abs(u - v), 180 - abs(u - v)) for u in angs for v in angs) > 10: continue
+        found.append((comp, angs, [q for x in comp for q in dashes[x][1]]))
+    diag = [(n, next(iter(a)), pts) for n, (c, a, pts) in enumerate(found) if a]
+    swing = set()
+    for n1, t1, p1 in diag:
+        for n2, t2, p2 in diag:
+            if n2 <= n1 or min(abs(t1 - t2), 180 - abs(t1 - t2)) < 20: continue
+            # two dashed lines that would meet just past their ends: the V of a door or window's swing
+            (ax, ay), (bx, by) = p1[0], max(p1, key=lambda q: math.dist(q, p1[0]))
+            (cx, cy), (dx, dy) = p2[0], max(p2, key=lambda q: math.dist(q, p2[0]))
+            den = (bx - ax) * (dy - cy) - (by - ay) * (dx - cx)
+            if abs(den) < 1e-9: continue
+            t = ((cx - ax) * (dy - cy) - (cy - ay) * (dx - cx)) / den
+            X = (ax + t * (bx - ax), ay + t * (by - ay))
+            if min(math.dist(X, q) for q in p1) < 25 and min(math.dist(X, q) for q in p2) < 25: swing |= {n1, n2}
+    for n, (comp, angs, pts) in enumerate(found):
+        if n not in swing and (not angs or len(comp) >= 4):
+            for x in comp: out.update(dashes[x][0])
+    # E. lines running out into empty space: grid and section-cut lines, leaders, dimension and extension lines
+    near = _Near(lines, gone | out)
+    K = lambda q: (round(q[0], 1), round(q[1], 1))
+    ends = defaultdict(list)
+    for i, (role, p, f) in enumerate(lines):
+        if i in gone or i in out or f or len(p) != 2: continue
+        ends[K(p[0])].append(i); ends[K(p[1])].append(i)
+    def dirn(p):
+        dx, dy = p[1][0] - p[0][0], p[1][1] - p[0][1]; l = math.hypot(dx, dy) or 1
+        return dx / l, dy / l
+    par_ = lambda p, d: abs(abs(dirn(p)[0] * d[0] + dirn(p)[1] * d[1]) - 1) < 1e-3
+    seen, runs = set(), []
+    for i, (role, p, f) in enumerate(lines):
+        if i in seen or i in gone or i in out or f or len(p) != 2 or math.dist(*p) < 0.3: continue
+        d = dirn(p); run = [i]; seen.add(i)
+        for q in (p[0], p[1]):
+            while True:
+                nb = [j for j in ends[K(q)] if j not in seen and math.dist(*lines[j][1]) >= 0.3 and par_(lines[j][1], d)]
+                if len(nb) != 1: break
+                j = nb[0]; seen.add(j); run.append(j); pj = lines[j][1]
+                q = pj[1] if K(pj[0]) == K(q) else pj[0]
+        pts = [q for j in run for q in lines[j][1]]
+        t = lambda q: q[0] * d[0] + q[1] * d[1]
+        runs.append((run, min(pts, key=t), max(pts, key=t), d))
+    taken = set()
+    for rnd in range(3):
+        n0 = len(taken)
+        for run, a, b, d in runs:
+            ln = math.dist(a, b)
+            if run[0] in taken or ln < 8: continue
+            if ln < 18 and not (rnd and any(near(q, 1, set(run)) & taken for q in (a, b))): continue   # short: only the rest of a leader
+            s = set(run) | taken
+            s |= {i for q in (a, b) for i in near(q, 4, s) if len(lines[i][1]) == 2 and
+                  all(abs((c[0] - a[0]) * d[1] - (c[1] - a[1]) * d[0]) < 0.1 for c in lines[i][1])}
+            extra = set()
+            def free(q):
+                n = near(q, 4, s)
+                if not n: return True
+                if len(n) > 6: return False
+                cl = set(n)                     # an arrowhead or tag left at the end, alone in the space around it
+                for _ in range(4):
+                    more = {j for i in cl for c in lines[i][1] for j in near(c, 1, s)}
+                    if more <= cl or len(cl) > 25: break
+                    cl |= more
+                xs = [c[0] for i in cl for c in lines[i][1]]; ys = [c[1] for i in cl for c in lines[i][1]]
+                if len(cl) <= 25 and max(xs) - min(xs) <= 12 and max(ys) - min(ys) <= 12 and \
+                        not near(((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2), 9, s | cl):
+                    extra.update(cl); return True
+                # a short bend or tick hanging off this end, itself ending in nothing
+                if len(n) <= 2 and all(len(lines[i][1]) == 2 and math.dist(*lines[i][1]) < 14 and
+                                       any(not (near(e, 4, s | {i}) - set(run)) for e in lines[i][1]) for i in n):
+                    extra.update(n); return True
+                return False
+            if not (free(a) or free(b)): continue
+            m = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+            if any(len(lines[i][1]) == 2 and 0.3 * ln < math.dist(*lines[i][1]) < 3 * ln and par_(lines[i][1], d)
+                   for i in near(m, 6, s)):
+                continue                                   # drawn double: a post or a wall
+            taken |= set(run) | extra
+        if len(taken) == n0: break
+    # H. small marks standing alone: ticks and revision triangles (a small box alone is kept: an outlet or a vent)
+    near = _Near(lines, gone | out | taken)
+    seen = {j for d in dashes for j in d[0]}; small = set()    # a dash of a line kept (a door's swing) stays
+    for i, (role, p, f) in enumerate(lines):
+        if i in gone or i in out or i in taken or i in seen or f: continue
+        cl = {i}; todo = [i]
+        while todo and len(cl) <= 20:
+            for c in lines[todo.pop()][1]:
+                for j in near(c, 0.5):
+                    if j not in cl and not lines[j][2]: cl.add(j); todo.append(j)
+        seen |= cl
+        xs = [c[0] for j in cl for c in lines[j][1]]; ys = [c[1] for j in cl for c in lines[j][1]]
+        w, h = max(xs) - min(xs), max(ys) - min(ys)
+        if len(cl) > 20 or max(w, h) > 16: continue
+        ctr = ((max(xs) + min(xs)) / 2, (max(ys) + min(ys)) / 2)
+        if near(ctr, math.hypot(w, h) / 2 + 10, cl): continue
+        ori = set()
+        for j in cl:
+            for u, v in zip(lines[j][1], lines[j][1][1:]):
+                if math.dist(u, v) < 0.2: continue
+                ori.add('h' if abs(u[1] - v[1]) < 0.05 else 'v' if abs(u[0] - v[0]) < 0.05 else 'd')
+        if ori == {'h', 'v'}: continue
+        small |= cl
+    return out | taken | small

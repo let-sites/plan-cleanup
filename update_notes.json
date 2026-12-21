@@ -80,7 +80,7 @@
   "New area type: Building section (cleaned and exported like an elevation).",
   "Elevations: arrows and leaders from notes cut off by the box now come off, and a box whose title is at the top is cleaned as an elevation even if Clean is clicked before the title is read.",
   "Ceiling heights for option areas: an option now takes its heights from the main plan on the same sheet (save the main plan first). Options that show only part of a room get a check-it note.",
-  "Building sections clean like elevations, and their level lines, note boxes, detail bubbles, leaders and dimensions come off too.",
+  "Building sections clean like elevations, and their level lines, grid and section-cut lines, note boxes, detail bubbles, leaders, dimensions, dashed outlines and leftover lettering come off too.",
   "Ceiling heights: found when the plan has several files in it (the floor plan isn't crowded out by the electrical and plumbing copies); options work before the main plan is saved, and never get the 'no room names' pop-up.",
   "Ceiling heights with the A, B and C files in one plan: the floor plan is found again (the B and C copies of the same electrical sheet hid it, so it searched for minutes and found nothing), and a file added twice is only searched once.",
   "A box over a building section is recognised from its title (This is: A building section) instead of being cleaned as an electrical plan, which was slow."

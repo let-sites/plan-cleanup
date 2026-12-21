@@ -1,0 +1,425 @@
+"""Find the drawings on a sheet by themselves: a box round each floor plan, electrical plan, elevation and section,
+with what it is read off its title. Cover sheets, details, notes, key plans, 3D views and the title block are found
+too but marked to skip.
+
+How it reads a sheet:
+  1. The sheet is drawn upright as a picture (a sheet drawn sideways on its page is turned the way its words read).
+  2. Its words are read (most builders' words are drawn as lines, so they're read from the picture).
+  3. A drawing's title is the line (or two or three) of words sitting just above its scale (1/4" = 1'-0", SCALE: ...).
+  4. The sheet's dividing lines (its border, the title block's edge, the lines between panels) split it into panels.
+  5. In each panel the ink is split between the titles in it: by the widest clear gap between them, and where no
+     clear gap splits them, each piece of ink goes to the title it sits over.
+  6. A title's drawing is the ink over it, joined to it by gaps no wider than a dimension string's.
+
+Coordinates returned are the page's own points (as a box drawn by hand in the app), so a found box can be cleaned
+the same way as a drawn one.
+"""
+from __future__ import annotations
+import re
+import numpy as np, cv2
+
+LONG_SIDE = 4000            # px: the sheet's picture for reading its words
+GEOM_LONG = 2000            # px: the picture its drawings are found on
+
+# ---------------------------------------------------------------- the sheet as a picture
+
+def _render(page, long_side):
+    import pymupdf
+    z = long_side / max(page.rect.width, page.rect.height)
+    pm = page.get_pixmap(matrix=pymupdf.Matrix(z, z), colorspace=pymupdf.csGRAY, alpha=False)
+    return np.frombuffer(pm.samples, np.uint8).reshape(pm.h, pm.w).copy(), z
+
+_TURN = {0: None, 90: cv2.ROTATE_90_CLOCKWISE, 270: cv2.ROTATE_90_COUNTERCLOCKWISE}
+
+def _turn(img, t):
+    return img if _TURN[t] is None else cv2.rotate(img, _TURN[t])
+
+def _unturn_pt(x, y, t, shape_before):
+    """A point on the picture turned by t, back on the picture before turning (shape_before: (H, W))."""
+    H, W = shape_before
+    if t == 90: return y, H - 1 - x
+    if t == 270: return W - 1 - y, x
+    return x, y
+
+# ---------------------------------------------------------------- words
+
+def _ocr():
+    from planclean import ocr
+    return ocr.engine()
+
+def _read(img, eng, tile=1600, step=1400):
+    """Words on the picture: [(x0, y0, x1, y1, text, conf)] in its pixels, read in overlapping tiles."""
+    out = []
+    H, W = img.shape
+    for y in range(0, max(1, H - 200), step):
+        for x in range(0, max(1, W - 200), step):
+            r, _ = eng(np.ascontiguousarray(img[y:y + tile, x:x + tile]))
+            for b, t, c in (r or []):
+                c = float(c)
+                if c < 0.55: continue
+                b = np.asarray(b, float)
+                box = (x + b[:, 0].min(), y + b[:, 1].min(), x + b[:, 0].max(), y + b[:, 1].max())
+                # the same words read again in the next tile's overlap
+                if any(abs(box[0] - o[0]) < 8 and abs(box[1] - o[1]) < 8 and abs(box[2] - o[2]) < 30 for o in out): continue
+                out.append((*box, t.strip(), c))
+    return out
+
+def _which_way_up(img, eng, hint=None):
+    """0, 90 or 270: how much to turn the picture so its words read left to right (a sheet drawn sideways).
+    Returns (turn, sure). Words read sideways or upside down come out as fewer confident letters. When two ways
+    read about as well, hint (the way the set's other sheets read) decides."""
+    H, W = img.shape
+    s = 1200
+    spots = [(0.5, 0.5), (0.25, 0.75), (0.75, 0.25), (0.25, 0.25), (0.75, 0.75)]
+    crops = [img[max(0, int(H * fy) - s // 2):int(H * fy) + s // 2, max(0, int(W * fx) - s // 2):int(W * fx) + s // 2] for fx, fy in spots]
+    score = {}
+    for t in (0, 90, 270):
+        n = 0
+        for c in crops:
+            r, _ = eng(np.ascontiguousarray(_turn(c, t)))
+            n += sum(len(x[1]) for x in (r or []) if float(x[2]) > 0.85)
+        score[t] = n
+    order = sorted(score, key=score.get, reverse=True)
+    sure = score[order[0]] >= 1.3 * max(1, score[order[1]])
+    if not sure and hint is not None and score.get(hint, 0) >= 0.75 * score[order[0]]: return hint, False
+    return order[0], sure
+
+def _lines(words):
+    """Words joined into lines: [{'x0','y0','x1','y1','t','h'}], top to bottom."""
+    # (words running up the sheet, read as a tall narrow box, aren't a title's)
+    ws = sorted((w for w in words if (w[2] - w[0]) > 0.8 * (w[3] - w[1])), key=lambda w: ((w[1] + w[3]) / 2, w[0]))
+    lines = []
+    for w in ws:
+        h = w[3] - w[1]; c = (w[1] + w[3]) / 2
+        for L in lines:
+            if abs(c - L['c']) < 0.45 * max(h, L['h']) and max(w[0] - L['x1'], L['x0'] - w[2]) < 1.5 * max(h, L['h']) \
+                    and 0.5 < h / max(1, L['h']) < 2:
+                L['ws'].append(w); L['x0'] = min(L['x0'], w[0]); L['x1'] = max(L['x1'], w[2])
+                L['y0'] = min(L['y0'], w[1]); L['y1'] = max(L['y1'], w[3]); L['h'] = max(L['h'], h)
+                break
+        else:
+            lines.append({'x0': w[0], 'y0': w[1], 'x1': w[2], 'y1': w[3], 'c': c, 'h': h, 'ws': [w]})
+    for L in lines:
+        # readings that overlap (a tile's edge cut the words, the next tile read them whole) are joined into one
+        parts = []
+        for w in sorted(L['ws'], key=lambda w: w[0]):
+            if parts and w[0] < parts[-1][1] - 0.3 * (w[2] - w[0]) and w[0] < parts[-1][1]:
+                parts[-1] = (parts[-1][0], max(parts[-1][1], w[2]), _join(parts[-1][2], w[4].upper()))
+            else: parts.append((w[0], w[2], w[4].upper()))
+        L['t'] = ' '.join(p[2] for p in parts)
+    return sorted(lines, key=lambda L: L['y0'])
+
+def _join(a, b):
+    """Two readings of overlapping words: 'UNIT A - LEVEL 1 - OP' and 'EVEL 1 - OPTIONAL BATH' make one."""
+    if b in a: return a
+    if a in b: return b
+    for k in range(min(len(a), len(b)), 2, -1):
+        if a.endswith(b[:k]): return a + b[k:]
+    for k in range(min(len(a), len(b)) - 1, 3, -1):     # the cut-off end of a, misread: join on b's longest piece found in a
+        i = a.rfind(b[:k])
+        if i > 0: return a[:i] + b
+    return a + ' ' + b
+
+_SCALE = re.compile(r"""(SCALE\b.*\d|\b\d{1,2}\s*/\s*\d{1,2}\s*["'”″]*\s*=\s*\d|=\s*1\s*['’]\s*-?\s*0|NOT\s+TO\s+SCALE|\bN\.?T\.?S\b|AS\s+INDICATED)""")
+
+def _is_scale(t):
+    return bool(_SCALE.search(t)) and len(t) < 40 and not re.search(r'INDICATED|NOTED', t)
+
+def _titles(lines):
+    """A drawing's title: the line(s) of words just above a scale, starting about where the scale starts."""
+    out = []
+    used = set()
+    for i, S in enumerate(lines):
+        if not _is_scale(S['t']): continue
+        if 'SCALE' in S['t'] and re.search(r'GRAPHIC|BAR', S['t']): continue
+        # the scale may also be written on the title's own line ('FRONT ELEVATION  SCALE: 1/4"')
+        cands = [L for L in lines if L is not S and id(L) not in used
+                 and S['y0'] - 3.2 * max(S['h'], L['h']) < L['y1'] <= S['y0'] + 0.3 * S['h']
+                 and L['x0'] < S['x1'] + 6 * S['h'] and L['x1'] > S['x0'] - 3 * S['h']
+                 and abs(L['x0'] - S['x0']) < max(6 * S['h'], 0.5 * (L['x1'] - L['x0']))
+                 and not _is_scale(L['t']) and len(re.sub(r'[^A-Z]', '', L['t'])) >= 3]
+        if not cands: continue
+        # the title's lines: the nearest above the scale, and up to two more over it, each close to the one below
+        cands.sort(key=lambda L: -L['y1'])
+        group = [cands[0]]
+        for L in cands[1:]:
+            if group[-1]['y0'] - L['y1'] < 1.2 * max(L['h'], group[-1]['h']) and len(group) < 3 \
+                    and abs(L['x0'] - group[-1]['x0']) < 3 * group[-1]['h'] and L['h'] > 0.6 * group[-1]['h']: group.append(L)
+        group.reverse()
+        for L in group: used.add(id(L))
+        t = ' '.join(L['t'] for L in group)
+        box = (min(L['x0'] for L in group + [S]), min(L['y0'] for L in group), max(L['x1'] for L in group + [S]), S['y1'])
+        out.append({'title': re.sub(r'\s+', ' ', t).strip(), 'box': box, 'h': max(L['h'] for L in group), 'scale': S['t']})
+    return out
+
+# ---------------------------------------------------------------- what a title says the drawing is
+
+KEEP = ('floor plan', 'electrical plan', 'elevation', 'section')
+
+def kind_of(title):
+    t = title.upper()
+    if re.search(r'D[\'’]?TL\b|DETAIL|FLASHING|PARAPET|COPING|CANOPY|SILL|JAMB|HEADER|TRANSITION|TERMINATION|OVERHANG|CONN', t) \
+            or re.search(r'WALL\s*SECT', t): return 'detail'
+    if re.search(r'\b3D\b|AXON|PERSPECTIVE|ISOMETRIC|RENDER|\bVIEW\b|BIRD', t): return '3d view'
+    if re.search(r'KEY\s*PLAN|SITE\s*PLAN|PLOT\s*PLAN|VICINITY', t): return 'key plan'
+    if re.search(r'INTERIOR\s+ELEV|CABINET|\bINT\.?\s+ELEV|FIREPLACE|VANITY', t) or \
+            re.search(r'(KITCHEN|BATH|PWDR|POWDER|LAUNDRY|MUD\s*ROOM|PANTRY|CLOSET|\bBAR)\b[\s\d.]*ELEV', t) or \
+            (re.search(r'KITCHEN|ISLAND', t) and not re.search(r'PLAN|LEVEL|FLOOR', t)): return 'interior elevation'
+    if re.search(r'SECT[I1][O0]N', t): return 'section'
+    if re.search(r'EL[EA]?[VY]AT[I1L]?[O0]N|\bELEV\b|ELEVS\b', t): return 'elevation'
+    if re.search(r'ROOF\s*(FRAMING\s*)?PLAN', t): return 'roof plan'
+    if re.search(r'PLUMB', t): return 'plumbing plan'
+    if re.search(r'ELECTR|LIGHTING|POWER|\bRCP\b|REFLECTED|CEILING', t): return 'electrical plan'
+    if re.search(r'FRAMING|FOUNDATION\s+PLAN|STRUCT', t): return 'framing plan'
+    if re.search(r'PLAN\b|LEVEL\s*\d|\bLEVEL\b|FLOOR|BASEMENT|CRAWL|GARAGE|STORY|ROOFTOP', t): return 'floor plan'
+    return 'unknown'
+
+# ---------------------------------------------------------------- the sheet's dividing lines
+
+def _dividers(ink):
+    """The sheet's border, the title block's edge and the lines between panels: long straight lines that run from
+    the border (or from another of these lines) to the border (or another). A plan's long walls stop at other walls."""
+    H, W = ink.shape
+    hk = cv2.getStructuringElement(cv2.MORPH_RECT, (max(20, W // 8), 1))
+    vk = cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(20, H // 8)))
+    hor = cv2.morphologyEx(ink, cv2.MORPH_OPEN, hk)
+    ver = cv2.morphologyEx(ink, cv2.MORPH_OPEN, vk)
+    segs = []
+    for m, horiz in ((hor, True), (ver, False)):
+        n, lab, st, _ = cv2.connectedComponentsWithStats(m, 8)
+        for k in range(1, n):
+            x, y, w, h, a = st[k]
+            segs.append({'h': horiz, 'x0': x, 'y0': y, 'x1': x + w - 1, 'y1': y + h - 1, 'len': w if horiz else h})
+    if not segs: return np.zeros_like(ink), None
+    # a line broken into pieces (a gap where something crosses it, or drawn in pieces) is one line
+    gap = max(4, int(0.012 * max(H, W)))
+    merged = True
+    while merged:
+        merged = False
+        for a in segs:
+            for b in segs:
+                if a is b or a['h'] != b['h']: continue
+                if a['h']:
+                    same = abs((a['y0'] + a['y1']) / 2 - (b['y0'] + b['y1']) / 2) <= 3 and b['x0'] - a['x1'] <= gap and b['x1'] > a['x1']
+                else:
+                    same = abs((a['x0'] + a['x1']) / 2 - (b['x0'] + b['x1']) / 2) <= 3 and b['y0'] - a['y1'] <= gap and b['y1'] > a['y1']
+                if same and (b['x0'] >= a['x0'] if a['h'] else b['y0'] >= a['y0']):
+                    a['x0'], a['y0'] = min(a['x0'], b['x0']), min(a['y0'], b['y0'])
+                    a['x1'], a['y1'] = max(a['x1'], b['x1']), max(a['y1'], b['y1'])
+                    a['len'] = (a['x1'] - a['x0'] + 1) if a['h'] else (a['y1'] - a['y0'] + 1)
+                    segs.remove(b); merged = True; break
+            if merged: break
+    # the border: the outermost long lines
+    longh = [s for s in segs if s['h'] and s['len'] > 0.6 * W]; longv = [s for s in segs if not s['h'] and s['len'] > 0.6 * H]
+    if len(longh) < 2 or len(longv) < 2:
+        border = (0, 0, W - 1, H - 1); div = []
+    else:
+        top = min(longh, key=lambda s: s['y0']); bot = max(longh, key=lambda s: s['y1'])
+        lef = min(longv, key=lambda s: s['x0']); rig = max(longv, key=lambda s: s['x1'])
+        border = (lef['x0'], top['y0'], rig['x1'], bot['y1'])
+        div = [top, bot, lef, rig]
+    edge = list(div)
+    def touches(p, s):          # point p lies on segment s (give or take; the border's inner edge can be a double line)
+        tol = max(6, int((0.015 if any(s is e for e in edge) else 0.004) * max(H, W)))
+        return s['x0'] - tol <= p[0] <= s['x1'] + tol and s['y0'] - tol <= p[1] <= s['y1'] + tol
+    def ends(s):
+        if s['h']: c = (s['y0'] + s['y1']) // 2; return (s['x0'], c), (s['x1'], c)
+        c = (s['x0'] + s['x1']) // 2; return (c, s['y0']), (c, s['y1'])
+    cand = [s for s in segs if s not in div and s['len'] > (0.12 * W if s['h'] else 0.12 * H)]
+    grew = True
+    while grew:
+        grew = False
+        for s in cand:
+            if s in div: continue
+            a, b = ends(s)
+            if any(touches(a, d) for d in div if d['h'] != s['h']) and any(touches(b, d) for d in div if d['h'] != s['h']):
+                div.append(s); grew = True
+    m = np.zeros_like(ink)
+    for s in div:
+        cv2.rectangle(m, (int(s['x0']), int(s['y0'])), (int(s['x1']), int(s['y1'])), 255, -1)
+    return m, border
+
+# ---------------------------------------------------------------- splitting ink between titles
+
+def _cut(ink, titles, box, depth=0):
+    """Split box (x0, y0, x1, y1) between the titles in it, so each part has one title. A drawing's title sits under
+    it, so the likeliest split across is a little way under a title; a split down is a clear gap between columns.
+    Returns [(box, [titles])]."""
+    if len(titles) <= 1 or depth > 12: return [(box, titles)]
+    x0, y0, x1, y1 = box
+    sub = ink[y0:y1, x0:x1] > 0
+    h, w = sub.shape
+    if h < 4 or w < 4: return [(box, titles)]
+    rows = sub.sum(axis=1).astype(float); cols = sub.sum(axis=0).astype(float)
+    win = max(3, int(0.004 * max(ink.shape)))
+    rows_w = np.convolve(rows, np.ones(win), 'same') / win; cols_w = np.convolve(cols, np.ones(win), 'same') / win
+    H = ink.shape[0]
+    cands = []                                # (ink crossing as a share, axis, at)
+    def ok(axis, c):
+        if axis == 0:
+            a = [t for t in titles if t['cy'] < c]; b = [t for t in titles if t['cy'] >= c]
+            bad = any(t['box'][1] - 2 < c < t['box'][3] + 2 for t in titles) or \
+                  any(c < t['box'][1] < c + max(5 * t['h'], 0.035 * H) for t in titles)     # the gap over a title is its own
+        else:
+            a = [t for t in titles if t['cx'] < c]; b = [t for t in titles if t['cx'] >= c]
+            bad = any(t['box'][0] - 2 < c < t['box'][2] + 2 for t in titles)
+        return a and b and not bad, a, b
+    # across, a little way under each title
+    for T in titles:
+        lo = int(T['box'][3]) - y0 + 2; hi = min(h - 1, lo + int(0.05 * H))
+        if hi <= lo: continue
+        i = lo + int(np.argmin(rows_w[lo:hi])); c = i + y0
+        good, a, b = ok(0, c)
+        if good: cands.append((rows_w[i] / w, 0, c, a, b))
+    # clear gaps, either way
+    for axis, prof, n, base, span in ((0, rows_w, h, y0, w), (1, cols_w, w, x0, h)):
+        clear = prof <= max(1.0, 0.004 * span)
+        i = 0
+        while i < n:
+            if not clear[i]: i += 1; continue
+            j = i
+            while j < n and clear[j]: j += 1
+            if 0 < i and j < n:
+                c = base + i + (j - i) // 2
+                good, a, b = ok(axis, c)
+                if good: cands.append((prof[i:j].mean() / span - 0.001 * (j - i), axis, c, a, b))
+            i = j
+    cands = [c for c in cands if c[0] < 0.02]
+    if not cands: return [(box, titles)]
+    _, axis, c, a, b = min(cands, key=lambda c: c[0])
+    if axis == 0: A, B = (x0, y0, x1, c), (x0, c, x1, y1)
+    else: A, B = (x0, y0, c, y1), (c, y0, x1, y1)
+    return _cut(ink, a, A, depth + 1) + _cut(ink, b, B, depth + 1)
+
+def _assign(ink, ts, cell, H, W):
+    """Each piece of ink in cell goes to the title it sits over: the nearest title below it that it overlaps side to
+    side. A piece over no title (notes, a legend, the title block) goes to none. Returns {id(title): box}."""
+    x0, y0, x1, y1 = cell
+    sub = ink[y0:y1, x0:x1]
+    out = {}
+    if not sub.any(): return out
+    g = max(3, int(0.008 * max(H, W)))       # about 0.3" on a 34" sheet: a dimension string's gap
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * g + 1, 2 * g + 1))
+    blob = cv2.dilate(sub, k)
+    n, lab, st, _ = cv2.connectedComponentsWithStats((blob > 0).astype(np.uint8), 8)
+    reach = 0.2 * max(H, W)
+    for i in range(1, n):
+        cx0, cy0, cw, ch, area = st[i]
+        cx0 += x0; cy0 += y0; cx1, cy1 = cx0 + cw, cy0 + ch
+        best = None
+        for T in ts:
+            tx0, ty0, tx1, ty1 = T['box']
+            pad = 0.25 * (tx1 - tx0)
+            if cx1 < tx0 - pad or cx0 > tx1 + pad: continue          # not over it
+            if cy0 >= ty0: continue                                   # starts below the title's top: not over it
+            if cy1 - ty1 > max(3 * g, 0.5 * (ty0 - cy0)): continue    # mostly below it: not its drawing
+            d = max(0, ty0 - cy1)
+            if d > reach: continue
+            key = (d, abs(ty0 - (cy0 + cy1) / 2))
+            if best is None or key < best[0]: best = (key, T)
+        if best is None: continue
+        T = best[1]; b = out.get(id(T))
+        nb = (cx0 + g, cy0 + g, cx1 - g, cy1 - g)
+        out[id(T)] = nb if b is None else (min(b[0], nb[0]), min(b[1], nb[1]), max(b[2], nb[2]), max(b[3], nb[3]))
+    for T in ts:
+        b = out.get(id(T)); tb = T['box']
+        out[id(T)] = tb if b is None else (min(b[0], tb[0]), min(b[1], tb[1]), max(b[2], tb[2]), max(b[3], tb[3]))
+    return out
+
+# ---------------------------------------------------------------- one sheet
+
+def find_on_page(page, eng=None, progress=None, hint=None, cache=None):
+    """The drawings on a page: [{'box': (x0, y0, x1, y1) in the page's own points, 'title', 'kind', 'keep'}],
+    and the sheet's picture and its found boxes in picture pixels for showing them ('img', 'pix')."""
+    eng = eng or _ocr()
+    big, z = _render(page, LONG_SIDE)
+    import os, pickle
+    if cache and os.path.exists(cache):
+        t, sure, words = pickle.load(open(cache, 'rb'))
+    else:
+        t, sure = _which_way_up(big, eng, hint)
+    up = _turn(big, t)
+    if not (cache and os.path.exists(cache)):
+        if progress: progress('Reading the sheet\'s words')
+        words = _read(up, eng)
+        if cache: pickle.dump((t, sure, words), open(cache, 'wb'))
+    lines = _lines(words)
+    titles = _titles(lines)
+    # the geometry, on a smaller picture
+    f = GEOM_LONG / max(up.shape)
+    small = cv2.resize(up, (int(up.shape[1] * f), int(up.shape[0] * f)), interpolation=cv2.INTER_AREA)
+    # ink found on the big picture, then shrunk (a fine line shrunk first would fade to nothing)
+    fine = (cv2.resize(((up < 200) * 255).astype(np.uint8), small.shape[::-1], interpolation=cv2.INTER_AREA) > 40).astype(np.uint8) * 255
+    ink = (small < 200).astype(np.uint8) * 255
+    H, W = ink.shape
+    div, border = _dividers(fine)
+    for T in titles:
+        b = T['box']; T['box'] = tuple(int(round(v * f)) for v in b)
+        T['cx'] = (T['box'][0] + T['box'][2]) / 2; T['cy'] = (T['box'][1] + T['box'][3]) / 2
+    work = ink.copy(); work[div > 0] = 0
+    # words are left out of the drawings' shapes (a notes column beside a drawing would join it); titles are added back
+    for w_ in words:
+        x0_, y0_, x1_, y1_ = [int(round(v * f)) for v in w_[:4]]
+        work[max(0, y0_ - 1):y1_ + 2, max(0, x0_ - 1):x1_ + 2] = 0
+    # long level lines and dashed datum lines run from one elevation to the next: they don't join drawings
+    lk = cv2.getStructuringElement(cv2.MORPH_RECT, (max(20, W // 6), 1))
+    work[cv2.morphologyEx(work, cv2.MORPH_OPEN, lk) > 0] = 0
+    dk = cv2.getStructuringElement(cv2.MORPH_RECT, (max(20, W // 6), 1))
+    dashed = cv2.morphologyEx(cv2.morphologyEx(work, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (9, 1))), cv2.MORPH_OPEN, dk)
+    work[dashed > 0] = 0
+    # and so are letters the reader missed: small specks on their own
+    n_, lab_, st_, _ = cv2.connectedComponentsWithStats(work, 8)
+    small_ = np.where(np.maximum(st_[:, 2], st_[:, 3]) < max(4, int(0.006 * max(H, W))))[0]
+    if len(small_): work[np.isin(lab_, small_)] = 0
+    # panels: the sheet split by its dividing lines
+    free = ((div == 0)).astype(np.uint8)
+    if border is not None:                   # outside the border isn't a panel (it would join them all round the edge)
+        bx0, by0, bx1, by1 = [int(v) for v in border]
+        outside = np.ones_like(free); outside[by0:by1 + 1, bx0:bx1 + 1] = 0; free[outside > 0] = 0
+    free = cv2.erode(free, np.ones((3, 3), np.uint8))
+    n, lab, st, _ = cv2.connectedComponentsWithStats(free, 4)
+    found = []; cells = []
+    by_panel = {}
+    for T in titles:
+        cx, cy = int(T['cx']), int(T['cy'])
+        p = lab[min(H - 1, cy), min(W - 1, cx)]
+        by_panel.setdefault(p, []).append(T)
+    for p, ts in by_panel.items():
+        if p == 0: cell = (0, 0, W, H)
+        else:
+            x, y, w, h, _ = st[p]; cell = (int(x), int(y), int(x + w), int(y + h))
+        # the panel's own ink only (another panel's ink inside its bounding box is left out)
+        pw = work.copy()
+        if p: pw[lab != p] = 0
+        for box, group in _cut(pw, ts, cell):
+            cells.append((box, len(group)))
+            boxes = _assign(pw, group, box, H, W)
+            for T in group:
+                found.append(_mk(T, boxes[id(T)], f, up.shape, t, big.shape, z, page, shared=len(group) > 1))
+    return {'drawings': found, 'img': small, 'border': border, 'turn': t, 'sure': sure, 'dividers': div, 'cells': cells, 'titles': titles}
+
+def _mk(T, b, f, up_shape, t, big_shape, z, page, shared=False):
+    import pymupdf
+    kind = kind_of(T['title'])
+    # picture pixels -> the turned-back picture -> the page as shown -> the page's own points
+    pts = []
+    for (x, y) in ((b[0], b[1]), (b[2], b[1]), (b[0], b[3]), (b[2], b[3])):
+        X, Y = _unturn_pt(x / f, y / f, t, big_shape)
+        pts.append(pymupdf.Point(X / z, Y / z) * page.derotation_matrix)
+    r = pymupdf.Rect(min(p.x for p in pts), min(p.y for p in pts), max(p.x for p in pts), max(p.y for p in pts))
+    return {'box': tuple(r), 'pix': tuple(int(v) for v in b), 'title': T['title'], 'kind': kind,
+            'keep': kind in KEEP or kind == 'unknown', 'shared': shared}
+
+
+def find_in_pdf(path, pages=None, progress=None, cache_dir=None):
+    import pymupdf
+    doc = pymupdf.open(path); eng = _ocr(); hint = None
+    for i in (pages if pages is not None else range(len(doc))):
+        if progress: progress(f'Sheet {i + 1} of {len(doc)}')
+        c = None
+        if cache_dir:
+            import os, hashlib
+            c = os.path.join(cache_dir, hashlib.md5(path.encode()).hexdigest()[:8] + f'_{i}.pkl')
+        r = find_on_page(doc[i], eng, hint=hint, cache=c); r['page'] = i
+        if r['sure']: hint = r['turn']
+        yield r

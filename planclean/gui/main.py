@@ -2264,7 +2264,7 @@ class MainWindow(QMainWindow):
         if self.area_type.findText(guess) >= 0: self.area_type.setCurrentText(guess)
         self.elev_cb.setVisible(bool(self.plan and len(self.plan.elevations) > 1))     # (an elevation's too: a wrong letter can be fixed)
         if elev:
-            self.summary.setText(f'Elevation: {res.stats.get("removed", 0)} notes, dimensions and leaders taken off. Click Show original to compare.')
+            self.summary.setText(f'{"Building section" if res.stats.get("section") else "Elevation"}: {res.stats.get("removed", 0)} notes, dimensions and leaders taken off. Click Show original to compare.')
         self.elev_cb.clear(); self.elev_cb.addItem('Elevation: not set', '')
         for n in (self.plan.elevations if self.plan else []): self.elev_cb.addItem(n if n.upper().startswith('ELEV') else f'Elevation: {n}', n)
         if self.plan and len(self.plan.elevations) > 1 and not elev: self.elev_cb.addItem('All Elevations (an option for every one)', ALL_ELEVATIONS)

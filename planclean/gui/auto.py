@@ -438,6 +438,8 @@ class AutoReview(QDialog):
         if self.cur is None: return
         f, i = self.cur
         self.found.file(f)['pages'].pop(str(i), None); self.found.file(f)['done'] = False; self._changed(); self._draw_boxes()
+        import hashlib            # read afresh, which way up included (not from the words kept from last time)
+        (Path(self.plan.folder) / 'autofind_cache' / (hashlib.md5(f.encode()).hexdigest()[:8] + f'_{i}.pkl')).unlink(missing_ok=True)
         if self.job and not self.job.finished: self.job.cancel()
         self._start_finding(first=(f, i))
 

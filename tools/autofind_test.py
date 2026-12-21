@@ -11,6 +11,7 @@ COL = {'floor plan': (40, 140, 40), 'electrical plan': (200, 120, 0), 'elevation
        'unknown': (0, 160, 220)}
 
 def draw(r, path):
+    if r.get('cover'): return                                   # a cover sheet: nothing found, nothing drawn
     img = cv2.cvtColor(r['img'], cv2.COLOR_GRAY2BGR)
     img = (img * 0.55 + 255 * 0.45).astype(np.uint8)          # the sheet faded, so the boxes stand out
     if os.environ.get('DEBUG'):

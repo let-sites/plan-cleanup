@@ -72,17 +72,32 @@ def _which_way_up(img, eng, hint=None):
     s = 1200
     spots = [(0.5, 0.5), (0.25, 0.75), (0.75, 0.25), (0.25, 0.25), (0.75, 0.75)]
     crops = [img[max(0, int(H * fy) - s // 2):int(H * fy) + s // 2, max(0, int(W * fx) - s // 2):int(W * fx) + s // 2] for fx, fy in spots]
-    score = {}
+    score = {}; text = {}
     for t in (0, 90, 270):
-        n = 0
+        n = 0; ws = []
         for c in crops:
             r, _ = eng(np.ascontiguousarray(_turn(c, t)))
             n += sum(len(x[1]) for x in (r or []) if float(x[2]) > 0.85)
-        score[t] = n
+            ws += [x[1] for x in (r or []) if float(x[2]) > 0.55]
+        score[t] = n; text[t] = ws
     order = sorted(score, key=score.get, reverse=True)
     sure = score[order[0]] >= 1.3 * max(1, score[order[1]])
-    if not sure and hint is not None and score.get(hint, 0) >= 0.75 * score[order[0]]: return hint, False
-    return order[0], sure
+    if not sure and hint is not None and score.get(hint, 0) >= 0.75 * score[order[0]]: return hint, False, text[hint]
+    return order[0], sure, text[order[0]]
+
+
+COVER_WORDS = re.compile(r'COVER\s*SHEET|TITLE\s*SHEET|SHEET\s*INDEX|DRAWING\s*INDEX|INDEX\s*OF\s*DRAWINGS|TABLE\s*OF\s*CONTENTS|'
+                         r'GENERAL\s*NOTES|ABBREVIATIONS|CODE\s*(ANALYSIS|INFORMATION|SUMMARY)|PROJECT\s*(DATA|INFORMATION|TEAM|DIRECTORY)|'
+                         r'VICINITY|SHEET\s*LIST|SCOPE\s*OF\s*WORK|DEFERRED\s*SUBMITTAL|\bCOVER\b')
+
+def is_cover(texts):
+    """A cover sheet (a table of contents, general notes, the project's details) rather than drawings: several of
+    its headings, or a sheet index, and next to no drawing scales."""
+    t = ' '.join(texts).upper()
+    hits = {re.sub(r'\s+', ' ', m.group(0)) for m in COVER_WORDS.finditer(t)}
+    scales = sum(1 for x in texts if _is_scale(x.upper()))
+    index = any(re.search(r'INDEX|CONTENTS|SHEET LIST', h) for h in hits)
+    return (len(hits) >= 3 and scales <= 3) or (index and scales <= 1)
 
 def _lines(words):
     """Words joined into lines: [{'x0','y0','x1','y1','t','h'}], top to bottom."""
@@ -154,7 +169,7 @@ def _titles(lines):
 
 # ---------------------------------------------------------------- what a title says the drawing is
 
-KEEP = ('floor plan', 'electrical plan', 'elevation', 'section')
+KEEP = ('floor plan', 'electrical plan', 'elevation', 'interior elevation', 'section')
 
 def kind_of(title):
     t = title.upper()
@@ -303,7 +318,7 @@ def _assign(ink, ts, cell, H, W):
     k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * g + 1, 2 * g + 1))
     blob = cv2.dilate(sub, k)
     n, lab, st, _ = cv2.connectedComponentsWithStats((blob > 0).astype(np.uint8), 8)
-    reach = 0.2 * max(H, W)
+    reach = 0.2 * max(H, W); parts = {}
     for i in range(1, n):
         cx0, cy0, cw, ch, area = st[i]
         cx0 += x0; cy0 += y0; cx1, cy1 = cx0 + cw, cy0 + ch
@@ -319,9 +334,16 @@ def _assign(ink, ts, cell, H, W):
             key = (d, abs(ty0 - (cy0 + cy1) / 2))
             if best is None or key < best[0]: best = (key, T)
         if best is None: continue
-        T = best[1]; b = out.get(id(T))
-        nb = (cx0 + g, cy0 + g, cx1 - g, cy1 - g)
-        out[id(T)] = nb if b is None else (min(b[0], nb[0]), min(b[1], nb[1]), max(b[2], nb[2]), max(b[3], nb[3]))
+        parts.setdefault(id(best[1]), []).append((cx0 + g, cy0 + g, cx1 - g, cy1 - g, cw * ch))
+    # a drawing is its big pieces; small bits (a stray note, a tag, a leader) count only close to them
+    L = max(H, W); near = 0.02 * L
+    union = lambda bs: (min(b[0] for b in bs), min(b[1] for b in bs), max(b[2] for b in bs), max(b[3] for b in bs))
+    for tid, ps in parts.items():
+        big = [p for p in ps if p[4] >= (0.05 * L) ** 2] or [max(ps, key=lambda p: p[4])]
+        m = union(big)
+        keep = big + [p for p in ps if p not in big and p[0] >= m[0] - near and p[2] <= m[2] + near
+                      and p[1] >= m[1] - near and p[3] <= m[3] + near]
+        out[tid] = union(keep)
     for T in ts:
         b = out.get(id(T)); tb = T['box']
         out[id(T)] = tb if b is None else (min(b[0], tb[0]), min(b[1], tb[1]), max(b[2], tb[2]), max(b[3], tb[3]))
@@ -329,21 +351,74 @@ def _assign(ink, ts, cell, H, W):
 
 # ---------------------------------------------------------------- one sheet
 
+def _text_blocks(lines, tb):
+    """Notes columns: six or more lines of words stacked close, left edges lined up. Returns boxes (big picture px).
+    A drawing's title and scale are never one."""
+    ls = sorted((L for L in lines if len(L['t']) >= 8), key=lambda L: (L['y0'], L['x0']))
+    used = set(); out = []
+    for i, L in enumerate(ls):
+        if i in used: continue
+        group = [L]; used.add(i); last = L
+        for j in range(i + 1, len(ls)):
+            if j in used: continue
+            M = ls[j]; h = max(last['h'], M['h'])
+            if M['y0'] - last['y1'] > 2.5 * h: 
+                if M['y0'] - last['y1'] > 6 * h: break
+                continue
+            if abs(M['x0'] - group[0]['x0']) < 2.5 * h and M['y0'] >= last['y0']:
+                group.append(M); used.add(j); last = M
+        if len(group) >= 6:
+            out.append((min(g['x0'] for g in group), min(g['y0'] for g in group), max(g['x1'] for g in group), max(g['y1'] for g in group)))
+    return [b for b in out if not any(t[0] < b[2] and t[2] > b[0] and t[1] < b[3] and t[3] > b[1] for t in tb)]
+
+def _shaded(img):
+    """Where the sheet has shaded pictures (3D views, renderings, photos): big patches of many greys. A grey band
+    of one even tone (a wall's poche, a concrete fill) isn't one."""
+    H, W = img.shape; L = max(H, W)
+    mid = ((img > 70) & (img < 225)).astype(np.float32)
+    k = max(5, int(0.02 * L))
+    m = cv2.morphologyEx((cv2.blur(mid, (k, k)) > 0.6).astype(np.uint8), cv2.MORPH_OPEN, np.ones((k, k), np.uint8))
+    n, lab, st, _ = cv2.connectedComponentsWithStats(m, 8)
+    out = np.zeros((H, W), np.uint8)
+    for j in range(1, n):
+        if st[j][4] < (0.025 * L) ** 2: continue
+        v = img[lab == j]; v = v[(v > 40) & (v < 235)]
+        if len(v) and v.std() > 11: out[lab == j] = 1
+    return out
+
+def _slanted(ink, L):
+    """Line work that is mostly on a slant (a 3D view), not level and plumb (a plan or an elevation)."""
+    segs = cv2.HoughLinesP(ink, 1, np.pi / 180, threshold=30, minLineLength=max(12, int(0.012 * L)), maxLineGap=2)
+    if segs is None: return False
+    d = segs.reshape(-1, 4).astype(float)
+    ln = np.hypot(d[:, 2] - d[:, 0], d[:, 3] - d[:, 1])
+    ang = np.degrees(np.arctan2(np.abs(d[:, 3] - d[:, 1]), np.abs(d[:, 2] - d[:, 0])))
+    slant = ln[(ang > 12) & (ang < 78)].sum(); total = ln.sum()
+    return total > 0 and slant > 0.45 * total and slant > 0.15 * L
+
 def find_on_page(page, eng=None, progress=None, hint=None, cache=None):
     """The drawings on a page: [{'box': (x0, y0, x1, y1) in the page's own points, 'title', 'kind', 'keep'}],
     and the sheet's picture and its found boxes in picture pixels for showing them ('img', 'pix')."""
     eng = eng or _ocr()
     big, z = _render(page, LONG_SIDE)
     import os, pickle
+    cover = False
     if cache and os.path.exists(cache):
         t, sure, words = pickle.load(open(cache, 'rb'))
+        cover = words is None or is_cover([w_[4] for w_ in words])
     else:
-        t, sure = _which_way_up(big, eng, hint)
+        t, sure, peek = _which_way_up(big, eng, hint)
+        cover = is_cover(peek)          # read enough of it already to tell: no need to read the rest
+        words = None
+        if not cover:
+            if progress: progress('Reading the sheet\'s words')
+            words = _read(_turn(big, t), eng)
+            cover = is_cover([w_[4] for w_ in words])
+        if cache: pickle.dump((t, sure, None if cover else words), open(cache, 'wb'))
+    if cover:
+        return {'drawings': [], 'img': None, 'border': None, 'turn': t, 'sure': sure, 'dividers': None, 'cells': [],
+                'titles': [], 'cover': True}
     up = _turn(big, t)
-    if not (cache and os.path.exists(cache)):
-        if progress: progress('Reading the sheet\'s words')
-        words = _read(up, eng)
-        if cache: pickle.dump((t, sure, words), open(cache, 'wb'))
     lines = _lines(words)
     titles = _titles(lines)
     # the geometry, on a smaller picture
@@ -358,6 +433,26 @@ def find_on_page(page, eng=None, progress=None, hint=None, cache=None):
         b = T['box']; T['box'] = tuple(int(round(v * f)) for v in b)
         T['cx'] = (T['box'][0] + T['box'][2]) / 2; T['cy'] = (T['box'][1] + T['box'][3]) / 2
     work = ink.copy(); work[div > 0] = 0
+    # notes columns go whole (their flag symbols and the bits of small print the reader missed too). A title read
+    # together with a note beside it ('... BATH 3 6.10 2X10 WOOD PLATFORM') stops where the notes start.
+    for b in _text_blocks(lines, []):
+        bx0, by0, bx1, by1 = [int(round(v * f)) for v in b]
+        inside = False
+        for T in titles:
+            tx0, ty0, tx1, ty1 = T['box']
+            if tx0 < bx1 and tx1 > bx0 and ty0 < by1 and ty1 > by0:
+                if tx0 < bx0 - 3:
+                    T['box'] = (tx0, ty0, bx0 - 3, ty1); T['cx'] = (tx0 + bx0) / 2
+                    # and its words: only those left of the notes
+                    ws = sorted((w_ for L in lines for w_ in L['ws'] if w_[2] * f <= bx0 + 2 and w_[0] * f >= tx0 - 2
+                                 and ty0 - 2 <= (w_[1] + w_[3]) / 2 * f <= ty0 + 1.2 * T['h'] * f and (w_[3] - w_[1]) >= 0.6 * T['h']),
+                                key=lambda w_: (round((w_[1] + w_[3]) / 2 / max(1, T['h'])), w_[0]))
+                    if ws:
+                        t_ = ''
+                        for w_ in ws: t_ = _join(t_, w_[4].upper()) if t_ else w_[4].upper()
+                        T['title'] = re.sub(r'\s+', ' ', t_).strip()
+                else: inside = True
+        if not inside: work[max(0, by0 - 3):by1 + 4, max(0, bx0 - 3):bx1 + 4] = 0
     # words are left out of the drawings' shapes (a notes column beside a drawing would join it); titles are added back
     for w_ in words:
         x0_, y0_, x1_, y1_ = [int(round(v * f)) for v in w_[:4]]
@@ -372,6 +467,28 @@ def find_on_page(page, eng=None, progress=None, hint=None, cache=None):
     n_, lab_, st_, _ = cv2.connectedComponentsWithStats(work, 8)
     small_ = np.where(np.maximum(st_[:, 2], st_[:, 3]) < max(4, int(0.006 * max(H, W))))[0]
     if len(small_): work[np.isin(lab_, small_)] = 0
+    # 3D views (shaded renderings) are never wanted: their ink goes, so it can't join a drawing's box
+    shade = _shaded(small)
+    if shade.any():
+        g = max(2, int(0.006 * max(H, W)))
+        # the whole picture, round its shaded faces (its outlines and white faces too), even where it touches a drawing
+        zone = cv2.morphologyEx(shade, cv2.MORPH_CLOSE, np.ones((8 * g, 8 * g), np.uint8))
+        nz, _lz, stz, _ = cv2.connectedComponentsWithStats(zone, 8)
+        for j in range(1, nz):
+            x, y, w_, h_, _a = stz[j]
+            work[max(0, y - 2 * g):y + h_ + 2 * g, max(0, x - 2 * g):x + w_ + 2 * g] = 0
+        n_, lab_, st_, _ = cv2.connectedComponentsWithStats(cv2.dilate(work, np.ones((g, g), np.uint8)), 8)
+        inside = np.bincount(lab_[shade > 0], minlength=n_); total = np.bincount(lab_.ravel(), minlength=n_)
+        drop = np.where(inside >= 0.25 * np.maximum(1, total))[0]; drop = drop[drop > 0]
+        if len(drop): work[np.isin(lab_, drop)] = 0
+    # ... and so are 3D views drawn in lines: most of their long lines run on a slant
+    g = max(2, int(0.006 * max(H, W)))
+    n_, lab_, st_, _ = cv2.connectedComponentsWithStats(cv2.dilate(work, np.ones((g, g), np.uint8)), 8)
+    for j in range(1, n_):
+        x, y, w_, h_, _a = st_[j]
+        if max(w_, h_) < 0.06 * max(H, W): continue
+        if _slanted(work[y:y + h_, x:x + w_] * (lab_[y:y + h_, x:x + w_] == j), max(H, W)):
+            work[y:y + h_, x:x + w_][lab_[y:y + h_, x:x + w_] == j] = 0
     # panels: the sheet split by its dividing lines
     free = ((div == 0)).astype(np.uint8)
     if border is not None:                   # outside the border isn't a panel (it would join them all round the edge)

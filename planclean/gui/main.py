@@ -3675,8 +3675,9 @@ class MainWindow(QMainWindow):
         many = len(self.plan.files) > 1
         lab = getattr(sh, 'label', None) or (f'{Path(f).stem} · Page {i + 1}' if many else f'Page {i + 1}')
         c = d['choice']; elev = res.stats.get('kind') == 'elevation'
-        if c == 'Option' or (c != 'Exterior elevation' and c != 'Building section' and not elev and is_option(res)): at = 'Option'
-        elif c in ('Exterior elevation', 'Building section'): at = 'Building section' if (c == 'Building section' or res.stats.get('section')) else c
+        if c == 'Option' or (c in ('Floor plan', 'Electrical plan', 'Let it decide') and not elev and is_option(res)): at = 'Option'
+        elif c in ('Exterior elevation', 'Interior elevation', 'Building section'):
+            at = 'Building section' if (c == 'Building section' or (c == 'Exterior elevation' and res.stats.get('section'))) else c
         elif elev: at = 'Building section' if res.stats.get('section') else 'Exterior elevation'
         else: at = 'Electrical plan'
         ev = ''

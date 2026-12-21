@@ -26,14 +26,17 @@ CHOICES = {
     'Electrical plan':     ('plan', 'Electrical plan'),
     'Option':              ('option', 'Option'),
     'Exterior elevation':  ('elevation', 'Exterior elevation'),
+    'Interior elevation':  ('elevation', 'Interior elevation'),
     'Building section':    ('section', 'Building section'),
     'Let it decide':       ('auto', ''),
 }
 FROM_KIND = {'floor plan': 'Floor plan', 'electrical plan': 'Electrical plan', 'elevation': 'Exterior elevation',
+             'interior elevation': 'Interior elevation',
              'section': 'Building section'}
 OPTION_RE = re.compile(r'\bOPT(\.|ION|IONAL)?\b')
 
 FOUND_FILE = 'auto_found.json'
+FINDER_VERSION = 2       # sheets found by an older finder are found again (the words already read are kept)
 
 
 def choice_for(d):
@@ -51,12 +54,19 @@ class Found:
     'cleaning', 'added', 'failed'."""
     def __init__(self, folder):
         self.path = Path(folder) / FOUND_FILE
-        try: self.files = json.loads(self.path.read_text())['files']
-        except Exception: self.files = {}
+        try: d = json.loads(self.path.read_text())
+        except Exception: d = {}
+        self.files = d.get('files', {})
+        if self.files and d.get('version') != FINDER_VERSION:
+            for v in self.files.values():          # what you changed or already cleaned stays; the rest is found again
+                for i in [i for i, p in v['pages'].items()
+                          if not any(x.get('user') or x.get('state') in ('added', 'queued', 'cleaning') for x in p['items'])]:
+                    del v['pages'][i]
+                v['done'] = False
 
     def save(self):
         tmp = self.path.with_suffix('.tmp')
-        tmp.write_text(json.dumps({'files': self.files}, indent=1)); os.replace(tmp, self.path)
+        tmp.write_text(json.dumps({'version': FINDER_VERSION, 'files': self.files}, indent=1)); os.replace(tmp, self.path)
 
     def file(self, f):
         return self.files.setdefault(f, {'pages': {}, 'done': False})
@@ -69,7 +79,7 @@ class Found:
         for d in r['drawings']:
             items.append({'box': [round(v, 2) for v in d['box']], 'title': d['title'], 'kind': d['kind'],
                           'choice': choice_for(d), 'keep': bool(d['keep']), 'scale': d.get('scale', 0), 'state': ''})
-        self.file(f)['pages'][str(i)] = {'turn': r.get('turn', 0), 'items': items}
+        self.file(f)['pages'][str(i)] = {'turn': r.get('turn', 0), 'items': items, 'cover': bool(r.get('cover'))}
 
     def all_items(self):
         for f, v in self.files.items():
@@ -88,7 +98,7 @@ def _find_worker(jobs, cache_dir, q):
         for path, pages in jobs:
             n = len(pymupdf.open(path))
             for r in autofind.find_in_pdf(path, pages, cache_dir=cache_dir):
-                q.put(('page', path, r['page'], {'drawings': r['drawings'], 'turn': r['turn']}))
+                q.put(('page', path, r['page'], {'drawings': r['drawings'], 'turn': r['turn'], 'cover': r.get('cover', False)}))
                 q.put(('progress', f'{Path(path).stem}: sheet {r["page"] + 1} of {n} read', None, None))
             q.put(('file_done', path, None, None))
         q.put(('done', None, None, None))
@@ -150,9 +160,16 @@ class BoxItem(QGraphicsRectItem):
         a = 40 if self.isSelected() else 18
         self.setBrush(QBrush(QColor(c.red(), c.green(), c.blue(), a if (d['keep'] or st == 'added') else 8)))
         mark = '✓ ' if st == 'added' else '⚠ ' if st == 'failed' else '' if d['keep'] else '✗ '
-        what = d['choice'] if (d['keep'] or st) else f'skip ({d.get("kind") or "?"})'
-        self.label.setText(f'{mark}{what}: {d.get("title") or "(no title)"}'[:70])
-        self.label.setBrush(c.darker(130)); self.label.setPos(self.rect().topLeft() + QPointF(3, 3))
+        if d['keep'] or st: self.label.setText(f'{mark}{d["choice"]}: {d.get("title") or "(no title)"}'[:48])
+        else: self.label.setText('✗ skip')
+        self.label.setBrush(c.darker(130)); self.place_label()
+
+    def place_label(self):
+        """The label at the box's top left corner as it's seen (a sheet shown turned upright turns the box too)."""
+        r = self.rect(); corners = [r.topLeft(), r.topRight(), r.bottomLeft(), r.bottomRight()]
+        v = self.scene().views()[0] if self.scene() and self.scene().views() else None
+        if v is None: self.label.setPos(r.topLeft()); return
+        self.label.setPos(min(corners, key=lambda p: (lambda q: q.x() + q.y())(v.mapFromScene(p))))
 
     def itemChange(self, change, value):
         if change == QGraphicsRectItem.ItemSelectedHasChanged:
@@ -163,7 +180,7 @@ class BoxItem(QGraphicsRectItem):
     def _edges(self, pos):
         """Which edges the point is near: a string of l, r, t, b."""
         v = self.scene().views()[0] if self.scene() and self.scene().views() else None
-        k = EDGE / max(1e-6, v.transform().m11()) if v else EDGE
+        k = EDGE / max(1e-6, (v.transform().m11() ** 2 + v.transform().m12() ** 2) ** 0.5) if v else EDGE
         r = self.rect(); e = ''
         if abs(pos.x() - r.left()) < k: e += 'l'
         elif abs(pos.x() - r.right()) < k: e += 'r'
@@ -192,7 +209,7 @@ class BoxItem(QGraphicsRectItem):
             if 'r' in how: r.setRight(max(r0.right() + dx, r0.left() + 10))
             if 't' in how: r.setTop(min(r0.top() + dy, r0.bottom() - 10))
             if 'b' in how: r.setBottom(max(r0.bottom() + dy, r0.top() + 10))
-        self.setRect(r); self.label.setPos(r.topLeft() + QPointF(3, 3))
+        self.setRect(r); self.place_label()
 
     def mouseReleaseEvent(self, e):
         if self._grab and self.rect() != self._grab[2]: self.on_change(self)
@@ -303,6 +320,7 @@ class AutoReview(QDialog):
         name = f'{Path(f).stem} · Page {i + 1}' if many else f'Page {i + 1}'
         p = self.found.page(f, i)
         if p is None: return f'{name}   …'
+        if p.get('cover') and not p['items']: return f'{name}   cover sheet'
         n = sum(1 for d in p['items'] if d['keep'])
         done = sum(1 for d in p['items'] if d.get('state') == 'added')
         return f'{name}   ' + (f'{n} to clean' if n else 'nothing to clean') + (f', {done} ✓' if done else '')
@@ -324,7 +342,7 @@ class AutoReview(QDialog):
         sh = PdfSheet(self.docs[f], i); self._sheet = sh
         self.view.scene_.clear(); self.boxes = []
         pm = self.view.scene_.addPixmap(sh.pixmap()); pm.setZValue(0)
-        self.view.setSceneRect(pm.boundingRect())
+        self.view.setSceneRect(pm.boundingRect()); self._turned = None
         self._draw_boxes()
         self.view.fit()
 
@@ -336,9 +354,13 @@ class AutoReview(QDialog):
         for b in self.boxes: self.view.scene_.removeItem(b)
         self.boxes = []
         f, i = self.cur; p = self.found.page(f, i)
+        turn = (p or {}).get('turn', 0) or 0
+        if turn != getattr(self, '_turned', None):          # a sheet drawn sideways: shown the way its words read
+            self.view.resetTransform(); self.view.rotate(turn); self._turned = turn; self.view.fit()
         if p is not None:
             for d in p['items']:
                 b = BoxItem(self._rect_of(d['box']), d, self._box_moved, self._box_picked); self.view.scene_.addItem(b); self.boxes.append(b)
+                b.place_label()
         self._fill_side()
 
     def _fill_side(self, picked=None):
@@ -348,6 +370,9 @@ class AutoReview(QDialog):
         f, i = self.cur; p = self.found.page(f, i)
         if p is None:
             self.sheet_lbl.setText('<i>Still reading this sheet…</i>'); return
+        if p.get('cover'):
+            self.sheet_lbl.setText('<b>A cover sheet</b> (index, notes, project details): nothing on it to clean. '
+                                   'Use + Add a box if it does have a drawing.'); return
         n = len(p['items'])
         self.sheet_lbl.setText(f'<b>{n} drawing{"s" if n != 1 else ""} found on this sheet.</b>' if n else
                                '<b>No drawings found on this sheet.</b> Use + Add a box if it has one.')

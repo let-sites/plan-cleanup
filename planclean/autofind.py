@@ -64,7 +64,26 @@ def _read(img, eng, tile=1600, step=1400):
                 out.append((*box, t.strip(), c))
     return out
 
-def _which_way_up(img, eng, hint=None):
+def _text_turn(page):
+    """When the PDF has real text in it: which way most of its letters run, as the sheet is shown, and so the turn
+    that makes them read left to right (None when there's too little text, or no clear way)."""
+    import pymupdf
+    try: d = page.get_text('dict')
+    except Exception: return None
+    m = page.rotation_matrix; m = pymupdf.Matrix(m.a, m.b, m.c, m.d, 0, 0)
+    n = {0: 0, 90: 0, 270: 0, 180: 0}
+    for b in d.get('blocks', []):
+        for L in b.get('lines', []):
+            c = sum(len(sp.get('text', '').strip()) for sp in L.get('spans', []))
+            if not c: continue
+            v = pymupdf.Point(L['dir']) * m
+            if abs(v.x) > 0.9: n[0 if v.x > 0 else 180] += c
+            elif abs(v.y) > 0.9: n[90 if v.y < 0 else 270] += c
+    tot = sum(n.values()); t = max(n, key=n.get)
+    if tot < 150 or n[t] < 0.7 * tot or t == 180: return None
+    return t
+
+def _which_way_up(img, eng, hint=None, only=None):
     """0, 90 or 270: how much to turn the picture so its words read left to right (a sheet drawn sideways).
     Returns (turn, sure). Words read sideways or upside down come out as fewer confident letters. When two ways
     read about as well, hint (the way the set's other sheets read) decides."""
@@ -73,13 +92,14 @@ def _which_way_up(img, eng, hint=None):
     spots = [(0.5, 0.5), (0.25, 0.75), (0.75, 0.25), (0.25, 0.25), (0.75, 0.75)]
     crops = [img[max(0, int(H * fy) - s // 2):int(H * fy) + s // 2, max(0, int(W * fx) - s // 2):int(W * fx) + s // 2] for fx, fy in spots]
     score = {}; text = {}
-    for t in (0, 90, 270):
+    for t in ((only,) if only is not None else (0, 90, 270)):
         n = 0; ws = []
         for c in crops:
             r, _ = eng(np.ascontiguousarray(_turn(c, t)))
             n += sum(len(x[1]) for x in (r or []) if float(x[2]) > 0.85)
             ws += [x[1] for x in (r or []) if float(x[2]) > 0.55]
         score[t] = n; text[t] = ws
+    if only is not None: return only, True, text[only]
     order = sorted(score, key=score.get, reverse=True)
     sure = score[order[0]] >= 1.3 * max(1, score[order[1]])
     if not sure and hint is not None and score.get(hint, 0) >= 0.75 * score[order[0]]: return hint, False, text[hint]
@@ -407,6 +427,21 @@ def _unscaled_titles(lines, titles, img):
         out.append({'title': t, 'box': (L['x0'], L['y0'], L['x1'], L['y1']), 'h': L['h'], 'scale': '', 'ghost': True})
     return out
 
+def _sheet_title(lines, img):
+    """A sheet with no scaled titles may have one name for the whole sheet across its top ('MAIN LEVEL -
+    ELECTRICAL'): the biggest lettering near the top, saying what kind of drawing it is."""
+    H, W = img.shape[:2]
+    if not lines: return None
+    hs = sorted(L['h'] for L in lines); med = hs[len(hs) // 2]
+    best = None
+    for L in lines:
+        if L['y1'] > 0.15 * H or L['x0'] > 0.75 * W or L['h'] < 1.5 * med: continue
+        if len(re.sub(r'[^A-Z]', '', L['t'])) < 5 or kind_of(L['t']) in ('unknown', 'detail', '3d view', 'key plan'): continue
+        if best is None or L['h'] > best['h']: best = L
+    if best is None: return None
+    return {'title': best['t'], 'box': (best['x0'], best['y0'], best['x1'], best['y1']), 'h': best['h'], 'scale': '',
+            'sheet': True}
+
 def _shaded(img):
     """Where the sheet has shaded pictures (3D views, renderings, photos): big patches of many greys. A grey band
     of one even tone (a wall's poche, a concrete fill) isn't one."""
@@ -443,7 +478,7 @@ def find_on_page(page, eng=None, progress=None, hint=None, cache=None):
         t, sure, words = pickle.load(open(cache, 'rb'))
         cover = words is None or is_cover([w_[4] for w_ in words])
     else:
-        t, sure, peek = _which_way_up(big, eng, hint)
+        t, sure, peek = _which_way_up(big, eng, hint, only=_text_turn(page))
         cover = is_cover(peek)          # read enough of it already to tell: no need to read the rest
         words = None
         if not cover:
@@ -458,6 +493,10 @@ def find_on_page(page, eng=None, progress=None, hint=None, cache=None):
     lines = _lines(words)
     titles = _titles(lines)
     titles += _unscaled_titles(lines, titles, up)
+    sheet_t = None
+    if not titles:
+        sheet_t = _sheet_title(lines, up)
+        if sheet_t: titles = [sheet_t]
     # the geometry, on a smaller picture
     f = GEOM_LONG / max(up.shape)
     small = cv2.resize(up, (int(up.shape[1] * f), int(up.shape[0] * f)), interpolation=cv2.INTER_AREA)
@@ -539,7 +578,7 @@ def find_on_page(page, eng=None, progress=None, hint=None, cache=None):
         cx, cy = int(T['cx']), int(T['cy'])
         p = lab[min(H - 1, cy), min(W - 1, cx)]
         by_panel.setdefault(p, []).append(T)
-    for p, ts in by_panel.items():
+    for p, ts in ([] if sheet_t else by_panel.items()):
         if p == 0: cell = (0, 0, W, H)
         else:
             x, y, w, h, _ = st[p]; cell = (int(x), int(y), int(x + w), int(y + h))
@@ -552,6 +591,42 @@ def find_on_page(page, eng=None, progress=None, hint=None, cache=None):
             for T in group:
                 if T.get('ghost'): continue
                 found.append(_mk(T, boxes[id(T)], f, up.shape, t, big.shape, z, page, shared=len(group) > 1))
+    if sheet_t:
+        # one name for the sheet: each panel with a drawing in it (the sheet's one big panel, or an options sheet's
+        # boxes) is a drawing of that kind. Panels too thin to hold one (the title's strip, the title block) aren't.
+        found = []; L_ = max(H, W); k = 0
+        # a PDF with real text: the title as written, rather than as read off the picture
+        try:
+            import pymupdf
+            tr = pymupdf.Rect(_mk(sheet_t, sheet_t['box'], f, up.shape, t, big.shape, z, page)['box'])
+            txt = re.sub(r'\s+', ' ', page.get_textbox(tr + (-2, -2, 2, 2)) or '').strip().upper()
+            if len(re.sub(r'[^A-Z]', '', txt)) >= 5: sheet_t['title'] = txt
+        except Exception: pass
+        def _split(x, y, w, h, p, axis):
+            # light lines between boxes that the sheet's dividers missed: lines right across the panel
+            fp = (fine[y:y + h, x:x + w] > 0) | (div[y:y + h, x:x + w] > 0)
+            cov = cv2.dilate(fp.astype(np.uint8), np.ones((3, 3), np.uint8)).mean(axis)
+            m = int(0.06 * L_); cuts = [i for i in range(m, len(cov) - m) if cov[i] > 0.8]
+            out = []; a = 0
+            for c_ in cuts + [len(cov)]:
+                if c_ - a > m: out.append((a, c_))
+                a = c_ + 1
+            return out if len(out) > 1 else [(0, len(cov))]
+        parts = []
+        for p in range(1, n):
+            x, y, w, h, _ = st[p]
+            if w < 0.12 * L_ or h < 0.12 * L_: continue
+            for (a, b_) in _split(x, y, w, h, p, 1):          # rows
+                for (c_, d_) in _split(x, y + a, w, b_ - a, p, 0):   # then columns
+                    parts.append((x + c_, y + a, d_ - c_, b_ - a, p))
+        for (x, y, w, h, p) in sorted(parts, key=lambda q: (q[1] // max(1, int(0.05 * L_)), q[0])):
+            pw = work[y:y + h, x:x + w] * (lab[y:y + h, x:x + w] == p)
+            ys, xs = np.nonzero(pw)
+            if len(xs) < 50 or xs.max() - xs.min() < 0.06 * L_ or ys.max() - ys.min() < 0.06 * L_: continue
+            k += 1
+            T = dict(sheet_t, title=sheet_t['title'] if k == 1 else f"{sheet_t['title']} ({k})")
+            b = (int(x + xs.min()), int(y + ys.min()), int(x + xs.max()) + 1, int(y + ys.max()) + 1)
+            cells.append((b, 1)); found.append(_mk(T, b, f, up.shape, t, big.shape, z, page))
     return {'drawings': found, 'img': small, 'border': border, 'turn': t, 'sure': sure, 'dividers': div, 'cells': cells, 'titles': titles}
 
 def _mk(T, b, f, up_shape, t, big_shape, z, page, shared=False):
@@ -583,7 +658,7 @@ def find_in_pdf(path, pages=None, progress=None, cache_dir=None):
         if progress: progress(f'Sheet {i + 1} of {len(doc)}')
         c = None
         if cache_dir:
-            import os, hashlib
+            import os, hashlib; os.makedirs(cache_dir, exist_ok=True)
             c = os.path.join(cache_dir, hashlib.md5(path.encode()).hexdigest()[:8] + f'_{i}.pkl')
         r = find_on_page(doc[i], eng, hint=hint, cache=c); r['page'] = i
         if r['sure']: hint = r['turn']

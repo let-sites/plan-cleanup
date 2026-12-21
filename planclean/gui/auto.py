@@ -36,7 +36,7 @@ FROM_KIND = {'floor plan': 'Floor plan', 'electrical plan': 'Electrical plan', '
 OPTION_RE = re.compile(r'\bOPT(\.|ION|IONAL)?\b')
 
 FOUND_FILE = 'auto_found.json'
-FINDER_VERSION = 3       # sheets found by an older finder are found again (the words already read are kept)
+FINDER_VERSION = 4       # sheets found by an older finder are found again (the words already read are kept)
 
 
 # a plan's title words that only say which plan it is; any other real word names an option (GOURMET KITCHEN)

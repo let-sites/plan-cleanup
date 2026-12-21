@@ -797,6 +797,11 @@ class MainWindow(QMainWindow):
     def publish_update(self):
         import pc_update
         if not (self.admin() and self.settings.team_dir()): return
+        try: head = (Path(__file__).resolve().parents[2] / '.git' / 'HEAD').read_text().strip()
+        except OSError: head = ''
+        if head.endswith('/auto-find-drawings'):        # the Auto mode test copy never goes out to the team
+            QMessageBox.information(self, 'Publish Update', 'This is the Auto mode test version (the auto-find-drawings branch), '
+                                    'so it can\'t be sent to the team.\n\nSwitch back to main to publish an update.'); return
         d = QDialog(self); d.setWindowTitle('Publish Update'); v = QVBoxLayout(d)
         v.addWidget(QLabel(f'<b>Send Plan Cleanup {pc_update.next_version()} to everyone on the team</b>'))
         from PySide6.QtWidgets import QRadioButton

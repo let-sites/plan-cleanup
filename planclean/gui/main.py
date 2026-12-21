@@ -1118,6 +1118,7 @@ class MainWindow(QMainWindow):
         self.plan.save()
         self.set_builder(d.builder_name())
         self.load(d.paths, d.sheet_index); self.fill_items()
+        if getattr(d, 'auto', False): QTimer.singleShot(0, self.open_auto); return
         if self.profile is not None and not (self.profile.symbols or self.profile.dwg_block_map) and self.admin() and self._can_teach():
             QTimer.singleShot(0, self.open_teach)             # a new builder: straight into teaching its symbols
 

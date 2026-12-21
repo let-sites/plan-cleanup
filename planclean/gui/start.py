@@ -423,6 +423,9 @@ class StartDialog(QDialog):
         row = QHBoxLayout()
         row.addStretch()
         c = _big('Cancel'); c.clicked.connect(self.reject); row.addWidget(c)
+        self.auto = False          # Open in Auto mode: every drawing in the PDF found by itself
+        self.auto_next = _big('Open in Auto mode'); self.auto_next.setToolTip('Find every plan, elevation and section in the PDF by itself, then look the boxes over')
+        self.auto_next.clicked.connect(self.go_auto); row.addWidget(self.auto_next)
         self.next = _big('Next', primary=True); self.next.clicked.connect(self.go_next); row.addWidget(self.next)
         v.addLayout(row)
         self.stack.addWidget(p1)
@@ -645,9 +648,12 @@ class StartDialog(QDialog):
     def update_state(self, *_):
         if not hasattr(self, 'start'): return
         self.next.setEnabled(bool(self.paths and self.builder_name() and self.plan_name.text().strip())); self.bset.setEnabled(bool(self.builder_name()))
-        self.next.setText('Open')
+        self.next.setText('Open'); self.auto_next.setEnabled(self.next.isEnabled())
         self.start.setEnabled(self.sheets.currentRow() >= 0)
         self.sheet_index = max(self.sheets.currentRow(), 0)
+
+    def go_auto(self):
+        self.auto = True; self.accept()
 
     def go_next(self):
         self.accept()      # the sheet is picked in the main window's sheet list

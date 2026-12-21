@@ -36,13 +36,29 @@ FROM_KIND = {'floor plan': 'Floor plan', 'electrical plan': 'Electrical plan', '
 OPTION_RE = re.compile(r'\bOPT(\.|ION|IONAL)?\b')
 
 FOUND_FILE = 'auto_found.json'
-FINDER_VERSION = 2       # sheets found by an older finder are found again (the words already read are kept)
+FINDER_VERSION = 3       # sheets found by an older finder are found again (the words already read are kept)
 
+
+# a plan's title words that only say which plan it is; any other real word names an option (GOURMET KITCHEN)
+BASE_WORDS = set("""UNIT UNITS LEVEL LEVELS FLOOR FLOORS PLAN PLANS RCP REFLECTED CEILING ELECTRICAL LIGHTING POWER FIRST SECOND
+THIRD FOURTH 1ST 2ND 3RD 4TH MAIN UPPER LOWER BASEMENT GARDEN STANDARD BASE TYPICAL TYP OVERALL ROOF WITH AND THE ALL
+FLR FL ELEV ELEVATION UNFINISHED FINISHED""".split())
+
+def _names_option(title):
+    """A plan titled with more than which unit and level it is ('LEVEL 2 GOURMET KITCHEN RCP') is an option.
+    Misread bits ('UNITD-LCVCLZRCP') and titles saying STANDARD don't count."""
+    t = (title or '').upper()
+    if OPTION_RE.search(t): return True
+    if re.search(r'\bSTANDARD\b|\bBASE\b', t): return False
+    words = re.findall(r'[A-Z]{3,}', re.sub(r'\bUNIT\s+[A-Z]\b', ' ', t))
+    real = [w for w in words if w not in BASE_WORDS and re.search(r'[AEIOU]', w) and not re.search(r'N[I1]+T|LEVEL|RCP|LCV|LVL', w)
+            and not re.search(r'[^AEIOUY]{4}', w)]
+    return len(real) >= 1
 
 def choice_for(d):
     """What a found drawing is, as Auto mode offers it."""
     c = FROM_KIND.get(d.get('kind'), 'Let it decide')
-    if c in ('Floor plan', 'Electrical plan') and OPTION_RE.search((d.get('title') or '').upper()): c = 'Option'
+    if c in ('Floor plan', 'Electrical plan') and _names_option(d.get('title')): c = 'Option'
     return c
 
 
@@ -79,6 +95,11 @@ class Found:
         for d in r['drawings']:
             items.append({'box': [round(v, 2) for v in d['box']], 'title': d['title'], 'kind': d['kind'],
                           'choice': choice_for(d), 'keep': bool(d['keep']), 'scale': d.get('scale', 0), 'state': ''})
+        # a sheet of interior elevations: its few other drawings ('LEVEL 2 PWDR', 'LEVEL 1 OPT. BATH 3') are too
+        ie = sum(1 for d in items if d['kind'] == 'interior elevation')
+        if items and ie >= 0.6 * len(items):
+            for d in items:
+                if d['kind'] in ('floor plan', 'unknown'): d['choice'] = 'Interior elevation'; d['keep'] = True
         self.file(f)['pages'][str(i)] = {'turn': r.get('turn', 0), 'items': items, 'cover': bool(r.get('cover'))}
 
     def all_items(self):
@@ -483,8 +504,11 @@ class AutoReview(QDialog):
         if not elec: return
         for i, p in pages.items():
             if i in elec: continue
+            plans = any(d['choice'] in ('Floor plan', 'Option', 'Electrical plan') for d in p['items'])
             for d in p['items']:
-                if d['choice'] in ('Floor plan', 'Option', 'Let it decide') and not d.get('user') and d.get('state') != 'added':
+                if d.get('user') or d.get('state') == 'added': continue
+                # (cabinet elevations drawn beside the floor plans go with those plans' options)
+                if d['choice'] in ('Floor plan', 'Option', 'Let it decide') or (plans and d['choice'] == 'Interior elevation'):
                     d['keep'] = False
         if self.cur and self.cur[0] == f: self._draw_boxes()
         self._fill_pages()

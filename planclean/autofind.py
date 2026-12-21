@@ -334,7 +334,20 @@ def _assign(ink, ts, cell, H, W):
             key = (d, abs(ty0 - (cy0 + cy1) / 2))
             if best is None or key < best[0]: best = (key, T)
         if best is None: continue
-        parts.setdefault(id(best[1]), []).append((cx0 + g, cy0 + g, cx1 - g, cy1 - g, cw * ch))
+        T = best[1]
+        # another drawing's title inside this piece (two drawings touching): split it just under that title
+        inner = sorted((Tk for Tk in ts if Tk is not T and cy0 < Tk['box'][1] and Tk['box'][3] < T['box'][1]
+                        and cx0 <= Tk['box'][0] and Tk['box'][2] <= cx1), key=lambda Tk: Tk['box'][3])
+        if not inner:
+            parts.setdefault(id(T), []).append((cx0 + g, cy0 + g, cx1 - g, cy1 - g, cw * ch)); continue
+        m = lab[cy0 - y0:cy1 - y0, cx0 - x0:cx1 - x0] == i
+        cuts = [cy0] + [int(Tk['box'][3]) + g for Tk in inner] + [cy1]
+        for owner, a, b in zip(inner + [T], cuts[:-1], cuts[1:]):
+            seg = m[max(0, a - cy0):max(0, b - cy0)]
+            ys, xs = np.nonzero(seg)
+            if not len(ys): continue
+            sx0, sx1 = cx0 + xs.min(), cx0 + xs.max() + 1; sy0, sy1 = a + ys.min(), a + ys.max() + 1
+            parts.setdefault(id(owner), []).append((sx0 + g, sy0 + g, sx1 - g, sy1 - g, (sx1 - sx0) * (sy1 - sy0)))
     # a drawing is its big pieces; small bits (a stray note, a tag, a leader) count only close to them
     L = max(H, W); near = 0.02 * L
     union = lambda bs: (min(b[0] for b in bs), min(b[1] for b in bs), max(b[2] for b in bs), max(b[3] for b in bs))
@@ -370,6 +383,29 @@ def _text_blocks(lines, tb):
         if len(group) >= 6:
             out.append((min(g['x0'] for g in group), min(g['y0'] for g in group), max(g['x1'] for g in group), max(g['y1'] for g in group)))
     return [b for b in out if not any(t[0] < b[2] and t[2] > b[0] and t[1] < b[3] and t[3] > b[1] for t in tb)]
+
+def _underlined(img, L):
+    """A line of words with a rule drawn under it (as a drawing's title has)."""
+    h = int(L['h']); x0, x1 = int(L['x0']), int(L['x1'])
+    band = img[int(L['y1']) + 1:int(L['y1']) + 2 * h, max(0, x0 - h):x1 + h] < 160
+    if not band.size: return False
+    return band.sum(axis=1).max() >= 0.8 * (x1 - x0)
+
+def _unscaled_titles(lines, titles, img):
+    """Lines lettered as big as the sheet's drawing titles but with no scale under them: the name of a view that
+    isn't drawn to scale (a 3D view). They claim the ink over them like a title does, so it can't join a real
+    drawing's box, and are never kept."""
+    if not titles: return []
+    th = sorted(T['h'] for T in titles)[len(titles) // 2]
+    out = []
+    for L in lines:
+        t = L['t']
+        if L['h'] < 0.85 * th or L['h'] > 2.5 * th or len(re.sub(r'[^A-Z]', '', t)) < 6 or _is_scale(t): continue
+        if L['x1'] - L['x0'] > 0.45 * img.shape[1] or not _underlined(img, L): continue
+        if any(T['box'][0] - th < L['x1'] and T['box'][2] + th > L['x0'] and T['box'][1] - 2 * th < L['y1'] and T['box'][3] + 2 * th > L['y0']
+               for T in titles): continue
+        out.append({'title': t, 'box': (L['x0'], L['y0'], L['x1'], L['y1']), 'h': L['h'], 'scale': '', 'ghost': True})
+    return out
 
 def _shaded(img):
     """Where the sheet has shaded pictures (3D views, renderings, photos): big patches of many greys. A grey band
@@ -421,6 +457,7 @@ def find_on_page(page, eng=None, progress=None, hint=None, cache=None):
     up = _turn(big, t)
     lines = _lines(words)
     titles = _titles(lines)
+    titles += _unscaled_titles(lines, titles, up)
     # the geometry, on a smaller picture
     f = GEOM_LONG / max(up.shape)
     small = cv2.resize(up, (int(up.shape[1] * f), int(up.shape[0] * f)), interpolation=cv2.INTER_AREA)
@@ -513,6 +550,7 @@ def find_on_page(page, eng=None, progress=None, hint=None, cache=None):
             cells.append((box, len(group)))
             boxes = _assign(pw, group, box, H, W)
             for T in group:
+                if T.get('ghost'): continue
                 found.append(_mk(T, boxes[id(T)], f, up.shape, t, big.shape, z, page, shared=len(group) > 1))
     return {'drawings': found, 'img': small, 'border': border, 'turn': t, 'sure': sure, 'dividers': div, 'cells': cells, 'titles': titles}
 

@@ -83,6 +83,35 @@ def _text_turn(page):
     if tot < 150 or n[t] < 0.7 * tot or t == 180: return None
     return t
 
+def _pdf_words(page, z, t, shape):
+    """The PDF's own text, as words on the picture turned by t (the same shape _read gives), or None when the
+    sheet has too little real text to go by (its words are drawn as lines, or it's a scan)."""
+    import pymupdf
+    try: d = page.get_text('dict')
+    except Exception: return None
+    m = page.rotation_matrix; mv = pymupdf.Matrix(m.a, m.b, m.c, m.d, 0, 0)
+    H, W = shape
+    want = {0: (1, 0), 90: (0, -1), 270: (0, 1)}[t]
+    out = []; n = 0
+    for b in d.get('blocks', []):
+        for L in b.get('lines', []):
+            txt = ' '.join(sp.get('text', '') for sp in L.get('spans', [])).strip()
+            txt = re.sub(r'\s+', ' ', txt)
+            if not txt: continue
+            n += len(txt)
+            v = pymupdf.Point(L['dir']) * mv
+            if abs(v.x - want[0]) > 0.1 or abs(v.y - want[1]) > 0.1: continue
+            r = pymupdf.Rect(L['bbox']) * m
+            x0, y0, x1, y1 = r.x0 * z, r.y0 * z, r.x1 * z, r.y1 * z
+            if t == 90: x0, y0, x1, y1 = H - 1 - y1, x0, H - 1 - y0, x1
+            elif t == 270: x0, y0, x1, y1 = y0, W - 1 - x1, y1, W - 1 - x0
+            # a line's box is its letters' height plus some leading: trimmed to about the capitals' height
+            sz = max(sp.get('size', 0) for sp in L.get('spans', [])) * z
+            if sz and (y1 - y0) > 0.8 * sz:
+                c = (y0 + y1) / 2 + 0.08 * sz; y0, y1 = c - 0.36 * sz, c + 0.36 * sz
+            out.append((x0, y0, x1, y1, txt, 1.0))
+    return out if n >= 400 and len(out) >= 20 else None
+
 def _which_way_up(img, eng, hint=None, only=None):
     """0, 90 or 270: how much to turn the picture so its words read left to right (a sheet drawn sideways).
     Returns (turn, sure). Words read sideways or upside down come out as fewer confident letters. When two ways
@@ -163,28 +192,42 @@ def _is_scale(t):
 def _titles(lines):
     """A drawing's title: the line(s) of words just above a scale, starting about where the scale starts."""
     out = []
-    used = set()
-    for i, S in enumerate(lines):
-        if not _is_scale(S['t']): continue
+    used = set(); done = set()
+    # first the usual titles (over their scale, starting where it starts), then big titles with their scale small at
+    # their right end, from what's left (so one can't take a scale that's another title's)
+    for wide, S in [(w_, S) for w_ in (False, True) for S in lines]:
+        if not _is_scale(S['t']) or id(S) in done: continue
         if 'SCALE' in S['t'] and re.search(r'GRAPHIC|BAR', S['t']): continue
         # the scale may also be written on the title's own line ('FRONT ELEVATION  SCALE: 1/4"')
         cands = [L for L in lines if L is not S and id(L) not in used
-                 and S['y0'] - 3.2 * max(S['h'], L['h']) < L['y1'] <= S['y0'] + 0.3 * S['h']
-                 and L['x0'] < S['x1'] + 6 * S['h'] and L['x1'] > S['x0'] - 3 * S['h']
-                 and abs(L['x0'] - S['x0']) < max(6 * S['h'], 0.5 * (L['x1'] - L['x0']))
-                 and not _is_scale(L['t']) and len(re.sub(r'[^A-Z]', '', L['t'])) >= 3]
+                 and not _is_scale(L['t']) and len(re.sub(r'[^A-Z]', '', L['t'])) >= 3
+                 and ((S['y0'] - 3.2 * max(S['h'], L['h']) < L['y1'] <= S['y0'] + 0.3 * S['h']
+                       and L['x0'] < S['x1'] + 6 * S['h'] and L['x1'] > S['x0'] - 3 * S['h']
+                       and abs(L['x0'] - S['x0']) < max(6 * S['h'], 0.5 * (L['x1'] - L['x0'])))
+                      # or a big title with its scale small at its right end, just under its baseline
+                      or (wide and L['h'] > 1.6 * S['h'] and L['y0'] < S['y0']
+                          and (abs(L['x1'] - S['x1']) < 4.5 * L['h'] or L['x0'] < S['x0'] < L['x1'] + 7 * L['h'])
+                          and S['y0'] - 1.5 * L['h'] < L['y1'] <= S['y1'] + 0.6 * S['h']))]
         if not cands: continue
         # the title's lines: the nearest above the scale, and up to two more over it, each close to the one below
         cands.sort(key=lambda L: -L['y1'])
         group = [cands[0]]
-        for L in cands[1:]:
+        L0 = cands[0]
+        beside = not (S['y0'] - 3.2 * max(S['h'], L0['h']) < L0['y1'] <= S['y0'] + 0.3 * S['h'] and abs(L0['x0'] - S['x0']) < max(6 * S['h'], 0.5 * (L0['x1'] - L0['x0'])))
+        # (a big title with its scale small at its right end: the lines over it needn't be near the scale)
+        above = cands[1:] if not beside else sorted(
+            (L for L in lines if L is not S and id(L) not in used and L is not L0 and not _is_scale(L['t'])
+             and len(re.sub(r'[^A-Z]', '', L['t'])) >= 3 and L['y1'] <= L0['y0'] + 0.3 * L0['h']), key=lambda L: -L['y1'])
+        for L in above:
             if group[-1]['y0'] - L['y1'] < 1.2 * max(L['h'], group[-1]['h']) and len(group) < 3 \
                     and abs(L['x0'] - group[-1]['x0']) < 3 * group[-1]['h'] and L['h'] > 0.6 * group[-1]['h']: group.append(L)
         group.reverse()
         for L in group: used.add(id(L))
         t = ' '.join(L['t'] for L in group)
         box = (min(L['x0'] for L in group + [S]), min(L['y0'] for L in group), max(L['x1'] for L in group + [S]), S['y1'])
-        out.append({'title': re.sub(r'\s+', ' ', t).strip(), 'box': box, 'h': max(L['h'] for L in group), 'scale': S['t']})
+        t = re.sub(r'^\d{1,2}\s+(?=\d(ST|ND|RD|TH)\b|[A-Z])', '', re.sub(r'\s+', ' ', t).strip())    # the drawing's number bubble
+        done.add(id(S))
+        out.append({'title': t, 'box': box, 'h': max(L['h'] for L in group), 'scale': S['t']})
     return out
 
 # ---------------------------------------------------------------- what a title says the drawing is
@@ -193,7 +236,9 @@ KEEP = ('floor plan', 'electrical plan', 'elevation', 'interior elevation', 'sec
 
 def kind_of(title):
     t = title.upper()
-    if re.search(r'D[\'’]?TL\b|DETAIL|FLASHING|PARAPET|COPING|CANOPY|SILL|JAMB|HEADER|TRANSITION|TERMINATION|OVERHANG|CONN', t) \
+    if re.search(r'D[\'’]?TL\b|DETAIL|FLASHING|PARAPET|COPING|CANOPY|SILL|JAMB|HEADER|TRANSITION|TERMINATION|OVERHANG|CONN|LEDGER|SOFFIT|BLOCKING|BASE\s*OF\s*WALL|CHASE|SHELVING|RADON|'
+                 r'\bTRIM\b|BRACKET|AWNING|KNEE\s*WALL|ASSEMBL|GUARDRAIL|FRAME-?OUT|THERMAL|ENVELOPE|DIAGRAM|EXTERIOR\s*LIGHT|'
+                 r'GARAGE\s*DOOR\b(?!.*PLAN)|HEADER|GABLE\s*END|SHOWER|TUB\b|FURRED', t) \
             or re.search(r'WALL\s*SECT', t): return 'detail'
     if re.search(r'\b3D\b|AXON|PERSPECTIVE|ISOMETRIC|RENDER|\bVIEW\b|BIRD', t): return '3d view'
     if re.search(r'KEY\s*PLAN|SITE\s*PLAN|PLOT\s*PLAN|VICINITY', t): return 'key plan'
@@ -477,6 +522,12 @@ def find_on_page(page, eng=None, progress=None, hint=None, cache=None):
     if cache and os.path.exists(cache):
         t, sure, words = pickle.load(open(cache, 'rb'))
         cover = words is None or is_cover([w_[4] for w_ in words])
+    elif _text_turn(page) is not None and _pdf_words(page, z, _text_turn(page), big.shape) is not None:
+        # the PDF has its words in it: no need to read them off the picture
+        t = _text_turn(page); sure = True
+        words = _pdf_words(page, z, t, big.shape)
+        cover = is_cover([w_[4] for w_ in words])
+        if cache: pickle.dump((t, sure, None if cover else words), open(cache, 'wb'))
     else:
         t, sure, peek = _which_way_up(big, eng, hint, only=_text_turn(page))
         cover = is_cover(peek)          # read enough of it already to tell: no need to read the rest
@@ -509,6 +560,10 @@ def find_on_page(page, eng=None, progress=None, hint=None, cache=None):
         b = T['box']; T['box'] = tuple(int(round(v * f)) for v in b)
         T['cx'] = (T['box'][0] + T['box'][2]) / 2; T['cy'] = (T['box'][1] + T['box'][3]) / 2
     work = ink.copy(); work[div > 0] = 0
+    # the title block down the sheet's right side: behind a line right down the sheet, near its right edge
+    cov = cv2.dilate(fine, np.ones((3, 3), np.uint8)).astype(bool).mean(0)
+    tbx = next((x for x in range(int(0.8 * W), int(0.99 * W)) if cov[x] >= 0.93), None)
+    if tbx is not None: work[:, max(0, tbx - 2):] = 0
     # notes columns go whole (their flag symbols and the bits of small print the reader missed too). A title read
     # together with a note beside it ('... BATH 3 6.10 2X10 WOOD PLATFORM') stops where the notes start.
     for b in _text_blocks(lines, []):
@@ -530,9 +585,10 @@ def find_on_page(page, eng=None, progress=None, hint=None, cache=None):
                 else: inside = True
         if not inside: work[max(0, by0 - 3):by1 + 4, max(0, bx0 - 3):bx1 + 4] = 0
     # words are left out of the drawings' shapes (a notes column beside a drawing would join it); titles are added back
+    wmask = np.zeros_like(work)
     for w_ in words:
         x0_, y0_, x1_, y1_ = [int(round(v * f)) for v in w_[:4]]
-        work[max(0, y0_ - 1):y1_ + 2, max(0, x0_ - 1):x1_ + 2] = 0
+        work[max(0, y0_ - 1):y1_ + 2, max(0, x0_ - 1):x1_ + 2] = 0; wmask[max(0, y0_):y1_ + 1, max(0, x0_):x1_ + 1] = 1
     # long level lines and dashed datum lines run from one elevation to the next: they don't join drawings
     lk = cv2.getStructuringElement(cv2.MORPH_RECT, (max(20, W // 6), 1))
     work[cv2.morphologyEx(work, cv2.MORPH_OPEN, lk) > 0] = 0
@@ -565,6 +621,23 @@ def find_on_page(page, eng=None, progress=None, hint=None, cache=None):
         if max(w_, h_) < 0.06 * max(H, W): continue
         if _slanted(work[y:y + h_, x:x + w_] * (lab_[y:y + h_, x:x + w_] == j), max(H, W)):
             work[y:y + h_, x:x + w_][lab_[y:y + h_, x:x + w_] == j] = 0
+    # ... and so are tables (a notes column's frame, a wall legend): once their words are gone, little but the long
+    # straight lines of their frame and rows is left
+    n_, lab_, st_, _ = cv2.connectedComponentsWithStats(cv2.dilate(work, np.ones((g, g), np.uint8)), 8)
+    for j in range(1, n_):
+        x, y, w_, h_, _a = st_[j]
+        if max(w_, h_) < 0.05 * max(H, W): continue
+        part = (work[y:y + h_, x:x + w_] > 0) & (lab_[y:y + h_, x:x + w_] == j)
+        u8 = part.astype(np.uint8)
+        long_ = cv2.morphologyEx(u8, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (max(10, int(0.3 * w_)), 1))) | \
+                cv2.morphologyEx(u8, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(10, int(0.3 * h_)))))
+        if not long_.sum() or (part & (long_ == 0)).sum() >= 0.35 * part.sum(): continue
+        if wmask[y:y + h_, x:x + w_].mean() < 0.1: continue        # a table is full of words; a drawing's walls aren't
+        # a closed frame: a long line along each of its four sides (part of a plan drawn in a few long walls isn't)
+        e = g + 3                # (the parts were found dilated: their box is a little bigger than their lines)
+        sides = [long_[:e].any(0).mean(), long_[-e:].any(0).mean(), long_[:, :e].any(1).mean(), long_[:, -e:].any(1).mean()]
+        if min(sides) > 0.4 and sum(sides) > 2.8:
+            work[y:y + h_, x:x + w_][part] = 0
     # panels: the sheet split by its dividing lines
     free = ((div == 0)).astype(np.uint8)
     if border is not None:                   # outside the border isn't a panel (it would join them all round the edge)
@@ -590,6 +663,7 @@ def find_on_page(page, eng=None, progress=None, hint=None, cache=None):
             boxes = _assign(pw, group, box, H, W)
             for T in group:
                 if T.get('ghost'): continue
+                if boxes.get(id(T)) is None: continue
                 found.append(_mk(T, boxes[id(T)], f, up.shape, t, big.shape, z, page, shared=len(group) > 1))
     if sheet_t:
         # one name for the sheet: each panel with a drawing in it (the sheet's one big panel, or an options sheet's

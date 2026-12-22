@@ -3683,6 +3683,12 @@ class MainWindow(QMainWindow):
         ev = ''
         try: ev = self.guess_elevation(res) or (self.page_elevation(sh) if sh is not None else '')
         except Exception: pass
+        if d.get('choice') == 'Blank plan' or not ev:          # drawn for one elevation: its title says which
+            from .auto import elevation_of
+            letter = elevation_of(d.get('title'))
+            if letter:
+                names = list(getattr(self.plan, 'elevations', None) or [])
+                ev = next((n for n in names if re.fullmatch(rf"(ELEV(ATION)?\.?\s*)?{letter}\b.*", n.strip().upper())), letter)
         if not ev and self.plan.elevations:
             from planclean.plan import guess_page_elevation
             try: ev = guess_page_elevation(d.get('title') or '', self.plan.elevations)
@@ -3697,6 +3703,7 @@ class MainWindow(QMainWindow):
         if at == 'Option' and m:                # its name from the title found on the sheet: OPTIONAL FLEX/BATH
             it.title = re.sub(r'\s+', ' ', m.group(0)).strip(' -:').title(); self.plan.save()
         self.fill_items()
+        return it
 
     def save_plan_dwg(self):
         """Write every area in the plan into one drawing."""

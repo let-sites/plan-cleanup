@@ -24,6 +24,7 @@ from .sources import PdfSheet
 CHOICES = {
     'Floor plan':          ('blank?', 'Electrical plan'),    # blank, unless switches and lights are found on it
     'Electrical plan':     ('plan', 'Electrical plan'),
+    'Blank plan':          ('blank', 'Electrical plan'),    # cleaned blank, then the electrical copied onto it
     'Option':              ('option', 'Option'),
     'Exterior elevation':  ('elevation', 'Exterior elevation'),
     'Interior elevation':  ('elevation', 'Interior elevation'),
@@ -36,13 +37,32 @@ FROM_KIND = {'floor plan': 'Floor plan', 'electrical plan': 'Electrical plan', '
 OPTION_RE = re.compile(r'\bOPT(\.|ION|IONAL)?\b')
 
 FOUND_FILE = 'auto_found.json'
-FINDER_VERSION = 4       # sheets found by an older finder are found again (the words already read are kept)
+FINDER_VERSION = 5       # sheets found by an older finder are found again (the words already read are kept)
 
 
 # a plan's title words that only say which plan it is; any other real word names an option (GOURMET KITCHEN)
 BASE_WORDS = set("""UNIT UNITS LEVEL LEVELS FLOOR FLOORS PLAN PLANS RCP REFLECTED CEILING ELECTRICAL LIGHTING POWER FIRST SECOND
 THIRD FOURTH 1ST 2ND 3RD 4TH MAIN UPPER LOWER BASEMENT GARDEN STANDARD BASE TYPICAL TYP OVERALL ROOF WITH AND THE ALL
-FLR FL ELEV ELEVATION UNFINISHED FINISHED""".split())
+FLR FL ELEV ELEVATION UNFINISHED FINISHED CRAWL SPACE""".split())
+
+def elevation_of(title):
+    """Which elevation a drawing is drawn for, from its title: 1ST LEVEL FLOOR PLAN - 'A' -> 'A', or ''."""
+    t = (title or '').upper()
+    m = re.search(r"[-–:]\s*['‘’\"`]\s*([A-Z])\s*['‘’\"`]", t) or re.search(r"\bELEV(?:ATION|\.)?\s+['‘’\"]?([A-H])['‘’\"]?\s*$", t)
+    return m.group(1) if m else ''
+
+def level_of(title):
+    """Which level a plan is of, the same however it's written: 'crawl', 'basement', '1', '2', '3', 'roof', or ''.
+    A unit's name goes with it (townhomes: UNIT A - LEVEL 2 -> 'A2')."""
+    t = (title or '').upper()
+    u = re.search(r'\bUNIT\s+([A-Z0-9])\b', t); u = u.group(1) if u else ''
+    if re.search(r'CRAWL', t): return u + 'crawl'
+    if re.search(r'BASEMENT|LOWER\s+LEVEL|GARDEN\s+LEVEL', t): return u + 'basement'
+    if re.search(r'ROOF', t): return u + 'roof'
+    for k, pat in (('1', r'\b(1ST|FIRST|MAIN)\b|LEVEL\s*1\b|\bL1\b'), ('2', r'\b(2ND|SECOND|UPPER)\b|LEVEL\s*2\b|\bL2\b'),
+                   ('3', r'\b(3RD|THIRD)\b|LEVEL\s*3\b'), ('4', r'\b(4TH|FOURTH)\b|LEVEL\s*4\b')):
+        if re.search(pat, t): return u + k
+    return u + ''
 
 def _names_option(title):
     """A plan titled with more than which unit and level it is ('LEVEL 2 GOURMET KITCHEN RCP') is an option.
@@ -511,19 +531,32 @@ class AutoReview(QDialog):
         self._update_status()
 
     def _settle_floor_plans(self, f):
-        """A set with electrical plans: its floor plans are the same levels without the electrical, so plans on
-        sheets with no electrical plan (floor plan, plumbing and roof sheets, options on them too) are skipped.
+        """A set with electrical plans: its floor plans are the same levels without the electrical, so they're skipped
+        (options on them too: a blank option isn't needed). Except a floor plan drawn for one elevation ('1ST LEVEL
+        FLOOR PLAN - 'B'') whose level has no electrical plan of its own for that elevation: it's cleaned as a blank
+        plan and the level's electrical (drawn once for every elevation) is copied onto it.
         On an electrical sheet everything stays ticked, and anything you ticked yourself stays ticked."""
         pages = self.found.file(f)['pages']
         elec = {i for i, p in pages.items() if any(d['kind'] == 'electrical plan' for d in p['items'])}
         if not elec: return
+        own, every = {}, {}                  # (level, elevation) -> its electrical plan; level -> one for every elevation
+        for i, p in pages.items():
+            for j, d in enumerate(p['items']):
+                if d['choice'] != 'Electrical plan' or _names_option(d.get('title')): continue
+                lv, ev = level_of(d.get('title')), elevation_of(d.get('title'))
+                if not lv: continue
+                if ev: own.setdefault((lv, ev), (i, j))
+                else: every.setdefault(lv, (i, j))
         for i, p in pages.items():
             if i in elec: continue
-            plans = any(d['choice'] in ('Floor plan', 'Option', 'Electrical plan') for d in p['items'])
+            plans = any(d['choice'] in ('Floor plan', 'Option', 'Electrical plan', 'Blank plan') for d in p['items'])
             for d in p['items']:
                 if d.get('user') or d.get('state') == 'added': continue
+                lv, ev = level_of(d.get('title')), elevation_of(d.get('title'))
+                if d['choice'] in ('Floor plan', 'Blank plan') and lv and ev and (lv, ev) not in own and lv in every:
+                    d['choice'] = 'Blank plan'; d['keep'] = True; d['copy_from'] = list(every[lv]); continue
                 # (cabinet elevations drawn beside the floor plans go with those plans' options)
-                if d['choice'] in ('Floor plan', 'Option', 'Let it decide') or (plans and d['choice'] == 'Interior elevation'):
+                if d['choice'] in ('Floor plan', 'Blank plan', 'Option', 'Let it decide') or (plans and d['choice'] == 'Interior elevation'):
                     d['keep'] = False
         if self.cur and self.cur[0] == f: self._draw_boxes()
         self._fill_pages()
@@ -632,8 +665,10 @@ class AutoCleaner:
                 if kind == 'done':
                     try:
                         payload.stats['inches_per_pt'] = job.prof.inches_per_pt
-                        self.main._auto_add(f, i, d, attach_to_page(payload, job.prof, d['box']))
+                        it = self.main._auto_add(f, i, d, attach_to_page(payload, job.prof, d['box']))
                         d['state'] = 'added'; self.done += 1
+                        if it is not None: d['result_file'] = it.result_file
+                        self._copy_electrical()
                     except Exception:
                         d['state'] = 'failed'; d['error'] = traceback.format_exc()[-800:]; self.failed += 1
                 elif kind == 'failed':
@@ -647,6 +682,31 @@ class AutoCleaner:
             msg = f'Auto mode: {self.done} drawing{"s" if self.done != 1 else ""} cleaned and added to the plan'
             msg += f', {self.failed} failed (shown in red in Auto mode).' if self.failed else '. Look them over, then Export DWGs.'
             self.main.statusBar().showMessage(msg, 0)
+
+    def _copy_electrical(self):
+        """Blank plans whose electrical plan is in the plan too: the electrical copied onto them, as Copy Electrical
+        From… does by hand."""
+        from planclean.copyelec import copy_electrical
+        plan = self.main.plan
+        if plan is None: return
+        by_file = {it.result_file: k for k, it in enumerate(plan.items)}
+        for f, i, d in self.found.all_items():
+            if d.get('choice') != 'Blank plan' or d.get('state') != 'added' or d.get('copied') or not d.get('copy_from'): continue
+            try: src = self.found.file(f)['pages'][str(d['copy_from'][0])]['items'][d['copy_from'][1]]
+            except (KeyError, IndexError, TypeError):
+                try: src = self.found.file(f)['pages'][d['copy_from'][0]]['items'][d['copy_from'][1]]
+                except Exception: continue
+            if src.get('state') != 'added': continue
+            a, b = by_file.get(src.get('result_file')), by_file.get(d.get('result_file'))
+            if a is None or b is None: continue
+            try:
+                res = plan.result(plan.items[b])
+                r = copy_electrical(plan.result(plan.items[a]), res, src.get('title') or 'electrical plan')
+                plan.replace(b, res); d['result_file'] = plan.items[b].result_file
+                d['copied'] = {k: r.get(k) for k in ('symbols', 'wires', 'notes', 'check', 'fit')}
+            except Exception:
+                d['copied'] = {'error': traceback.format_exc()[-800:]}
+        self.main.fill_items()
 
     def _show(self):
         m = self.main

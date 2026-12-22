@@ -3745,11 +3745,17 @@ class MainWindow(QMainWindow):
             letter = elevation_of(d.get('title'))
             if letter:
                 names = list(getattr(self.plan, 'elevations', None) or [])
-                ev = next((n for n in names if re.fullmatch(rf"(ELEV(ATION)?\.?\s*)?{letter}\b.*", n.strip().upper())), letter)
+                from planclean.plan import elevation_name
+                ev = elevation_name(letter, names)
         if not ev and self.plan.elevations:
             from planclean.plan import guess_page_elevation
             try: ev = guess_page_elevation(d.get('title') or '', self.plan.elevations)
             except Exception: ev = ''
+        if not ev:          # townhomes: each unit is its own group ('UNIT A - LEVEL 2 RCP' goes with Unit A)
+            u = re.search(r'\bUNITS?\s+([A-Z0-9])\b', (d.get('title') or '').upper())
+            if u:
+                ev = next((n for n in self.plan.elevations if n.upper() == f'UNIT {u.group(1)}'), f'Unit {u.group(1)}')
+        if ev and ev not in self.plan.elevations: self.plan.elevations.append(ev); self.plan.save()
         level = ''
         if not is_elev(at):
             t = ' '.join(' '.join(x.lines) for x in res.texts if x.kind == 'title') + ' ' + (d.get('title') or '')

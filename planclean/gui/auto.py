@@ -300,6 +300,56 @@ class SheetBoxes(QGraphicsView):
         super().mouseReleaseEvent(e)
 
 
+# ---------------------------------------------------------------- small helpers
+
+def res_kind(it):
+    return 'elevation' if it.area_type in ('Exterior elevation', 'Interior elevation', 'Building section') else 'plan'
+
+
+class quiet:
+    """While Auto mode fills a drawing in by itself: the main window's message boxes and questions are answered
+    with their default and not shown."""
+    def __init__(self, main): self.main = main
+
+    def __enter__(self):
+        from planclean.gui import main as M
+        self.M = M; self.saved = (M.QMessageBox, M.QInputDialog)
+        class Box:
+            Yes, No, Cancel, Ok = QMessageBox.Yes, QMessageBox.No, QMessageBox.Cancel, QMessageBox.Ok
+            @staticmethod
+            def information(*a, **k): return QMessageBox.Ok
+            warning = critical = information
+            @staticmethod
+            def question(*a, **k): return QMessageBox.No
+        class Ask:
+            @staticmethod
+            def getItem(*a, **k): return '', False
+            @staticmethod
+            def getText(*a, **k): return '', False
+        M.QMessageBox, M.QInputDialog = Box, Ask
+        return self
+
+    def __exit__(self, *exc):
+        self.M.QMessageBox, self.M.QInputDialog = self.saved
+        return False
+
+
+def notify(main, title, text):
+    """Done: a notification (and the Dock icon bounces) when the app isn't the one in front."""
+    try:
+        QApplication.alert(main, 0)
+        from PySide6.QtWidgets import QSystemTrayIcon
+        if QSystemTrayIcon.isSystemTrayAvailable():
+            tray = getattr(main, '_tray', None)
+            if tray is None:
+                tray = QSystemTrayIcon(main.windowIcon() if not main.windowIcon().isNull() else QApplication.windowIcon(), main)
+                main._tray = tray
+            tray.show(); tray.showMessage(title, text, QSystemTrayIcon.Information, 8000)
+        QApplication.beep()
+    except Exception:
+        pass
+
+
 # ---------------------------------------------------------------- the review window
 
 class AutoReview(QDialog):
@@ -338,7 +388,9 @@ class AutoReview(QDialog):
         self.bar = QProgressBar(); self.bar.setFixedWidth(520); self.bar.setTextVisible(True)
         r_ = QHBoxLayout(); r_.addStretch(); r_.addWidget(self.bar); r_.addStretch(); wv.addLayout(r_)
         self.wait_sub = QLabel(''); self.wait_sub.setAlignment(Qt.AlignCenter); self.wait_sub.setWordWrap(True)
-        self.wait_sub.setStyleSheet('font-size:13px;color:#555'); wv.addWidget(self.wait_sub); wv.addStretch(3)
+        self.wait_sub.setStyleSheet('font-size:13px;color:#555'); wv.addWidget(self.wait_sub)
+        self.wait_cancel = QPushButton('Cancel'); self.wait_cancel.clicked.connect(self._cancel_wait)
+        r2 = QHBoxLayout(); r2.addStretch(); r2.addWidget(self.wait_cancel); r2.addStretch(); wv.addLayout(r2); wv.addStretch(3)
         self.stack.addWidget(wait)
         sp = QSplitter(Qt.Horizontal); self.stack.addWidget(sp)
         self.pages = QListWidget(); self.pages.setMinimumWidth(210); self.pages.currentRowChanged.connect(self._show_page); sp.addWidget(self.pages)
@@ -528,7 +580,10 @@ class AutoReview(QDialog):
                     self.found.file(a)['done'] = True; self._settle_floor_plans(a); self.found.save()
                 elif kind == 'failed':
                     QMessageBox.warning(self, 'Auto mode', 'Finding the drawings stopped:\n\n' + str(a)[-1500:])
-            if self.job.finished: self.job = None
+            if self.job.finished:
+                self.job = None
+                if self._read_count() == len(self.sheets):
+                    notify(self.main, 'Auto mode: sheets read', f'Every sheet of {self.plan.name} is read. Look over the boxes, then Clean.')
         self._update_status()
 
     def _settle_floor_plans(self, f):
@@ -568,12 +623,39 @@ class AutoReview(QDialog):
     def _read_count(self):
         return sum(1 for f in self.files for i in range(len(self.docs[f])) if self.found.page(f, i) is not None)
 
+    def _cancel_wait(self):
+        cl = getattr(self.main, 'auto_cleaner', None)
+        if cl is not None and cl.busy():
+            if QMessageBox.question(self, 'Auto mode', 'Stop cleaning? The drawings already cleaned stay in the plan; '
+                                    'the rest stay ticked, so Clean carries on with them later.') == QMessageBox.Yes:
+                cl.cancel(); self._fill_pages(); self._draw_boxes()
+        else:
+            self.close()          # stops reading; Auto mode carries on from that sheet next time
+
     def _update_status(self):
         read = self._read_count()
         total = len(self.sheets); n = len(self._todo())
         finding = read < total and self.job is not None
-        self.stack.setCurrentIndex(0 if finding else 1)
+        cl = getattr(self.main, 'auto_cleaner', None)
+        cleaning = bool(cl and cl.busy())
+        self.stack.setCurrentIndex(0 if (finding or cleaning) else 1)
+        self.close_btn.setEnabled(not cleaning)
+        from PySide6.QtWidgets import QToolBar
+        for tb in self.main.findChildren(QToolBar): tb.setEnabled(not (cleaning or finding))     # nothing else to click meanwhile
+        self.main.menuBar().setEnabled(not (cleaning or finding))
+        if cleaning and not finding:
+            a, b = cl.progress()
+            filling = not (cl.queue or cl.running)
+            self.wait_lbl.setText('<b>Filling in room names, ceiling heights and fixtures…</b>' if filling else '<b>Cleaning the drawings…</b>')
+            self.bar.setRange(0, b); self.bar.setValue(a); self.bar.setFormat(f'{a} of {b} drawings')
+            self.wait_sub.setText('Each one goes into the plan as it\'s done. You can leave this window open and do something '
+                                  'else: you\'ll get a notification when they\'re all done.' + (f' ({cl.failed} failed so far.)' if cl.failed else ''))
+            self.wait_cancel.setText('Stop cleaning'); self._was_cleaning = True
+        elif getattr(self, '_was_cleaning', False) and not cleaning:
+            self._was_cleaning = False; self._fill_pages()
+            if self.cur: self._draw_boxes()
         if finding:
+            self.wait_lbl.setText('<b>Finding the drawings on every sheet…</b>'); self.wait_cancel.setText('Cancel')
             self.bar.setRange(0, total); self.bar.setValue(read); self.bar.setFormat(f'{read} of {total} sheets')
             done_now = read - getattr(self, '_read0', 0); spent = time.time() - getattr(self, '_t0', time.time())
             left = ''
@@ -636,15 +718,24 @@ class AutoCleaner:
 
     def __init__(self, main):
         self.main = main; self.queue = []; self.running = []; self.done = 0; self.failed = 0; self.total = 0
+        self.extras = []; self.ex = None; self.ex_total = 0
         self.timer = QTimer(main); self.timer.timeout.connect(self._tick)
         self.at_once = max(1, min(3, (os.cpu_count() or 2) // 3))
 
-    def busy(self): return bool(self.queue or self.running)
+    def busy(self): return bool(self.queue or self.running or self.extras or self.ex is not None)
 
     def text(self):
         if not self.busy(): return ''
+        if not (self.queue or self.running):
+            n = self.ex_total; k = n - len(self.extras)
+            return f'Filling in room names, ceiling heights and fixtures: {k} of {n}.'
         return (f'Cleaning: {self.done + self.failed} of {self.total} done'
                 + (f' ({self.failed} failed)' if self.failed else '') + '.')
+
+    def progress(self):
+        """(done, total) for the progress bar: cleaning, then filling in."""
+        if self.queue or self.running: return self.done + self.failed, max(1, self.total)
+        return self.ex_total - len(self.extras) - (1 if self.ex is not None else 0), max(1, self.ex_total)
 
     def add(self, tasks, found):
         self.found = found
@@ -658,7 +749,9 @@ class AutoCleaner:
     def cancel(self):
         for job, f, i, d in self.running: job.cancel(); d['state'] = ''
         for f, i, d in self.queue: d['state'] = ''
-        self.running = []; self.queue = []; self.timer.stop(); self.found.save(); self._show()
+        if self.ex is not None and self.ex.get('job') is not None: self.ex['job'].cancel()
+        self.running = []; self.queue = []; self.extras = []; self.ex = None; self.timer.stop(); self.found.save(); self._show()
+        self.main.statusBar().showMessage('Auto mode: cleaning stopped. What was already cleaned is in the plan.', 0)
 
     def _start_next(self):
         from planclean.jobs import CleanJob
@@ -684,19 +777,185 @@ class AutoCleaner:
                         d['state'] = 'added'; self.done += 1
                         if it is not None: d['result_file'] = it.result_file
                         self._copy_electrical()
+                        if it is not None and res_kind(it) != 'elevation': self.extras.append((f, i, d)); self.ex_total += 1
                     except Exception:
                         d['state'] = 'failed'; d['error'] = traceback.format_exc()[-800:]; self.failed += 1
                 elif kind == 'failed':
                     d['state'] = 'failed'; d['error'] = str(payload)[-800:]; self.failed += 1
             if job.finished: self.running.remove(entry)
         self._start_next()
+        if not (self.queue or self.running): self._extras_tick()      # cleaned everything: then fill in what's missing
         self.found.save()
         self._show()
         if not self.busy():
             self.timer.stop()
-            msg = f'Auto mode: {self.done} drawing{"s" if self.done != 1 else ""} cleaned and added to the plan'
+            msg = f'{self.done} drawing{"s" if self.done != 1 else ""} cleaned and added to the plan'
             msg += f', {self.failed} failed (shown in red in Auto mode).' if self.failed else '. Look them over, then Export DWGs.'
-            self.main.statusBar().showMessage(msg, 0)
+            self.main.statusBar().showMessage('Auto mode: ' + msg, 0)
+            notify(self.main, 'Auto mode: cleaning done', msg)
+
+    # ---- after cleaning: room names, ceiling heights and fixtures where a plan came out without them
+    def _extras_tick(self):
+        e = self.ex
+        if e is None:
+            if not self.extras: return
+            f, i, d = self.extras.pop(0)
+            self.ex = e = {'d': d, 'steps': None, 'thread': None, 'job': None}
+            try: self._extras_open(e)
+            except Exception: self._extras_end(e, traceback.format_exc()); return
+        try:
+            if e['thread'] is not None:
+                if e['thread'].is_alive(): return
+                r, e['thread'] = e['box'], None
+                e['d'].setdefault('extras_log', []).append(f"{e.get('step')}: {'error ' + repr(r)[:200] if isinstance(r, BaseException) else ('none found' if r is None else 'found')}")
+                if isinstance(r, BaseException) or r is None: self._extras_next(e); return
+                e['then'](r); return
+            if e['job'] is not None:
+                for kind, payload in e['job'].poll():
+                    if kind == 'done': job, e['job'] = e['job'], None; e['then_job'](payload); return
+                    if kind == 'failed': e['job'] = None; self._extras_next(e); return
+                return
+            self._extras_next(e)
+        except Exception:
+            self._extras_end(e, traceback.format_exc())
+
+    def _extras_open(self, e):
+        m = self.main; d = e['d']
+        k = next((n for n, it in enumerate(m.plan.items) if it.result_file == d.get('result_file')), None)
+        if k is None: raise RuntimeError('not in the plan')
+        with quiet(m): m.open_item(k)
+        res = m.result
+        if res is None or res.stats.get('kind') == 'elevation' or m.sheet is None or m.sheet.kind != 'pdf':
+            raise RuntimeError(f"nothing to fill: result {res is not None}, kind {res and res.stats.get('kind')}, sheet {m.sheet and m.sheet.kind}")
+        from planclean.heights import is_height
+        steps = []
+        if not any(t.kind == 'room' for t in res.texts): steps.append('rooms')
+        if not any(t.kind == 'room' and any(is_height(l) for l in t.lines) for t in res.texts) and \
+                not any(t.kind not in ('room', 'title') and any(is_height(l) for l in t.lines) for t in res.texts): steps.append('heights')
+        steps.append('fixtures')
+        e['k'] = k; e['steps'] = steps; e['added'] = False
+
+    def _extras_next(self, e):
+        if not e['steps']: self._extras_end(e); return
+        step = e['steps'].pop(0); e['step'] = step; getattr(self, '_ex_' + step)(e)
+
+    def _bg(self, e, fn, then):
+        import threading
+        def run():
+            try: e['box'] = fn()
+            except BaseException as x: e['box'] = x
+        e['box'] = None; e['then'] = then
+        e['thread'] = threading.Thread(target=run, daemon=True); e['thread'].start()
+
+    def _others(self):
+        m = self.main
+        return [sh for sh in m.sheets if sh is not m.sheet and sh.kind == 'pdf']
+
+    def _ex_rooms(self, e):
+        from planclean import rooms
+        from planclean.vec import in_region
+        m = self.main; others = self._others(); page, reg = m.sheet.page, tuple(m.region)
+        names = m.profile.room_names if m.profile else {}
+        if not others: self._extras_next(e); return
+        def work():
+            mine = [p for p in page.get_drawings() if in_region(p, reg)]
+            return rooms.find_rooms(mine, reg, [(k, sh.page) for k, sh in enumerate(others)], names)
+        def then(r):
+            k, found, _ = r
+            with quiet(m): m._add_rooms(found, others[k])
+            e['added'] = True; self._extras_next(e)
+        self._bg(e, work, then)
+
+    def _ex_heights(self, e):
+        from planclean import heights
+        from planclean.vec import in_region
+        m = self.main; others = self._others(); page, reg = m.sheet.page, tuple(m.region)
+        if not others: self._extras_next(e); return
+        def work():
+            mine = [p for p in page.get_drawings() if in_region(p, reg)]
+            return heights.find_heights(mine, reg, [(k, sh.page) for k, sh in enumerate(others)], page=page) or ('section',)
+        def then(r):
+            if r[0] == 'section': self._ex_section(e, others); return
+            k, words, off, _ = r; sh = others[k]
+            x0, y0, x1, y1 = reg; mg = 24.0
+            found = [f for f in heights.transfer(words, [], m.profile.room_names if m.profile else {}, off)
+                     if x0 + mg <= f[1] <= x1 - mg and y0 + mg <= f[2] <= y1 - mg]
+            if found:
+                with quiet(m): m._add_heights(found, sh, exact=True)
+                e['added'] = True
+            self._extras_next(e)
+        self._bg(e, work, then)
+
+    def _ex_section(self, e, others):
+        """No heights printed on the plans (Koelbel): measured off the building section, when it's clear which level."""
+        from planclean import sections
+        from types import SimpleNamespace
+        m = self.main; res = m.result
+        rooms_ = [t for t in res.texts if t.kind == 'room' and t.lines]
+        if not rooms_: self._extras_next(e); return
+        K = m._pdf_clean_args()[0].inches_per_pt
+        srcs = [(sh.doc.name, sh.index) for sh in others]
+        title = ' '.join(' '.join(t.lines) for t in res.texts if t.kind == 'title')
+        n = sections.story_number(title) or sections.story_number(e['d'].get('title') or '')
+        def work():
+            docs = {}; pages = []
+            for k, (path, i) in enumerate(srcs):
+                if path not in docs: docs[path] = pymupdf.open(path)
+                pages.append((k, docs[path][i]))
+            return sections.find(pages, K)
+        def then(r):
+            k, stories = r; sh = others[k]
+            hs = {s_: sections.as_height(c) for s_, c in stories}
+            text = hs.get(n)
+            if text is None and len(set(hs.values())) == 1: text = next(iter(hs.values()))
+            if text is not None:
+                found = [(text, *res.to_page(t.x, t.y), (t.lines[0], *res.to_page(t.x, t.y))) for t in rooms_]
+                before = len(res.texts)
+                with quiet(m): m._add_heights(found, SimpleNamespace(label=f'the building section on {sh.label}'), each=True)
+                new = res.texts[before:]
+                if new: new[0].review = new[0].review or f'Ceiling heights ({len(new)}) measured on the building section ({sh.label}): check them'
+                e['added'] = True
+            self._extras_next(e)
+        self._bg(e, work, then)
+
+    def _ex_fixtures(self, e):
+        from planclean import fixtures
+        from planclean.jobs import CleanJob
+        m = self.main; res = m.result; others = self._others()
+        if not others: self._extras_next(e); return
+        walls = [[res.to_page(x, y) for x, y in pts] for role, pts, f_ in res.lines if role in ('wall', 'opening')]
+        srcs = [(sh.doc.name, sh.index) for sh in others]
+        def work():
+            docs = {}; pages = []
+            for k, (path, i) in enumerate(srcs):
+                if path not in docs: docs[path] = pymupdf.open(path)
+                pages.append((k, docs[path][i]))
+            return fixtures.find_floor_plan(pages, walls)
+        def then(r):
+            k, dx, dy, _ = r; sh = others[k]
+            x0, y0, x1, y1 = m.region
+            prof = getattr(m, '_clean_prof', None) or m.profile
+            e['job'] = CleanJob(sh.doc.name, sh.index, (x0 + dx, y0 + dy, x1 + dx, y1 + dy), prof, 'blank'); e['job'].start()
+            def got(payload):
+                import copy as _c
+                mine = _c.copy(m.result); mine.lines = [l for l in m.result.lines if not m._is_fixture(l)]
+                lines = fixtures.fixture_lines(payload, mine)
+                if lines:
+                    with quiet(m): m._add_fixtures(lines, sh)
+                    e['added'] = True
+                self._extras_next(e)
+            e['then_job'] = got
+        self._bg(e, work, then)
+
+    def _extras_end(self, e, err=None):
+        m = self.main; d = e['d']
+        if err: d['extras_error'] = err[-600:]
+        try:
+            if e.get('added') and m.editing is not None and m.result is not None:
+                m.plan.replace(m.editing, m.result, m.region); d['result_file'] = m.plan.items[m.editing].result_file
+            m._dirty = False
+        except Exception: d['extras_error'] = traceback.format_exc()[-600:]
+        self.ex = None
 
     def _copy_electrical(self):
         """Blank plans whose electrical plan is in the plan too: the electrical copied onto them, as Copy Electrical

@@ -804,6 +804,10 @@ class AutoCleaner:
             try: self._extras_open(e)
             except Exception: self._extras_end(e, traceback.format_exc()); return
         try:
+            if e.get('waiting'):
+                if self.main.result is None and time.time() - e['t_open'] < 900: return
+                e['waiting'] = False; self._extras_plan(e)
+                if e.get('steps') is None: return
             if e['thread'] is not None:
                 if e['thread'].is_alive(): return
                 r, e['thread'] = e['box'], None
@@ -823,8 +827,17 @@ class AutoCleaner:
         m = self.main; d = e['d']
         k = next((n for n, it in enumerate(m.plan.items) if it.result_file == d.get('result_file')), None)
         if k is None: raise RuntimeError('not in the plan')
-        with quiet(m): m.open_item(k)
-        res = m.result
+        # the drawing set up as Redo would have it, without opening it on screen (that can clean it again)
+        from planclean.plan import reattach
+        it = m.plan.items[k]; si = m._sheet_index(it.file, it.page)
+        if si < 0: raise RuntimeError('its sheet is not open')
+        m.sheet = m.sheets[si]; m.region = tuple(it.region); m.editing = k
+        m.result = reattach(m.plan.result(it), it.kind, m.profile, it.region)
+        e['k'] = k; e['t_open'] = time.time()
+        self._extras_plan(e)
+
+    def _extras_plan(self, e):
+        m = self.main; res = m.result
         if res is None or res.stats.get('kind') == 'elevation' or m.sheet is None or m.sheet.kind != 'pdf':
             raise RuntimeError(f"nothing to fill: result {res is not None}, kind {res and res.stats.get('kind')}, sheet {m.sheet and m.sheet.kind}")
         from planclean.heights import is_height
@@ -833,7 +846,7 @@ class AutoCleaner:
         if not any(t.kind == 'room' and any(is_height(l) for l in t.lines) for t in res.texts) and \
                 not any(t.kind not in ('room', 'title') and any(is_height(l) for l in t.lines) for t in res.texts): steps.append('heights')
         steps.append('fixtures')
-        e['k'] = k; e['steps'] = steps; e['added'] = False
+        e['steps'] = steps; e['added'] = False
 
     def _extras_next(self, e):
         if not e['steps']: self._extras_end(e); return

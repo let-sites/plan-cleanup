@@ -678,7 +678,7 @@ def find_on_page(page, eng=None, progress=None, hint=None, cache=None):
         outside = np.ones_like(free); outside[by0:by1 + 1, bx0:bx1 + 1] = 0; free[outside > 0] = 0
     free = cv2.erode(free, np.ones((3, 3), np.uint8))
     n, lab, st, _ = cv2.connectedComponentsWithStats(free, 4)
-    found = []; cells = []
+    found = []; cells = []; pend = []
     by_panel = {}
     for T in titles:
         cx, cy = int(T['cx']), int(T['cy'])
@@ -697,7 +697,21 @@ def find_on_page(page, eng=None, progress=None, hint=None, cache=None):
             for T in group:
                 if T.get('ghost'): continue
                 if boxes.get(id(T)) is None: continue
-                found.append(_mk(T, boxes[id(T)], f, up.shape, t, big.shape, z, page, shared=len(group) > 1))
+                pend.append((T, boxes[id(T)], len(group) > 1))
+    # a little room round each box: the found edge sits right on the drawing's outermost line (a parapet, a roof
+    # line), and words read a little differently can move it a few pixels in. Never into another drawing's box.
+    pad = int(round(0.012 * max(H, W))); right = (tbx - 3) if tbx is not None else W - 1
+    bxs = [b for _, b, _ in pend]
+    for k_, (T, b, shared) in enumerate(pend):
+        x0_, y0_, x1_, y1_ = b
+        others = [o for j_, o in enumerate(bxs) if j_ != k_]
+        lim = lambda v, w: v if w is None else w
+        top = max([y0_ - pad] + [o[3] + 1 for o in others if o[0] < x1_ and o[2] > x0_ and o[3] <= y0_])
+        bot = min([y1_ + pad] + [o[1] - 1 for o in others if o[0] < x1_ and o[2] > x0_ and o[1] >= y1_])
+        lft = max([x0_ - pad] + [o[2] + 1 for o in others if o[1] < y1_ and o[3] > y0_ and o[2] <= x0_])
+        rgt = min([x1_ + pad] + [o[0] - 1 for o in others if o[1] < y1_ and o[3] > y0_ and o[0] >= x1_])
+        b = (max(0, min(x0_, lft)), max(0, min(y0_, top)), min(right, max(x1_, rgt)), min(H - 1, max(y1_, bot)))
+        found.append(_mk(T, b, f, up.shape, t, big.shape, z, page, shared=shared))
     if sheet_t:
         # one name for the sheet: each panel with a drawing in it (the sheet's one big panel, or an options sheet's
         # boxes) is a drawing of that kind. Panels too thin to hold one (the title's strip, the title block) aren't.

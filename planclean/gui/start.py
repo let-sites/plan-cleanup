@@ -7,7 +7,7 @@ from PySide6.QtCore import Qt, QSize, QTimer
 from PySide6.QtGui import QImage, QPixmap, QIcon, QFont
 from PySide6.QtWidgets import (QStackedWidget, QWidget, QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QComboBox, QListWidget,
                                QListWidgetItem, QFileDialog, QInputDialog, QListView, QFrame, QRadioButton, QCheckBox, QButtonGroup,
-                               QDialogButtonBox, QMessageBox, QLineEdit, QFormLayout)
+                               QDialogButtonBox, QMessageBox, QLineEdit, QFormLayout, QApplication)
 from planclean.profile import Profile, safe_name, team_ready
 from planclean import oda
 
@@ -369,7 +369,8 @@ class StartDialog(QDialog):
             row = QHBoxLayout(); lab = QLabel('Continue a recent plan:'); lab.setProperty('kind', 'muted'); row.addWidget(lab)
             for name, folder, _, builder in recent:
                 # the plan's name, and the builder under it in small grey text
-                b = QPushButton(); b.setCursor(Qt.PointingHandCursor); b.setToolTip('Open this saved plan')
+                b = QPushButton(); b.setCursor(Qt.PointingHandCursor); b.setToolTip(f'Open this saved plan: {name}')
+                if len(name) > 34: name = name[:16].rstrip() + '…' + name[-16:].lstrip()     # long names don't widen the window
                 bl = QVBoxLayout(b); bl.setContentsMargins(12, 5, 12, 5); bl.setSpacing(0)
                 n = QLabel(name); n.setStyleSheet('font-weight:600;background:transparent'); bl.addWidget(n)
                 if builder:
@@ -449,6 +450,8 @@ class StartDialog(QDialog):
         self.sheet_head = sub
         self._thumb_queue = []; self._timer = QTimer(self); self._timer.timeout.connect(self._next_thumb)
         self.resize(1100, 820); self.check_setup(); self.update_state()
+        scr = (self.screen() or QApplication.primaryScreen()).availableGeometry()       # never bigger than the screen
+        self.resize(min(self.width(), scr.width() - 40), min(self.height(), scr.height() - 60))
 
     # ----- setup checks
     def check_setup(self):

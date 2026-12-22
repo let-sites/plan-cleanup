@@ -1102,6 +1102,7 @@ class MainWindow(QMainWindow):
 
     # ---------- files
     def new_cleanup(self, files=()):
+        self._leave_auto()
         d = StartDialog(self.settings, self, open_settings=lambda parent: self.open_settings(parent))
         for f in files: d.set_file(f)
         if self.profile and d.builder.findText(self.profile.name) > 0: d.builder.setCurrentIndex(d.builder.findText(self.profile.name))
@@ -1127,6 +1128,7 @@ class MainWindow(QMainWindow):
         if d.exec() == QDialog.Accepted and d.folder: self.open_plan(d.folder)
 
     def open_plan(self, folder):
+        self._leave_auto()
         try: plan = Plan.load(folder)
         except Exception as e: QMessageBox.warning(self, 'Open plan', f'Could not open that plan:\n{e}'); return
         missing = [f for f in plan.files if not Path(f).exists()]
@@ -1134,6 +1136,10 @@ class MainWindow(QMainWindow):
         self.plan = plan
         if plan.builder and plan.builder in self.settings.list_profiles(): self.set_builder(plan.builder)
         self.load([f for f in plan.files if Path(f).exists()]); self.fill_items()
+        try:
+            import json as _json
+            if _json.loads((Path(folder) / 'auto_found.json').read_text()).get('open'): QTimer.singleShot(0, self.open_auto)
+        except Exception: pass
 
     def _find_moved(self, plan, missing):
         """A builder's PDF was moved or renamed: let the user point to where it is now. Other missing files
@@ -3638,8 +3644,35 @@ class MainWindow(QMainWindow):
         if not files:
             QMessageBox.information(self, 'Auto mode', 'Auto mode works on PDFs: this plan has none. Add one with File ▸ Add files to this plan.'); return
         from .auto import AutoReview
-        self._auto_dialog = AutoReview(self, files)
-        self._auto_dialog.setAttribute(Qt.WA_DeleteOnClose); self._auto_dialog.show()
+        from PySide6.QtWidgets import QStackedWidget
+        # Auto mode fills the main window (in place of the sheet and its side panels), like manual mode does
+        if not isinstance(self.centralWidget(), QStackedWidget):
+            v = self.takeCentralWidget(); st = QStackedWidget(); st.addWidget(v); self.setCentralWidget(st)
+        st = self.centralWidget()
+        a = AutoReview(self, files); a.setWindowFlags(Qt.Widget); a.setAttribute(Qt.WA_DeleteOnClose)
+        self._auto_dialog = a; st.addWidget(a); st.setCurrentWidget(a)
+        self._auto_docks = [(d, d.isVisible()) for d in (getattr(self, 'sheet_dock', None), getattr(self, 'right_dock', None)) if d is not None]
+        for d, _ in self._auto_docks: d.hide()
+        a.show(); a.setFocus()
+
+    def _auto_closed(self):
+        """Back to manual mode: the sheet and its panels as they were."""
+        self._auto_dialog = None
+        st = self.centralWidget()
+        if hasattr(st, 'setCurrentWidget'): st.setCurrentWidget(self.view)
+        for d, was in getattr(self, '_auto_docks', []):
+            if was: d.show()
+        self._auto_docks = []
+
+    def _leave_auto(self):
+        if self._auto_dialog is not None: self._auto_dialog.close()
+
+    def closeEvent(self, e):
+        # quitting while in Auto mode: the plan opens in Auto mode next time
+        self._closing = True
+        try: self._leave_auto()
+        finally: self._closing = False
+        super().closeEvent(e)
 
     def auto_clean(self, tasks, found):
         """Clean the drawings Auto mode found (and you ticked), one after another, adding each to the plan."""

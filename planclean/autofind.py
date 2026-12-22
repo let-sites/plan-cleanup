@@ -407,6 +407,29 @@ def _assign(ink, ts, cell, H, W):
             parts.setdefault(id(T), []).append((cx0 + g, cy0 + g, cx1 - g, cy1 - g, cw * ch)); continue
         m = lab[cy0 - y0:cy1 - y0, cx0 - x0:cx1 - x0] == i
         cuts = [cy0] + [int(Tk['box'][3]) + g for Tk in inner] + [cy1]
+        # a title beside the drawing rather than over it (UNIT B - BACK OF PENTHOUSE left of ELEVATION 3, their
+        # level lines touching): the drawing below isn't cut there. Only the ink off to that side is the other one's.
+        side = {}
+        for k_, Tk in enumerate(inner):
+            low = m[max(0, cuts[k_ + 1] - cy0):].any(0)
+            if not low.any(): continue
+            lo = cv2.dilate(low.astype(np.uint8)[None, :], np.ones((1, 4 * g + 1), np.uint8))[0] > 0
+            a_, b_ = max(0, int(Tk['box'][0]) - cx0), min(len(lo), int(Tk['box'][2]) - cx0)
+            if b_ > a_ and lo[a_:b_].mean() < 0.2: side[id(Tk)] = ~lo
+        if side:
+            for k_, Tk in enumerate(inner):
+                if id(Tk) not in side: continue
+                seg = m[max(0, cuts[k_] - cy0):max(0, cuts[k_ + 1] - cy0)].copy()
+                mine = seg & side[id(Tk)][None, :]
+                ys, xs = np.nonzero(mine)
+                if len(ys):
+                    a = max(cuts[k_], cy0)
+                    sx0, sx1 = cx0 + xs.min(), cx0 + xs.max() + 1; sy0, sy1 = a + ys.min(), a + ys.max() + 1
+                    parts.setdefault(id(Tk), []).append((sx0 + g, sy0 + g, sx1 - g, sy1 - g, (sx1 - sx0) * (sy1 - sy0)))
+                # the rest of that band stays with the drawing below
+                m[max(0, cuts[k_] - cy0):max(0, cuts[k_ + 1] - cy0)] &= ~side[id(Tk)][None, :]
+            keep_cuts = [cy0] + [int(Tk['box'][3]) + g for Tk in inner if id(Tk) not in side] + [cy1]
+            inner = [Tk for Tk in inner if id(Tk) not in side]; cuts = keep_cuts
         for owner, a, b in zip(inner + [T], cuts[:-1], cuts[1:]):
             seg = m[max(0, a - cy0):max(0, b - cy0)]
             ys, xs = np.nonzero(seg)
@@ -621,6 +644,16 @@ def find_on_page(page, eng=None, progress=None, hint=None, cache=None):
         if max(w_, h_) < 0.06 * max(H, W): continue
         if _slanted(work[y:y + h_, x:x + w_] * (lab_[y:y + h_, x:x + w_] == j), max(H, W)):
             work[y:y + h_, x:x + w_][lab_[y:y + h_, x:x + w_] == j] = 0
+    # ... and the solid dark faces of a shaded 3D view left beside its grey ones: pieces that are mostly solid fill
+    if shade.any():
+        n_, lab_, st_, _ = cv2.connectedComponentsWithStats(cv2.dilate(work, np.ones((g, g), np.uint8)), 8)
+        solid = cv2.morphologyEx(work, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8)) > 0
+        cnt = np.bincount(lab_[work > 0], minlength=n_); sol = np.bincount(lab_[solid], minlength=n_)
+        by = cv2.dilate(shade, np.ones((8 * g, 8 * g), np.uint8)) > 0        # (only right beside the shading)
+        nearby = np.bincount(lab_[by], minlength=n_)
+        for j in range(1, n_):
+            if cnt[j] and nearby[j] and sol[j] >= 0.4 * cnt[j] and max(st_[j][2], st_[j][3]) >= 0.03 * max(H, W):
+                work[(lab_ == j) & (work > 0)] = 0
     # ... and so are tables (a notes column's frame, a wall legend): once their words are gone, little but the long
     # straight lines of their frame and rows is left
     n_, lab_, st_, _ = cv2.connectedComponentsWithStats(cv2.dilate(work, np.ones((g, g), np.uint8)), 8)

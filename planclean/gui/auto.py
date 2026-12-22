@@ -37,7 +37,7 @@ FROM_KIND = {'floor plan': 'Floor plan', 'electrical plan': 'Electrical plan', '
 OPTION_RE = re.compile(r'\bOPT(\.|ION|IONAL)?\b')
 
 FOUND_FILE = 'auto_found.json'
-FINDER_VERSION = 5       # sheets found by an older finder are found again (the words already read are kept)
+FINDER_VERSION = 6       # sheets found by an older finder are found again (the words already read are kept)
 
 
 # a plan's title words that only say which plan it is; any other real word names an option (GOURMET KITCHEN)
@@ -102,7 +102,8 @@ class Found:
 
     def save(self):
         tmp = self.path.with_suffix('.tmp')
-        tmp.write_text(json.dumps({'version': FINDER_VERSION, 'files': self.files}, indent=1)); os.replace(tmp, self.path)
+        tmp.write_text(json.dumps({'version': FINDER_VERSION, 'files': self.files, 'open': bool(getattr(self, 'open', False))},
+                                  indent=1)); os.replace(tmp, self.path)
 
     def file(self, f):
         return self.files.setdefault(f, {'pages': {}, 'done': False})
@@ -357,7 +358,7 @@ class AutoReview(QDialog):
         sp.setSizes([220, 1000, 340])
         bot = QHBoxLayout()
         self.status = QLabel(''); self.status.setStyleSheet('font-size:13px'); bot.addWidget(self.status, 1)
-        self.close_btn = QPushButton('Close'); self.close_btn.setToolTip('Everything here is kept: Auto mode opens where you left it')
+        self.close_btn = QPushButton('Back to manual mode'); self.close_btn.setToolTip('Everything here is kept: Auto mode opens where you left it')
         self.close_btn.clicked.connect(self.close); bot.addWidget(self.close_btn)
         self.clean_btn = QPushButton('Clean'); self.clean_btn.setProperty('kind', 'primary'); self.clean_btn.setMinimumHeight(38)
         self.clean_btn.clicked.connect(self._clean); bot.addWidget(self.clean_btn)
@@ -605,12 +606,17 @@ class AutoReview(QDialog):
         self.main.auto_clean([(f, i, d) for f, i, d in todo], self.found)
         self._draw_boxes(); self._fill_pages(); self._update_status()
 
+    def reject(self):                 # (Esc) leaves Auto mode as the button does
+        self.close()
+
     def closeEvent(self, e):
-        # finding carries on only while the window is open (it starts again where it stopped next time)
+        # finding carries on only while Auto mode is open (it starts again where it stopped next time)
         if self.job is not None and not self.job.finished: self.job.cancel()
-        self.timer.stop(); self.found.save()
-        self.main._auto_dialog = None
+        self.timer.stop()
+        self.found.open = getattr(self.main, '_closing', False)   # quitting the app in Auto mode: it opens in Auto mode next time
+        self.found.save()
         super().closeEvent(e)
+        self.main._auto_closed()
 
 
 # ---------------------------------------------------------------- cleaning the ticked drawings, in the background

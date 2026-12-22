@@ -73,6 +73,8 @@ def kind_from_title(t):
     """What a drawn title says the area is: 'elevation', 'option', 'plan', 'blank', or '' when it can't tell."""
     import re
     if re.search(r'SECT[I1][O0]N', t) and not re.search(r'WALL\s*SECT', t): return 'section'
+    if re.search(r'\bRCP\b|REFLECTED', t): return 'option' if re.search(r'\bOPT(\.|ION|IONAL)?\b', t) else 'plan'
+    t = re.sub(r'EL[EA]?[VY]AT[O0]R', '', t)       # an elevator's plan isn't an elevation
     if re.search(r'EL[EA]?[VY]AT|ELEV\b|LEVATI[O0]N', t): return 'elevation'
     if re.search(r'\bOPT(\.|ION|IONAL)?\b', t): return 'option'
     if re.search(r'ELECTR|LIGHTING|POWER', t): return 'plan'

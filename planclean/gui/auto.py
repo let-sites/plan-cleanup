@@ -603,6 +603,15 @@ class AutoReview(QDialog):
             r = QMessageBox.question(self, 'Auto mode', 'Some sheets are still being read. Clean the drawings found so far now? '
                                      '(The rest can be cleaned when they\'re found: click Clean again.)')
             if r != QMessageBox.Yes: return
+        moved = self.main._auto_rotate(self.found)
+        if moved:                     # the plan now uses its turned copy of the PDF
+            for old, new in moved.items():
+                self.docs.pop(old, None); self.docs[new] = pymupdf.open(new)
+                self.files = [new if x == old else x for x in self.files]
+            self.sheets = [(f, i) for f in self.files for i in range(len(self.docs[f]))]
+            self.cur = (moved.get(self.cur[0], self.cur[0]), self.cur[1]) if self.cur else None
+            todo = self._todo()
+            row = self.pages.currentRow(); self._fill_pages(); self.pages.setCurrentRow(max(0, row)); self._show_page(max(0, row))
         self.main.auto_clean([(f, i, d) for f, i, d in todo], self.found)
         self._draw_boxes(); self._fill_pages(); self._update_status()
 

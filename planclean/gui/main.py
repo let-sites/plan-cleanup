@@ -3682,6 +3682,30 @@ class MainWindow(QMainWindow):
                                     'without their switches, outlets and lights. (Teach symbols… on the Builder setup tab.)')
         self.auto_cleaner.add(tasks, found)
 
+    def _auto_rotate(self, found):
+        """Sheets Auto mode read turned (their words run up the sheet): turned the right way up in the plan, as the
+        Rotate button does, so the cleaned drawings come out upright. Returns {old file: new file}."""
+        moved = {}
+        for f in list(found.files):
+            by_turn = {}
+            for i, p in found.file(f)['pages'].items():
+                t = int(p.get('turn') or 0)
+                if t and any(d.get('keep') and d.get('state') in ('', None, 'failed') for d in p['items']): by_turn.setdefault(t, []).append(int(i))
+            cur = moved.get(f, f)
+            for t, idx in by_turn.items():
+                rows = [r for r, sh in enumerate(self.sheets) if getattr(sh, 'path', None) == cur and getattr(sh, 'index', -1) in idx]
+                if not rows: continue
+                keep_result, self.result = self.result, None          # (nothing on screen to ask about)
+                try: self.rotate_pages(rows, t)
+                finally: self.result = keep_result
+                new = self.sheets[rows[0]].path
+                if new != cur: moved[f] = new; cur = new
+                for i in idx: found.file(f)['pages'][str(i)]['turn'] = 0
+        for old, new in moved.items():
+            if old != new: found.files[new] = found.files.pop(old)
+        if moved: found.save()
+        return moved
+
     def _auto_clean_args(self, f, i, d):
         """The builder (at the drawing's scale) and the mode a found drawing is cleaned with, as Clean up this area would."""
         import copy as _copy

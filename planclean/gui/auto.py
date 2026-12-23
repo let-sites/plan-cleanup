@@ -338,6 +338,14 @@ def notify(main, title, text):
     """Done: a notification (and the Dock icon bounces) when the app isn't the one in front."""
     try:
         QApplication.alert(main, 0)
+        import sys
+        if sys.platform == 'darwin':
+            # the Mac shows nothing for Qt's tray messages from an app run by Python: Notification Center, by AppleScript
+            import subprocess
+            q = lambda v: '"' + str(v).replace('\\', '\\\\').replace('"', '\\"') + '"'
+            subprocess.Popen(['osascript', '-e', f'display notification {q(text)} with title {q("Plan Cleanup")} '
+                              f'subtitle {q(title)} sound name "Glass"'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return
         from PySide6.QtWidgets import QSystemTrayIcon
         if QSystemTrayIcon.isSystemTrayAvailable():
             tray = getattr(main, '_tray', None)

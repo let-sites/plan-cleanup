@@ -336,12 +336,16 @@ def vanity_bars(pl, role):
         if not it: continue
         a, b = it[0][1], it[-1][-1]
         ends.append((a.x, a.y, b.x, b.y)); ends.append((b.x, b.y, a.x, a.y))
+    def through(x, y, vertical, out):
+        """A wire drawn in pieces carries on over the bar from here (a light's wire across a window): not its start."""
+        return any(abs(x2 - x) <= 0.3 and abs(y2 - y) <= 0.3 and ((ox2 - x) if vertical else (oy2 - y)) * out < 0
+                   for x2, y2, ox2, oy2 in ends)
     def wired(r, vertical, front, out):
         """A stroke starting on the bar's front face and heading out into the room."""
         for x, y, ox, oy in ends:
             if vertical:
-                if abs(x - front) <= 1.0 and r.y0 + 1 <= y <= r.y1 - 1 and (ox - x) * out >= 1.0: return True
-            elif abs(y - front) <= 1.0 and r.x0 + 1 <= x <= r.x1 - 1 and (oy - y) * out >= 1.0: return True
+                if abs(x - front) <= 1.0 and r.y0 + 1 <= y <= r.y1 - 1 and (ox - x) * out >= 1.0 and not through(x, y, vertical, out): return True
+            elif abs(y - front) <= 1.0 and r.x0 + 1 <= x <= r.x1 - 1 and (oy - y) * out >= 1.0 and not through(x, y, vertical, out): return True
         return False
     out = []
     for p in pl:

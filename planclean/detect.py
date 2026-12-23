@@ -269,12 +269,13 @@ def segment_rings(paths, tiny=frozenset()):
     for k in range(len(segs)):
         if k in seen: continue
         comp, todo = {k}, [k]
-        while todo and len(comp) <= 40:
+        while todo and len(comp) <= 160:
             j = todo.pop()
             for q in segs[j]:
                 for i in at[key(q)]:
                     if i not in comp: comp.add(i); todo.append(i)
         seen |= comp
+        whole = set(comp)
         # (a light's ticks stick out of its ring: trim strokes with a loose end until only the loop is left)
         cut = set()
         while True:
@@ -284,12 +285,20 @@ def segment_rings(paths, tiny=frozenset()):
             spur = {j for j in comp if any(deg[key(q)] == 1 for q in segs[j])}
             if not spur: break
             comp -= spur; cut |= spur
-        if not 8 <= len(comp) <= 32: continue
-        if any(v != 2 for v in deg.values()): continue              # a closed loop, nothing branching off
-        xs = [q[0] for j in comp for q in segs[j]]; ys = [q[1] for j in comp for q in segs[j]]
-        w, h = max(xs) - min(xs), max(ys) - min(ys)
-        if 5 <= w <= 16 and abs(w - h) <= 0.12 * w:
-            cx, cy, r = (max(xs) + min(xs)) / 2, (max(ys) + min(ys)) / 2, w / 2
+        found = None
+        if 8 <= len(comp) <= 32 and all(v == 2 for v in deg.values()):    # a closed loop, nothing branching off
+            xs = [q[0] for j in comp for q in segs[j]]; ys = [q[1] for j in comp for q in segs[j]]
+            w, h = max(xs) - min(xs), max(ys) - min(ys)
+            if 5 <= w <= 16 and abs(w - h) <= 0.12 * w: found = ((max(xs) + min(xs)) / 2, (max(ys) + min(ys)) / 2, w / 2)
+        if not found and 8 <= len(whole) <= 160:
+            # a ring with more drawn onto it (a wall pack's bar, hatched, meets it at the bottom): the strokes that
+            # are chords of one circle, going all the way round
+            found = _chord_ring([segs[j] for j in whole])
+            if found:
+                cx, cy, r = found
+                cut = {j for j in whole if not all(abs(math.hypot(q[0] - cx, q[1] - cy) - r) <= 0.4 for q in segs[j])}
+        if found:
+            cx, cy, r = found
             # its ticks: strokes straight out from the ring, pointing at its centre
             ticks = 0
             for j in cut:
@@ -300,6 +309,48 @@ def segment_rings(paths, tiny=frozenset()):
                 if abs(min(da, db) - r) <= 1.0 and L > 0 and ((fx - nx) * (nx - cx) + (fy - ny) * (ny - cy)) / (L * min(da, db)) > 0.94: ticks += 1
             out.append((cx, cy, r, ticks))
     return out
+
+def _chord_ring(segs):
+    """(x, y, r) of a circle eight or more of these strokes are chords of, all the way round, or None."""
+    from collections import Counter
+    bis = []
+    for (ax, ay), (bx, by) in segs:
+        L = math.hypot(bx - ax, by - ay)
+        if L >= 0.8: bis.append(((ax + bx) / 2, (ay + by) / 2, -(by - ay) / L, (bx - ax) / L))
+    votes = Counter()
+    for i in range(len(bis)):
+        mx, my, ux, uy = bis[i]
+        for j in range(i + 1, len(bis)):
+            nx, ny, vx, vy = bis[j]
+            d = ux * vy - uy * vx
+            if abs(d) < 0.3: continue
+            t = ((nx - mx) * vy - (ny - my) * vx) / d
+            votes[(round(mx + t * ux), round(my + t * uy))] += 1
+    near = Counter({(gx, gy): sum(votes.get((gx + i, gy + j), 0) for i in (-1, 0, 1) for j in (-1, 0, 1)) for gx, gy in votes})
+    for (gx, gy), n in near.most_common(12):
+        if n < 20: break
+        cx, cy = float(gx), float(gy)
+        ds = sorted(math.hypot(q[0] - cx, q[1] - cy) for sg in segs for q in sg)
+        best = None
+        for r in ds:
+            if not 2.5 <= r <= 8: continue
+            on = [sg for sg in segs if all(abs(math.hypot(q[0] - cx, q[1] - cy) - r) <= 0.5 for q in sg)]
+            if best is None or len(on) > len(best[1]): best = (r, on)
+        if not best or len(best[1]) < 8: continue
+        on, r = best[1], best[0]
+        # fit the circle to its points, then keep the strokes on it (not a bar's strokes along one side) and fit again
+        for tol in (0.7, 0.45):
+            pts = list({(round(q[0], 1), round(q[1], 1)) for sg in on for q in sg})
+            if len(pts) < 8: break
+            A = np.array([[x, y, 1.0] for x, y in pts]); bb = np.array([-(x * x + y * y) for x, y in pts])
+            D, E, F = np.linalg.lstsq(A, bb, rcond=None)[0]
+            cx, cy = -D / 2, -E / 2; r = math.sqrt(max(cx * cx + cy * cy - F, 0))
+            on = [sg for sg in segs if all(abs(math.hypot(q[0] - cx, q[1] - cy) - r) <= tol for q in sg)]
+        if len(on) < 8: continue
+        pts = [q for sg in on for q in sg]
+        bins = {int((math.degrees(math.atan2(q[1] - cy, q[0] - cx)) + 360) % 360 // 30) for q in pts}
+        if len(bins) >= 11 and 2.5 <= r <= 8: return float(cx), float(cy), float(r)
+    return None
 
 def dashed_rings(paths):
     """Circles drawn dashed, each dash its own short bent stroke (American Legend's outlets under a counter: the
@@ -329,6 +380,10 @@ def ring_symbols(img, region, examples, rings, hits, classes):
     """At a drawn ring nothing was found at, the best of these types that still matches well enough there."""
     add = []
     for x, y, r, ticks in rings:
+        if ticks >= 4:      # a switch's S found on a ticked light's ring (the wall pack's tick and edge read as an S): the light
+            on = [h for h in hits if h['cls'] in ('switch', 'dimmer') and math.hypot(h['x'] - x, h['y'] - y) < r + 2]
+            if on and len(on) == len([h for h in hits if math.hypot(h['x'] - x, h['y'] - y) < r + 2]):
+                hits[:] = [h for h in hits if not any(h is o for o in on)]
         if any(math.hypot(h['x'] - x, h['y'] - y) < r + 2 for h in hits + add): continue
         if ticks >= 4:          # a ring with four ticks round it is a light (on a wall, a wall light), whatever its size
             add.append(dict(cls='ceiling_light', score=0.8, x=x, y=y, hw=r + 3, hh=r + 3, scores={})); continue

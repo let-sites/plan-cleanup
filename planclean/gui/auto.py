@@ -620,7 +620,7 @@ class AutoReview(QDialog):
         if cl is not None and cl.busy():
             if QMessageBox.question(self, 'Auto mode', 'Stop cleaning? The drawings already cleaned stay in the plan; '
                                     'the rest stay ticked, so Clean carries on with them later.') == QMessageBox.Yes:
-                cl.cancel(); self._fill_pages(); self._draw_boxes()
+                cl.cancel(); self._was_cleaning = False; self.close()      # straight to the plan, to look it over
         else:
             self.close()          # stops reading; Auto mode carries on from that sheet next time
 
@@ -645,6 +645,8 @@ class AutoReview(QDialog):
         elif getattr(self, '_was_cleaning', False) and not cleaning:
             self._was_cleaning = False; self._fill_pages()
             if self.cur: self._draw_boxes()
+            if not cl.failed:          # all in the plan: straight to it (a failed one stays here, shown in red)
+                from PySide6.QtCore import QTimer as _T; _T.singleShot(0, self.close); return
         if finding:
             self.wait_lbl.setText('<b>Finding the drawings on every sheet…</b>'); self.wait_cancel.setText('Cancel')
             self.bar.setRange(0, total); self.bar.setValue(read); self.bar.setFormat(f'{read} of {total} sheets')

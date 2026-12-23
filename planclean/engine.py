@@ -765,10 +765,15 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             n = _lay(p); return n.startswith(('A-', 'S-', 'L-', 'C-')) or 'DIM' in n
         layer_role = role
         role = lambda p: 'misc' if layer_role(p) == 'electrical' and _arch(p) else layer_role(p)
-    walls = sample_lines([p for p in pl if role(p) == 'wall' and not is_filled(p)])
-    faces = sample_lines([p for p in pl if role(p) in ('wall', 'opening', 'casework') and not is_filled(p)
+    def shows(p):
+        """It prints: a white box behind a label (white fill, white or no outline) hides what's under it, it's no wall."""
+        white = lambda c: c is None or min(c) >= 0.95
+        return (p['type'] in ('s', 'fs') and not white(p.get('color'))) or (p['type'] in ('f', 'fs') and not white(p.get('fill')))
+    walls = sample_lines([p for p in pl if role(p) == 'wall' and not is_filled(p) and shows(p)])
+    faces = sample_lines([p for p in pl if role(p) in ('wall', 'opening', 'casework') and not is_filled(p) and shows(p)
                           and all(i[0] in ('l', 're', 'qu') for i in p['items'])])
-    anyline, anydir = sample_lines_dir([p for p in pl if role(p) not in ('electrical', 'remove')
+    # (the white box behind a GFCI or 220V written beside a symbol is not the wall it sits on)
+    anyline, anydir = sample_lines_dir([p for p in pl if role(p) not in ('electrical', 'remove') and shows(p)
                                         and all(i[0] in ('l', 're', 'qu') for i in p['items'])])
     RAYS = ((1, 0), (-1, 0), (0, 1), (0, -1))
     def wall_along(x, y, dx_, dy_, reach=18.0):
@@ -1093,6 +1098,13 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
     removed = {'symbol parts': 0, 'text strokes': 0, 'loose glyphs': 0, 'removed pens': 0,
                'symbols left off (builder settings)': len(hidden)}
     if removed_hatch: removed['hatching'] = removed_hatch
+    # an S that is a letter of a word written in the room ('CO/SD.' by a detector), with no wall to sit on, is no switch
+    for i, h in enumerate(hits):
+        if h['cls'] not in ('switch', 'dimmer') or i in hidden: continue
+        inword = any(w['bb'][0] <= h['x'] <= w['bb'][2] and w['bb'][1] <= h['y'] <= w['bb'][3]
+                     and len(w['n']) >= 3 and re.search(r'[A-RT-Z]', w['n']) for w in words)
+        if inword and facing(h['x'], h['y'])[0] > 18:
+            hidden.add(i); removed['letters taken for switches'] = removed.get('letters taken for switches', 0) + 1
     # Containment tests done in bulk with numpy: a plan can have tens of thousands of
     # paths and thousands of symbol hits or words, and a Python double loop over them
     # takes minutes.
@@ -2021,6 +2033,8 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
                 d2 = wall_along(h['x'] - ux * (d - 1.5), h['y'] - uy * (d - 1.5), -ux, -uy, 7.0)   # 1.5 to 5.5 behind it
                 if d2 is None or d - 1.5 + d2 > 18: break
                 d = d - 1.5 + d2
+        if s.cls == 'outlet' and 'CLG' in h['mods'] and d > 18:
+            s.cls = 'ceiling_outlet'      # an outlet marked CLG out in the room is on the ceiling (a garage door opener's)
         s.dx, s.dy = ux, -uy
         if d <= 18: s.wall = d * K      # the block's insert point goes on this wall line (kept for every type: its type can change in review)
         if not s.review and h['score'] < 0.75: s.review = f"Low match ({h['score']:.2f})"

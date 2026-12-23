@@ -40,7 +40,8 @@
   "Ceiling heights for option areas: an option now takes its heights from the main plan on the same sheet (save the main plan first). Options that show only part of a room get a check-it note.",
   "Ceiling heights: when the plans print none, they're measured off the building section (new area type: Building section) and put under every room name to check. No more pick-the-sheet step.",
   "Ceiling heights: found when the plan has several files in it (the floor plan isn't crowded out by the electrical and plumbing copies); options work before the main plan is saved, and never get the 'no room names' pop-up.",
-  "Ceiling heights with the A, B and C files in one plan: the floor plan is found again (the B and C copies of the same electrical sheet hid it, so it searched for minutes and found nothing), and a file added twice is only searched once."
+  "Ceiling heights with the A, B and C files in one plan: the floor plan is found again (the B and C copies of the same electrical sheet hid it, so it searched for minutes and found nothing), and a file added twice is only searched once.",
+  "Plans: outlets and lights beside a GFCI or 220V label face the right wall; the S in a CO/SD label isn't taken for a switch; a garage door opener outlet marked CLG is a ceiling outlet."
  ],
  "everything": [
   "Koelbel is live: their plans (printed small, with grey walls) clean like any other builder.",
@@ -81,6 +82,7 @@
   "Ceiling heights for option areas: an option now takes its heights from the main plan on the same sheet (save the main plan first). Options that show only part of a room get a check-it note.",
   "Ceiling heights: when the plans print none, they're measured off the building section (new area type: Building section) and put under every room name to check. No more pick-the-sheet step.",
   "Ceiling heights: found when the plan has several files in it (the floor plan isn't crowded out by the electrical and plumbing copies); options work before the main plan is saved, and never get the 'no room names' pop-up.",
-  "Ceiling heights with the A, B and C files in one plan: the floor plan is found again (the B and C copies of the same electrical sheet hid it, so it searched for minutes and found nothing), and a file added twice is only searched once."
+  "Ceiling heights with the A, B and C files in one plan: the floor plan is found again (the B and C copies of the same electrical sheet hid it, so it searched for minutes and found nothing), and a file added twice is only searched once.",
+  "Plans: outlets and lights beside a GFCI or 220V label face the right wall; the S in a CO/SD label isn't taken for a switch; a garage door opener outlet marked CLG is a ceiling outlet."
  ]
 }

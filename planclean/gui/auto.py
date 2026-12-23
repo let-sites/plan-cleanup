@@ -345,6 +345,8 @@ def notify(main, title, text):
             q = lambda v: '"' + str(v).replace('\\', '\\\\').replace('"', '\\"') + '"'
             subprocess.Popen(['osascript', '-e', f'display notification {q(text)} with title {q("Plan Cleanup")} '
                               f'subtitle {q(title)} sound name "Glass"'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            # a sound as well, which plays even when notifications aren't allowed
+            subprocess.Popen(['afplay', '/System/Library/Sounds/Glass.aiff'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return
         from PySide6.QtWidgets import QSystemTrayIcon
         if QSystemTrayIcon.isSystemTrayAvailable():

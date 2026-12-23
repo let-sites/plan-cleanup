@@ -898,8 +898,13 @@ class AutoCleaner:
         m = self.main; others = self._others(); page, reg = m.sheet.page, tuple(m.region)
         names = m.profile.room_names if m.profile else {}
         if not others: self._extras_next(e); return
+        mate = self._floor_plan_for(e['d'])
+        at = next((k for k, sh in enumerate(others) if mate and (sh.doc.name, sh.index) == (mate[0], mate[1])), None)
         def work():
             mine = [p for p in page.get_drawings() if in_region(p, reg)]
+            if at is not None:          # its own floor plan, by title (townhome levels look alike: LEVEL 1 isn't LEVEL 2)
+                r = rooms.find_rooms(mine, reg, [(at, others[at].page)], names, within=mate[2])
+                if r is not None: return r
             return rooms.find_rooms(mine, reg, [(k, sh.page) for k, sh in enumerate(others)], names)
         def then(r):
             k, found, _ = r

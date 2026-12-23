@@ -268,6 +268,37 @@ def is_option(res):
     return bool(re.search(r"\bOPT(\.|ION|IONAL)?\b", t))
 
 
+_ORD = {'FIRST': 1, 'SECOND': 2, 'THIRD': 3, 'FOURTH': 4, 'FIFTH': 5}
+
+
+def level_name(title):
+    """A level's name as the drawing's title gives it (not every house is lower/main/upper): LEVEL 2 -> 'Level 2',
+    2ND FLOOR -> 'Second', MAIN LEVEL -> 'Main', BASEMENT -> 'Basement'. '' when the title doesn't say."""
+    import re
+    t = (title or '').upper()
+    m = re.search(r'\bLEVEL\s*([1-9])\b|\bL([1-9])\b', t)
+    if m: return f'Level {m.group(1) or m.group(2)}'
+    m = re.search(r'\b(FIRST|SECOND|THIRD|FOURTH|FIFTH|([1-5])(?:ST|ND|RD|TH))\b', t)
+    if m:
+        w = m.group(1) if not m.group(2) else ['', 'FIRST', 'SECOND', 'THIRD', 'FOURTH', 'FIFTH'][int(m.group(2))]
+        return w.title()
+    for pat, nm in ((r'\bBASEMENT\b', 'Basement'), (r'\bGARDEN\s+LEVEL\b', 'Garden level'), (r'\bLOWER\b', 'Lower'),
+                    (r'\bMAIN\b', 'Main'), (r'\bUPPER\b', 'Upper'), (r'\bLOFT\b', 'Loft'), (r'\bROOF(?!\s*TOP)', 'Roof')):
+        if re.search(pat, t): return nm
+    return ''
+
+
+def level_order(lv):
+    """Where a named level goes in its row on the template, top floors first (left to right): Roof, Level 4 ...
+    Level 1 (or Upper, Main), then Lower and Basement."""
+    import re
+    lv = (lv or '').strip()
+    m = re.match(r'Level (\d)$', lv)
+    if m: return 10 - int(m.group(1))
+    if lv.upper() in _ORD: return 10 - _ORD[lv.upper()]
+    return {'Roof': 0, 'Loft': 5, 'Upper': 8, 'Main': 9, 'Lower': 12, 'Garden level': 12, 'Basement': 13}.get(lv)
+
+
 def level_rank(res):
     """Where a level goes in a row of levels: upper floors first, then the main floor, then the lower ones."""
     import re
@@ -291,7 +322,7 @@ def on_board(board, plan_results, option_results, title_h=9.0, project='', plan_
     groups = {}
     rank = {}
     for res, ev, lv in pairs:
-        rank[id(res)] = LEVELS.index(lv) if lv in LEVELS else level_rank(res)
+        rank[id(res)] = level_order(lv) if level_order(lv) is not None else (8, 9, 12)[level_rank(res)]
         k = names.index(ev.strip().upper()) if ev.strip() and ev.strip().upper() in names else None
         groups.setdefault(k if k is not None and k < len(cols) else None, []).append(res)
     loose = groups.pop(None, [])

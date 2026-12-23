@@ -83,7 +83,7 @@ def _inside_fit(mine_inner, inner, paths, dx, dy, reach=8.0):
     s, loc = _match(_blurred(near, oreg, 1.0), _blurred(mine_inner, inner, 1.0))
     return s, (inner[0] - (oreg[0] + loc[0]), inner[1] - (oreg[1] + loc[1]))
 
-def find_rooms(area_paths, region, sheets, names, progress=lambda m: None, min_score=0.45, near_best=0.1, inset=12.0):
+def find_rooms(area_paths, region, sheets, names, progress=lambda m: None, min_score=0.45, near_best=0.1, inset=12.0, within=None):
     """Look through the other sheets for the spot whose drawing matches this area and that has room names there.
     sheets: [(key, page)]. Returns (key, [(name, x, y)] in this sheet's page points, score) or None."""
     mine = _strokes(area_paths)
@@ -96,6 +96,12 @@ def find_rooms(area_paths, region, sheets, names, progress=lambda m: None, min_s
     for n, (key, page) in enumerate(sheets):
         progress(f'Looking for the floor plan ({n + 1} of {len(sheets)} sheets)')
         o, typed = sheet_look(page)             # a quick picture of the sheet: its lines are only read for the likely ones
+        if within is not None:                  # it's known which drawing it is (Auto mode, by title): only there
+            import numpy as np
+            r_ = page.rect if page.rotation % 180 == 0 else page.mediabox
+            X0, Y0 = max(0, int((within[0] - r_.x0 - 30) * 0.5)), max(0, int((within[1] - r_.y0 - 30) * 0.5))
+            X1, Y1 = int((within[2] - r_.x0 + 30) * 0.5) + 1, int((within[3] - r_.y0 + 30) * 0.5) + 1
+            o2 = np.zeros_like(o); o2[Y0:Y1, X0:X1] = o[Y0:Y1, X0:X1]; o = o2
         if len(typed) >= 20 and not room_words(typed, names): continue      # typed, and no room names on it
         for s, loc in _peaks(o, e):
             if s >= min_score:

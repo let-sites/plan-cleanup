@@ -19,7 +19,7 @@ from planclean.vec import in_region, pen_key
 from planclean import oda, dxfout, dwgin
 from planclean.result import Result, Text, turned, turn_sym
 from planclean.jobs import CleanJob, attach_to_page
-from planclean.plan import Plan, combine, reattach, find_board, on_board, LEVELS, level_rank, is_option
+from planclean.plan import Plan, combine, reattach, find_board, on_board, LEVELS, level_rank, level_name, is_option
 from planclean.preview import BlockShapes
 from .view import SheetView, CLASS_COLORS
 
@@ -2294,7 +2294,8 @@ class MainWindow(QMainWindow):
                 self.plan.elevations.append(ev); self.plan.save(); self.elev_cb.insertItem(self.elev_cb.count() - (1 if len(self.plan.elevations) > 2 else 0), ev, ev)
         i = self.elev_cb.findData(ev); self.elev_cb.setCurrentIndex(max(i, 0))
         lv = self.plan.items[self.editing].level if (self.editing is not None and self.plan) else ''
-        self.level_cb.setCurrentIndex(LEVELS.index(lv) if lv in LEVELS else level_rank(res))
+        if lv and self.level_cb.findData(lv) < 0: self.level_cb.addItem(lv, lv)      # named from its title: Level 2, Second...
+        self.level_cb.setCurrentIndex(self.level_cb.findData(lv) if lv and self.level_cb.findData(lv) >= 0 else level_rank(res))
         show = self.area_type.currentText() in ('Electrical plan', 'Blank plan'); self.level_cb.setVisible(show)
         self.copy_btn.setVisible(self.area_type.currentText() == 'Blank plan')     # only a blank plan gets its electrical copied
 
@@ -3762,7 +3763,7 @@ class MainWindow(QMainWindow):
         if not is_elev(at):
             t = ' '.join(' '.join(x.lines) for x in res.texts if x.kind == 'title') + ' ' + (d.get('title') or '')
             n = re.search(r'\bLEVEL\s*([1-9])\b', (d.get('title') or '').upper())        # townhomes: LEVEL 1, LEVEL 2...
-            level = ('Main' if n.group(1) == '1' else 'Upper') if n else LEVELS[level_rank(SimpleNamespace(texts=[SimpleNamespace(kind='title', lines=[t])]))]
+            level = level_name(d.get('title') or '') or level_name(t) or LEVELS[level_rank(SimpleNamespace(texts=[SimpleNamespace(kind='title', lines=[t])]))]
         it = self.plan.add(res, f, i, 'pdf', tuple(d['box']), lab, at, ev or '', level)
         m = re.search(r'\bOPT(\.|ION|IONAL)?\b.*', (d.get('title') or '').upper())
         if at == 'Option' and m:                # its name from the title found on the sheet: OPTIONAL FLEX/BATH

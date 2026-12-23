@@ -640,7 +640,7 @@ class AutoReview(QDialog):
             filling = not (cl.queue or cl.running)
             self.wait_lbl.setText('<b>Filling in room names, ceiling heights and fixtures…</b>' if filling else '<b>Cleaning the drawings…</b>')
             self.bar.setRange(0, b); self.bar.setValue(a); self.bar.setFormat(f'{a} of {b} drawings')
-            self.wait_sub.setText('You can leave this window. You\'ll get a notification when it\'s done.' + (f' ({cl.failed} failed)' if cl.failed else ''))
+            self.wait_sub.setText('You can leave this window open and do something else. You\'ll get a notification when it\'s done.' + (f' ({cl.failed} failed)' if cl.failed else ''))
             self.wait_cancel.setText('Stop cleaning'); self._was_cleaning = True
         elif getattr(self, '_was_cleaning', False) and not cleaning:
             self._was_cleaning = False; self._fill_pages()
@@ -653,7 +653,7 @@ class AutoReview(QDialog):
             if done_now >= 2:
                 m = round(spent / done_now * (total - read) / 60)
                 left = f'About {m} minute{"s" if m != 1 else ""} left. ' if m >= 1 else 'Almost done. '
-            self.wait_sub.setText(left + 'You can leave this window. You\'ll get a notification when it\'s done.')
+            self.wait_sub.setText(left + 'You can leave this window open and do something else. You\'ll get a notification when it\'s done.')
             if not getattr(self, '_was_finding', False): self._was_finding = True
         elif getattr(self, '_was_finding', False):
             self._was_finding = False

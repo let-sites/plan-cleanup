@@ -804,7 +804,7 @@ class AutoCleaner:
                      or not (self.queue or self.running)]
             if not ready: return
             f, i, d = ready[0]; self.extras.remove(ready[0])
-            self.ex = e = {'d': d, 'steps': None, 'thread': None, 'job': None}
+            self.ex = e = {'d': d, 'fi': (f, i), 'steps': None, 'thread': None, 'job': None}
             try: self._extras_open(e)
             except Exception: self._extras_end(e, traceback.format_exc()); return
         try:
@@ -821,7 +821,9 @@ class AutoCleaner:
             if e['job'] is not None:
                 for kind, payload in e['job'].poll():
                     if kind == 'done': job, e['job'] = e['job'], None; e['then_job'](payload); return
-                    if kind == 'failed': e['job'] = None; self._extras_next(e); return
+                    if kind == 'failed':
+                        e['job'] = None; e['d'].setdefault('extras_log', []).append('blank clean failed: ' + str(payload)[-200:])
+                        self._extras_next(e); return
                 return
             self._extras_next(e)
         except Exception:
@@ -962,7 +964,8 @@ class AutoCleaner:
         def then(r):
             k, dx, dy, _ = r; sh = others[k]
             x0, y0, x1, y1 = m.region
-            prof = getattr(m, '_clean_prof', None) or m.profile
+            try: prof = m._auto_clean_args(e['fi'][0], e['fi'][1], e['d'])[0]     # at the drawing's own scale, as it was cleaned
+            except Exception: prof = getattr(m, '_clean_prof', None) or m.profile
             box = (x0 + dx, y0 + dy, x1 + dx, y1 + dy)
             key = (sh.doc.name, sh.index, tuple(round(v / 12) for v in box))
             def got(payload):
@@ -970,6 +973,7 @@ class AutoCleaner:
                 import copy as _c
                 mine = _c.copy(m.result); mine.lines = [l for l in m.result.lines if not m._is_fixture(l)]
                 lines = fixtures.fixture_lines(payload, mine)
+                e['d'].setdefault('extras_log', []).append(f'fixtures: {len(lines)} lines')
                 if lines:
                     with quiet(m): m._add_fixtures(lines, sh)
                     e['added'] = True

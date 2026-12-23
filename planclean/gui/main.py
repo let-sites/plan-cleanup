@@ -3690,7 +3690,9 @@ class MainWindow(QMainWindow):
             by_turn = {}
             for i, p in found.file(f)['pages'].items():
                 t = int(p.get('turn') or 0)
-                if t and any(d.get('keep') and d.get('state') in ('', None, 'failed') for d in p['items']): by_turn.setdefault(t, []).append(int(i))
+                # every turned sheet, not only the ones being cleaned: room names, heights and fixtures are read off
+                # the other sheets, and a sheet turned differently doesn't line up with the plan
+                if t: by_turn.setdefault(t, []).append(int(i))
             cur = moved.get(f, f)
             for t, idx in by_turn.items():
                 rows = [r for r, sh in enumerate(self.sheets) if getattr(sh, 'path', None) == cur and getattr(sh, 'index', -1) in idx]

@@ -49,6 +49,28 @@ def find_floor_plan(sheets, wall_lines, progress=lambda m: None, min_score=0.45)
     return sheets[i][0], lx - X0, ly - Y0, mx
 
 
+def find_in_box(page, wall_lines, box, min_score=0.2):
+    """As find_floor_plan, when it's known which drawing is the floor plan (Auto mode: the one titled for the same
+    level): only looked for in box (sheet points), so a much weaker likeness is enough. Returns (dx, dy, score) or None."""
+    xs = [x for p in wall_lines for x, y in p]; ys = [y for p in wall_lines for x, y in p]
+    if not xs: return None
+    X0, Y0 = min(xs) - 5, min(ys) - 5
+    W, H = int(max(xs) - X0 + 5), int(max(ys) - Y0 + 5)
+    T = np.zeros((H + 1, W + 1), np.float32)
+    for p in wall_lines:
+        cv2.polylines(T, [np.array([(x - X0, y - Y0) for x, y in p], np.int32)], False, 255, 1)
+    T = cv2.GaussianBlur(T, (9, 9), 0)
+    B = cv2.GaussianBlur(_gray(page, 72), (9, 9), 0)
+    m = 30
+    bx0, by0 = max(0, int(box[0]) - m), max(0, int(box[1]) - m)
+    bx1, by1 = min(B.shape[1], int(box[2]) + m), min(B.shape[0], int(box[3]) + m)
+    C = B[by0:by1, bx0:bx1]
+    if C.shape[0] < T.shape[0] or C.shape[1] < T.shape[1]: return None
+    _, mx, _, loc = cv2.minMaxLoc(cv2.matchTemplate(C, T, cv2.TM_CCOEFF_NORMED))
+    if mx < min_score: return None
+    return bx0 + loc[0] - X0, by0 + loc[1] - Y0, mx
+
+
 # ---------------------------------------------------------------- 2. what to take from it
 
 def _dense(pts, step=1.0):

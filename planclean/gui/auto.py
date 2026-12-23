@@ -8,7 +8,7 @@ What was found, and what you changed, is kept in the plan's folder (auto_found.j
 app loses nothing: Auto mode picks up where it was.
 """
 from __future__ import annotations
-import json, multiprocessing as mp, os, queue, re, time, traceback
+import difflib, json, multiprocessing as mp, os, queue, re, time, traceback
 from pathlib import Path
 
 import pymupdf
@@ -58,7 +58,7 @@ def level_of(title):
     u = re.search(r'\bUNIT\s+([A-Z0-9])\b', t); u = u.group(1) if u else ''
     if re.search(r'CRAWL', t): return u + 'crawl'
     if re.search(r'BASEMENT|LOWER\s+LEVEL|GARDEN\s+LEVEL', t): return u + 'basement'
-    if re.search(r'ROOF', t): return u + 'roof'
+    if re.search(r'ROOF(?!\s*TOP)', t): return u + 'roof'        # a rooftop kitchen is on the level below
     for k, pat in (('1', r'\b(1ST|FIRST|MAIN)\b|LEVEL\s*1\b|\bL1\b'), ('2', r'\b(2ND|SECOND|UPPER)\b|LEVEL\s*2\b|\bL2\b'),
                    ('3', r'\b(3RD|THIRD)\b|LEVEL\s*3\b'), ('4', r'\b(4TH|FOURTH)\b|LEVEL\s*4\b')):
         if re.search(pat, t): return u + k
@@ -940,7 +940,12 @@ class AutoCleaner:
         if not others: self._extras_next(e); return
         walls = [[res.to_page(x, y) for x, y in pts] for role, pts, f_ in res.lines if role in ('wall', 'opening')]
         srcs = [(sh.doc.name, sh.index) for sh in others]
+        mate = self._floor_plan_for(e['d'])
         def work():
+            if mate is not None and (mate[0], mate[1]) in srcs:       # its own floor plan, by title: looked for there only
+                k = srcs.index((mate[0], mate[1]))
+                r = fixtures.find_in_box(pymupdf.open(mate[0])[mate[1]], walls, mate[2])
+                if r is not None: return k, r[0], r[1], r[2]
             docs = {}; pages = []
             for k, (path, i) in enumerate(srcs):
                 if path not in docs: docs[path] = pymupdf.open(path)
@@ -965,6 +970,24 @@ class AutoCleaner:
             if key in self._blank_cache: got(self._blank_cache[key]); return     # the same floor plan cleaned once for all its plans
             e['job'] = CleanJob(sh.doc.name, sh.index, box, prof, 'blank'); e['job'].start()
         self._bg(e, work, then)
+
+    def _floor_plan_for(self, d):
+        """The floor plan drawn for the same level (and option) as this electrical plan or RCP, among the drawings
+        Auto mode found: UNIT A - LEVEL 2 RCP -> UNIT A - LEVEL 2. (file, page, box) or None."""
+        t = d.get('title') or ''; lv = level_of(t)
+        if not lv: return None
+        words = lambda s: set(re.findall(r'[A-Z]{3,}', s.upper())) - {'UNIT', 'LEVEL', 'RCP', 'FLOOR', 'PLAN', 'REFLECTED', 'CEILING',
+                                                                    'ELECTRICAL', 'STANDARD', 'OPT', 'OPTION', 'OPTIONAL', 'THE', 'AND'}
+        opt = bool(re.search(r'\bOPT', t.upper())); mine = words(t)
+        best = None
+        for f, i, x in self.found.all_items():
+            if x is d or x.get('kind') != 'floor plan' or level_of(x.get('title') or '') != lv: continue
+            xt = x.get('title') or ''
+            theirs = words(xt)       # alike words (the sheet's text is read off the picture: ROOETOP is ROOFTOP)
+            same = sum(1 for a in mine if any(difflib.SequenceMatcher(None, a, b).ratio() >= 0.8 for b in theirs))
+            s_ = (same / max(1, len(mine | theirs) - same) if (mine or theirs) else 1.0) + 0.3 * (bool(re.search(r'\bOPT', xt.upper())) == opt)
+            if best is None or s_ > best[0]: best = (s_, f, i, tuple(x['box']))
+        return best[1:] if best else None
 
     def _extras_end(self, e, err=None):
         m = self.main; d = e['d']

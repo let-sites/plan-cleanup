@@ -708,7 +708,7 @@ class AutoCleaner:
 
     def __init__(self, main):
         self.main = main; self.queue = []; self.running = []; self.done = 0; self.failed = 0; self.total = 0
-        self.extras = []; self.ex = None; self.ex_total = 0
+        self.extras = []; self.ex = None; self.ex_total = 0; self._blank_cache = {}; self._section_cache = {}
         self.timer = QTimer(main); self.timer.timeout.connect(self._tick)
         self.at_once = max(1, min(3, (os.cpu_count() or 2) // 3))
 
@@ -745,7 +745,8 @@ class AutoCleaner:
 
     def _start_next(self):
         from planclean.jobs import CleanJob
-        while self.queue and len(self.running) < self.at_once:
+        room = self.at_once - (1 if self.at_once > 1 and self.ex is not None and self.ex.get('job') is not None else 0)
+        while self.queue and len(self.running) < room:
             f, i, d = self.queue.pop(0)
             try:
                 prof, mode = self.main._auto_clean_args(f, i, d)
@@ -774,7 +775,7 @@ class AutoCleaner:
                     d['state'] = 'failed'; d['error'] = str(payload)[-800:]; self.failed += 1
             if job.finished: self.running.remove(entry)
         self._start_next()
-        if not (self.queue or self.running): self._extras_tick()      # cleaned everything: then fill in what's missing
+        self._extras_tick()           # room names, heights and fixtures filled in alongside the cleaning, a drawing at a time
         self.found.save()
         self._show()
         if not self.busy():
@@ -788,8 +789,11 @@ class AutoCleaner:
     def _extras_tick(self):
         e = self.ex
         if e is None:
-            if not self.extras: return
-            f, i, d = self.extras.pop(0)
+            # a blank plan waits for its electrical to be copied on first (the copy would undo what's filled in)
+            ready = [t for t in self.extras if not (t[2].get('copy_from') and not t[2].get('copied'))
+                     or not (self.queue or self.running)]
+            if not ready: return
+            f, i, d = ready[0]; self.extras.remove(ready[0])
             self.ex = e = {'d': d, 'steps': None, 'thread': None, 'job': None}
             try: self._extras_open(e)
             except Exception: self._extras_end(e, traceback.format_exc()); return
@@ -900,12 +904,18 @@ class AutoCleaner:
         srcs = [(sh.doc.name, sh.index) for sh in others]
         title = ' '.join(' '.join(t.lines) for t in res.texts if t.kind == 'title')
         n = sections.story_number(title) or sections.story_number(e['d'].get('title') or '')
+        ck = (frozenset(srcs + [(m.sheet.doc.name, m.sheet.index)]), K)
         def work():
+            hit = self._section_cache.get(ck, False)         # the same building section for every plan of the set
+            if hit is None: return None
+            if hit and hit[0] in srcs: return srcs.index(hit[0]), hit[1]
             docs = {}; pages = []
             for k, (path, i) in enumerate(srcs):
                 if path not in docs: docs[path] = pymupdf.open(path)
                 pages.append((k, docs[path][i]))
-            return sections.find(pages, K)
+            r = sections.find(pages, K)
+            self._section_cache[ck] = (srcs[r[0]], r[1]) if r else None
+            return r
         def then(r):
             k, stories = r; sh = others[k]
             hs = {s_: sections.as_height(c) for s_, c in stories}
@@ -938,8 +948,10 @@ class AutoCleaner:
             k, dx, dy, _ = r; sh = others[k]
             x0, y0, x1, y1 = m.region
             prof = getattr(m, '_clean_prof', None) or m.profile
-            e['job'] = CleanJob(sh.doc.name, sh.index, (x0 + dx, y0 + dy, x1 + dx, y1 + dy), prof, 'blank'); e['job'].start()
+            box = (x0 + dx, y0 + dy, x1 + dx, y1 + dy)
+            key = (sh.doc.name, sh.index, tuple(round(v / 12) for v in box))
             def got(payload):
+                self._blank_cache[key] = payload
                 import copy as _c
                 mine = _c.copy(m.result); mine.lines = [l for l in m.result.lines if not m._is_fixture(l)]
                 lines = fixtures.fixture_lines(payload, mine)
@@ -948,6 +960,8 @@ class AutoCleaner:
                     e['added'] = True
                 self._extras_next(e)
             e['then_job'] = got
+            if key in self._blank_cache: got(self._blank_cache[key]); return     # the same floor plan cleaned once for all its plans
+            e['job'] = CleanJob(sh.doc.name, sh.index, box, prof, 'blank'); e['job'].start()
         self._bg(e, work, then)
 
     def _extras_end(self, e, err=None):
@@ -969,6 +983,7 @@ class AutoCleaner:
         by_file = {it.result_file: k for k, it in enumerate(plan.items)}
         for f, i, d in self.found.all_items():
             if d.get('choice') != 'Blank plan' or d.get('state') != 'added' or d.get('copied') or not d.get('copy_from'): continue
+            if self.ex is not None and self.ex.get('d') is d: continue        # being filled in right now: copied after
             try: src = self.found.file(f)['pages'][str(d['copy_from'][0])]['items'][d['copy_from'][1]]
             except (KeyError, IndexError, TypeError):
                 try: src = self.found.file(f)['pages'][d['copy_from'][0]]['items'][d['copy_from'][1]]

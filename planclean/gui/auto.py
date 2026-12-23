@@ -721,10 +721,11 @@ class AutoCleaner:
     def __init__(self, main):
         self.main = main; self.queue = []; self.running = []; self.done = 0; self.failed = 0; self.total = 0
         self.extras = []; self.ex = None; self.ex_total = 0; self._blank_cache = {}; self._section_cache = {}
+        self.pre_queue = []; self.pre_running = {}      # floor plans cleaned ahead for their fixtures, alongside
         self.timer = QTimer(main); self.timer.timeout.connect(self._tick)
         self.at_once = max(1, min(3, (os.cpu_count() or 2) // 3))
 
-    def busy(self): return bool(self.queue or self.running or self.extras or self.ex is not None)
+    def busy(self): return bool(self.queue or self.running or self.extras or self.ex is not None or self.pre_queue or self.pre_running)
 
     def text(self):
         if not self.busy(): return ''
@@ -752,13 +753,19 @@ class AutoCleaner:
         for job, f, i, d in self.running: job.cancel(); d['state'] = ''
         for f, i, d in self.queue: d['state'] = ''
         if self.ex is not None and self.ex.get('job') is not None: self.ex['job'].cancel()
+        for job in self.pre_running.values(): job.cancel()
+        self.pre_queue = []; self.pre_running = {}
         self.running = []; self.queue = []; self.extras = []; self.ex = None; self.timer.stop(); self.found.save(); self._show()
         self.main.statusBar().showMessage('Auto mode: cleaning stopped. What was already cleaned is in the plan.', 0)
 
     def _start_next(self):
         from planclean.jobs import CleanJob
         room = self.at_once - (1 if self.at_once > 1 and self.ex is not None and self.ex.get('job') is not None else 0)
-        while self.queue and len(self.running) < room:
+        while self.pre_queue and len(self.running) + len(self.pre_running) < room:       # first: they hold up the filling in
+            key, args = self.pre_queue.pop(0)
+            try: job = CleanJob(*args, 'blank'); job.start(); self.pre_running[key] = job
+            except Exception: pass
+        while self.queue and len(self.running) + len(self.pre_running) < room:
             f, i, d = self.queue.pop(0)
             try:
                 prof, mode = self.main._auto_clean_args(f, i, d)
@@ -769,6 +776,10 @@ class AutoCleaner:
 
     def _tick(self):
         from planclean.jobs import attach_to_page
+        for key, job in list(self.pre_running.items()):
+            for kind, payload in job.poll():
+                if kind == 'done': self._blank_cache[key] = payload
+            if job.finished: self.pre_running.pop(key, None)
         self._start_next()
         for entry in list(self.running):
             job, f, i, d = entry
@@ -776,7 +787,11 @@ class AutoCleaner:
                 if kind == 'done':
                     try:
                         payload.stats['inches_per_pt'] = job.prof.inches_per_pt
-                        it = self.main._auto_add(f, i, d, attach_to_page(payload, job.prof, d['box']))
+                        res_ = attach_to_page(payload, job.prof, d['box'])
+                        it = self.main._auto_add(f, i, d, res_)
+                        if it is not None and res_kind(it) != 'elevation':
+                            try: self._prefetch(d, res_, job.prof)
+                            except Exception: pass
                         d['state'] = 'added'; self.done += 1
                         if it is not None: d['result_file'] = it.result_file
                         self._copy_electrical()
@@ -814,6 +829,11 @@ class AutoCleaner:
                 if self.main.result is None and time.time() - e['t_open'] < 900: return
                 e['waiting'] = False; self._extras_plan(e)
                 if e.get('steps') is None: return
+            if e.get('wait_key') is not None:            # its floor plan is being cleaned ahead: wait for that
+                k_ = e['wait_key']
+                if k_ in self._blank_cache: e['wait_key'] = None; e['then_job'](self._blank_cache[k_]); return
+                if k_ in self.pre_running or any(q[0] == k_ for q in self.pre_queue): return
+                e['wait_key'] = None; e['d'].setdefault('extras_log', []).append('fixtures: floor plan clean failed'); self._extras_next(e); return
             if e['thread'] is not None:
                 if e['thread'].is_alive(): return
                 r, e['thread'] = e['box'], None
@@ -982,8 +1002,23 @@ class AutoCleaner:
                 self._extras_next(e)
             e['then_job'] = got
             if key in self._blank_cache: got(self._blank_cache[key]); return     # the same floor plan cleaned once for all its plans
+            if key in self.pre_running or any(q[0] == key for q in self.pre_queue): e['wait_key'] = key; return
             e['job'] = CleanJob(sh.doc.name, sh.index, box, prof, 'blank'); e['job'].start()
         self._bg(e, work, then)
+
+    def _prefetch(self, d, res, prof):
+        """Just cleaned: its floor plan (by title) queued to be cleaned for its fixtures, with the other cleaning, so the
+        filling in doesn't wait for it. The same box as _ex_fixtures will ask for."""
+        from planclean import fixtures
+        mate = self._floor_plan_for(d)
+        if mate is None: return
+        walls = [[res.to_page(x, y) for x, y in pts] for role, pts, f_ in res.lines if role in ('wall', 'opening')]
+        r = fixtures.find_in_box(pymupdf.open(mate[0])[mate[1]], walls, mate[2])
+        if r is None: return
+        x0, y0, x1, y1 = d['box']; box = (x0 + r[0], y0 + r[1], x1 + r[0], y1 + r[1])
+        key = (mate[0], mate[1], tuple(round(v / 12) for v in box))
+        if key in self._blank_cache or key in self.pre_running or any(q[0] == key for q in self.pre_queue): return
+        self.pre_queue.append((key, (mate[0], mate[1], box, prof)))
 
     def _floor_plan_for(self, d):
         """The floor plan drawn for the same level (and option) as this electrical plan or RCP, among the drawings

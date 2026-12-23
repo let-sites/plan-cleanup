@@ -372,13 +372,6 @@ class AutoReview(QDialog):
     # layout
     def _build(self):
         v = QVBoxLayout(self)
-        head = QLabel('<b>Auto mode.</b> Each sheet\'s drawings are found and boxed by themselves. '
-                      '<span style="color:#2f7fb0"><b>Blue</b></span> boxes get cleaned, '
-                      '<span style="color:#888"><b>grey dashed</b></span> ones are skipped. '
-                      'Click a box to change what it is or skip it, drag it or its edges to fix it, or add one it missed. '
-                      'When it looks right, click <b>Clean</b>: they\'re cleaned one by one in the background and go into '
-                      'the plan, then Export DWGs as usual.')
-        head.setWordWrap(True); head.setStyleSheet('font-size:13px;padding:4px'); v.addWidget(head)
         # while the sheets are being read: a progress bar only (the review opens when they're all read)
         from PySide6.QtWidgets import QStackedWidget, QProgressBar
         self.stack = QStackedWidget(); v.addWidget(self.stack, 1)
@@ -476,11 +469,10 @@ class AutoReview(QDialog):
         if p is None:
             self.sheet_lbl.setText('<i>Still reading this sheet…</i>'); return
         if p.get('cover'):
-            self.sheet_lbl.setText('<b>A cover sheet</b> (index, notes, project details): nothing on it to clean. '
-                                   'Use + Add a box if it does have a drawing.'); return
+            self.sheet_lbl.setText('<b>Cover sheet</b>: nothing to clean.'); return
         n = len(p['items'])
-        self.sheet_lbl.setText(f'<b>{n} drawing{"s" if n != 1 else ""} found on this sheet.</b>' if n else
-                               '<b>No drawings found on this sheet.</b> Use + Add a box if it has one.')
+        self.sheet_lbl.setText(f'<b>{n} drawing{"s" if n != 1 else ""}</b>' if n else
+                               '<b>No drawings found.</b>')
         for b in self.boxes:
             d = b.d
             card = QFrame(); card.setFrameShape(QFrame.StyledPanel)
@@ -648,8 +640,7 @@ class AutoReview(QDialog):
             filling = not (cl.queue or cl.running)
             self.wait_lbl.setText('<b>Filling in room names, ceiling heights and fixtures…</b>' if filling else '<b>Cleaning the drawings…</b>')
             self.bar.setRange(0, b); self.bar.setValue(a); self.bar.setFormat(f'{a} of {b} drawings')
-            self.wait_sub.setText('Each one goes into the plan as it\'s done. You can leave this window open and do something '
-                                  'else: you\'ll get a notification when they\'re all done.' + (f' ({cl.failed} failed so far.)' if cl.failed else ''))
+            self.wait_sub.setText(f'{cl.failed} failed' if cl.failed else '')
             self.wait_cancel.setText('Stop cleaning'); self._was_cleaning = True
         elif getattr(self, '_was_cleaning', False) and not cleaning:
             self._was_cleaning = False; self._fill_pages()
@@ -662,17 +653,16 @@ class AutoReview(QDialog):
             if done_now >= 2:
                 m = round(spent / done_now * (total - read) / 60)
                 left = f'About {m} minute{"s" if m != 1 else ""} left. ' if m >= 1 else 'Almost done. '
-            self.wait_sub.setText(left + 'You can leave this window open and do something else: the boxes show up for you to '
-                                  'look over when every sheet is read. (Close stops it; Auto mode carries on from there next time.)')
+            self.wait_sub.setText(left.strip())
             if not getattr(self, '_was_finding', False): self._was_finding = True
         elif getattr(self, '_was_finding', False):
             self._was_finding = False
             if self.cur: self._draw_boxes()
         busy = getattr(self.main, 'auto_cleaner', None)
         parts = []
-        if finding: parts.append(f'Finding drawings: {read} of {total} sheets read.')
-        elif read < total: parts.append(f'{read} of {total} sheets read: open Auto mode again to read the rest.')
-        else: parts.append(f'All {total} sheets read.')
+        if finding: pass
+        elif read < total: parts.append(f'{read} of {total} sheets read')
+        else: pass
         if busy and busy.busy(): parts.append(busy.text())
         self.status.setText(' '.join(parts))
         self.clean_btn.setText(f'Clean {n} drawing{"s" if n != 1 else ""}' if n else 'Clean')

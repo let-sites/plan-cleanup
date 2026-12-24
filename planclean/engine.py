@@ -1099,11 +1099,19 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
                'symbols left off (builder settings)': len(hidden)}
     if removed_hatch: removed['hatching'] = removed_hatch
     # an S that is a letter of a word written in the room ('CO/SD.' by a detector), with no wall to sit on, is no switch
+    def letter_at(w, x, y):
+        """The letters of word w that lie at (x, y) (one either side too: a letter's place is read only roughly)."""
+        (a0, a1), _ = ocr._axes(w); t = w['n'].replace(' ', '')
+        if a1 - a0 < 1 or not t: return t
+        dx_, dy_ = ocr._disp(x, y, page.rotation); along = -dy_ if w['vert'] else dx_
+        k = int((along - a0) / (a1 - a0) * len(t))
+        return t[max(0, k - 1):k + 2]
     for i, h in enumerate(hits):
         if h['cls'] not in ('switch', 'dimmer') or i in hidden: continue
-        inword = any(w['bb'][0] <= h['x'] <= w['bb'][2] and w['bb'][1] <= h['y'] <= w['bb'][3]
-                     and len(w['n']) >= 3 and re.search(r'[A-RT-Z]', w['n']) for w in words)
-        if inword and facing(h['x'], h['y'])[0] > 18:
+        inw = [w for w in words if w['bb'][0] <= h['x'] <= w['bb'][2] and w['bb'][1] <= h['y'] <= w['bb'][3]
+               and len(w['n']) >= 3 and re.search(r'[A-RT-Z]', w['n'])]
+        # (on a wall, or right on the word's S: still a switch; another of its letters ('CO/SD.': its O) never is)
+        if inw and (facing(h['x'], h['y'])[0] > 18 or any(not re.search(r'[S$5]', letter_at(w, h['x'], h['y'])) for w in inw)):
             hidden.add(i); removed['letters taken for switches'] = removed.get('letters taken for switches', 0) + 1
     # Containment tests done in bulk with numpy: a plan can have tens of thousands of
     # paths and thousands of symbol hits or words, and a Python double loop over them
@@ -1736,15 +1744,64 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             X, Y = tx(cx, cy); res.arcs.append(('wiring', float(X), float(Y), float(r * K), float((-a1) % 360), float((-a0) % 360)))
         else: res.lines.append(('wiring', [tx(*f[1]), tx(*f[2])], False))
     wired = set()                    # symbols a wire was drawn to
-    _ch = join_free_ends(split_at_symbols(wiring.chain(wire_pieces, gap=16.0)))
     # a wire that reaches the end of a switch's stem ends there: the chain can run on into the letters beside a
     # gang (the D, T or 3 by an S) and down to the next switch's stem (American Legend: SSS at a patio door)
     # (both ends of a stem: on some sheets the stem runs through the S, the wire reaching it on the room side)
     sw_stem = np.array([pt for pt, i in stems if hits[i]['cls'] in ('switch', 'dimmer')]
                        + [pt for i, pts in hint_ends.items() if hits[i]['cls'] in ('switch', 'dimmer') for pt in pts], float).reshape(-1, 2)
+    def at_stem(v): return bool(len(sw_stem)) and float(np.hypot(*(sw_stem - v).T).min()) <= 0.8
+    def split_at_stems(chains):
+        """Two wires that each end at a stem of a gang of switches (SS: a light's wire to one, the next wire on from the
+        other) chain up across the gap between the stems: cut there, each a wire of its own."""
+        out = []
+        for seq in chains:
+            cur = [seq[0]]
+            for k in range(1, len(seq)):
+                rest = sum(plen(q) for q in seq[k:])
+                if (at_stem(seq[k - 1][-1]) or at_stem(seq[k][0])) and sum(plen(q) for q in cur) >= 12 and rest >= 12:
+                    out.append(cur); cur = []
+                cur.append(seq[k])
+            out.append(cur)
+        return out
+    OUTLETS_ = ('outlet', 'outlet_240', 'ceiling_outlet', 'floor_outlet')
+    def join_past_outlets(chains):
+        """A light's wire drawn on past an outlet to its switch: the builder's dashes break off at the outlet and start
+        again beyond it. One chain from a light and one to a switch, both ending at the same outlet and carrying
+        on the same way across it, are that one wire."""
+        def end(seq, last):
+            q = seq[-1] if last else seq[0]
+            return (q[-1], wiring._dir(q, True)) if last else (q[0], wiring._dir(q, False))
+        LIT = LIGHTS + ('recessed_can', 'fan', 'exhaust_fan')
+        while True:
+            at = {}
+            for c, seq in enumerate(chains):
+                for last in (False, True):
+                    h = wire_hit(end(seq, last)[0])
+                    if h >= 0 and hits[h]['cls'] in OUTLETS_: at.setdefault(h, []).append((c, last))
+            best = None
+            for h, es in at.items():
+                if len(es) != 2 or es[0][0] == es[1][0]: continue
+                (ci, li), (cj, lj) = es
+                oi, oj = wire_hit(end(chains[ci], not li)[0]), wire_hit(end(chains[cj], not lj)[0])
+                if oi < 0 or oj < 0: continue
+                ki, kj = hits[oi]['cls'], hits[oj]['cls']
+                if ki in ('switch', 'dimmer') and kj in LIT: (ci, li, oi), (cj, lj, oj) = (cj, lj, oj), (ci, li, oi)
+                elif not (ki in LIT and kj in ('switch', 'dimmer')): continue
+                (pa, da), (pb, db) = end(chains[ci], li), end(chains[cj], lj)
+                g = pb - pa; gl = float(np.hypot(*g))
+                if gl > 2 * ATTACH or gl < 1.0: continue
+                if float(da @ (g / gl)) < 0.3 or float(-db @ (g / gl)) < 0.3: continue      # it carries on across the outlet
+                best = (ci, li, cj, lj); break
+            if not best: return chains
+            ci, li, cj, lj = best
+            a = chains[ci] if li else [q[::-1] for q in chains[ci][::-1]]      # light ... -> the outlet
+            b = chains[cj] if not lj else [q[::-1] for q in chains[cj][::-1]]  # the outlet -> ... switch
+            chains = [c for k, c in enumerate(chains) if k not in (ci, cj)] + [a + b]
+            past_outlet.append(a[0][0].copy())
+    past_outlet = []                 # the light ends of wires joined up past an outlet
+    _ch = join_past_outlets(split_at_stems(join_free_ends(split_at_symbols(wiring.chain(wire_pieces, gap=16.0)))))
     def stop_at_stem(seq):
         if not len(sw_stem) or len(seq) < 2: return seq
-        def at_stem(v): return float(np.hypot(*(sw_stem - v).T).min()) <= 0.8
         for _ in range(2):
             for k in range(len(seq) - 1, 0, -1):
                 if at_stem(seq[k - 1][-1]):
@@ -1814,12 +1871,22 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             if L < 1: return None
             nrm = np.array([-AB[1], AB[0]]) / L
             off = (P - A) @ nrm; k = int(np.abs(off).argmax())
-            f = wiring.arc_through(tuple(A), tuple(P[k]), tuple(B)) if abs(off[k]) > 0.02 * L else ('line', tuple(A), tuple(B))
-            curve = wiring.arc_points(*f[1:]) if f[0] == 'arc' else np.linspace(f[1], f[2], 40)
             # every point of the builder's wire must lie close to the new curve
             # (the ends may bend in to the symbol centre, so only the middle of the run is checked)
             n = len(P); mid = P[int(n * 0.15):max(int(n * 0.85), int(n * 0.15) + 1)]
-            dev = max(float(np.hypot(curve[:, 0] - x, curve[:, 1] - y).min()) for x, y in mid[::max(1, len(mid) // 40)])
+            probe = mid[::max(1, len(mid) // 40)]
+            def through(m):
+                f = wiring.arc_through(tuple(A), tuple(m), tuple(B)) if abs(float((m - A) @ nrm)) > 0.02 * L else ('line', tuple(A), tuple(B))
+                curve = wiring.arc_points(*f[1:]) if f[0] == 'arc' else np.linspace(f[1], f[2], 40)
+                return f, max(float(np.hypot(curve[:, 0] - x, curve[:, 1] - y).min()) for x, y in probe)
+            f, dev = through(P[k])
+            if dev > max(3.0, 0.03 * L):
+                # the wire bends more one end than the other (an S-bend round a word): the arc through its furthest
+                # point misses the rest of it. The arc that keeps closest to the whole run follows it best
+                for m in P[int(n * 0.1):max(int(n * 0.9), int(n * 0.1) + 1)][::max(1, n // 30)]:
+                    if abs(float((m - A) @ nrm)) <= 0.02 * L: continue
+                    g, dg = through(m)
+                    if g[0] == 'arc' and dg < dev - 0.5 and (g[5] - g[4]) % 360 <= 200: f, dev = g, dg
             return f if (dev <= max(5.0, 0.15 * L) or forced) else None
         forced = to_note(ia, P[0]) or to_note(ib, P[-1])
         # a run lying along a word the text reader only partly read ('RINKLE' for SPRINKLER) is its letters, not a wire
@@ -1851,6 +1918,8 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         elif hA is not None and hB is not None:
             tries = tries[:3]       # a wire between two symbols never keeps both its builder ends (an S-bend is one arc below)
             if tiny: tries = tries[:1]      # (a solid wire drawn in pieces ends where its symbol is: right to it)
+            # (a light's wire run on past an outlet to its switch goes light to switch: it bends round the outlet)
+            if any(float(np.hypot(*(e - v))) < 0.05 for v in past_outlet for e in (P[0], P[-1])): tries = tries[:1]
         for A, B in tries:
             f = redraw(A if A is not None else P[0], B if B is not None else P[-1])
             if f and f[0] == 'arc' and A is not None and B is not None and abs((f[5] - f[4]) % 360) > 200:

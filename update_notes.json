@@ -42,7 +42,8 @@
   "Ceiling heights with the A, B and C files in one plan: the floor plan is found again (the B and C copies of the same electrical sheet hid it, so it searched for minutes and found nothing), and a file added twice is only searched once.",
   "Plans: outlets and lights beside a GFCI or 220V label face the right wall; the S in a CO/SD label isn't taken for a switch; a garage door opener outlet marked CLG is a ceiling outlet.",
   "Plans: wires split at the stems of a switch pair (SS), a light's wire drawn past an outlet goes to its switch, S-bend wires follow the builder's line closer, and a switch on a letter of CO/SD is dropped.",
-  "Plans: a tall BLOCK & WIRE FOR FAN note turns the light by its first line into a fan."
+  "Plans: a tall BLOCK & WIRE FOR FAN note turns the light by its first line into a fan.",
+  "Plans: a WP/GFCI written by an outlet, or a bare 220V by a range or dryer outlet, isn't kept as a note (the GFCI of the next outlet along isn't added to the range's 220V); a light's wire drawn past the edge of an exhaust fan box goes on to its switch."
  ],
  "everything": [
   "Koelbel is live: their plans (printed small, with grey walls) clean like any other builder.",
@@ -90,6 +91,7 @@
   "Plans: outlets and lights beside a GFCI or 220V label face the right wall; the S in a CO/SD label isn't taken for a switch; a garage door opener outlet marked CLG is a ceiling outlet.",
   "Koelbel plans: letters like the Q in EQ aren't read as lights, wall packs aren't read as switches, tight switch pairs are both found, switch rows are evenly spaced, and fan, fireplace, bath and outside-light arcs follow the drawing.",
   "Plans: wires split at the stems of a switch pair (SS), a light's wire drawn past an outlet goes to its switch, S-bend wires follow the builder's line closer, and a switch on a letter of CO/SD is dropped.",
-  "Plans: a tall BLOCK & WIRE FOR FAN note turns the light by its first line into a fan."
+  "Plans: a tall BLOCK & WIRE FOR FAN note turns the light by its first line into a fan.",
+  "Plans: a WP/GFCI written by an outlet, or a bare 220V by a range or dryer outlet, isn't kept as a note (the GFCI of the next outlet along isn't added to the range's 220V); a light's wire drawn past the edge of an exhaust fan box goes on to its switch."
  ]
 }

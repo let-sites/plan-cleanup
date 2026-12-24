@@ -973,6 +973,12 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             near = [h for h in hits if h['cls'] == 'outlet_240' and math.hypot(h['x'] - w['cx'], h['y'] - w['cy']) < 45]
             if near:
                 h = min(near, key=lambda h: math.hypot(h['x'] - w['cx'], h['y'] - w['cy']))
+                # a GFCI written beside the next outlet along the counter (no volts or amps of its own) is that
+                # outlet's label, not part of the 220/240V outlet's rating
+                dh = math.hypot(h['x'] - w['cx'], h['y'] - w['cy'])
+                if not re.search(r'2[24]0|\d ?A\b', n) and any(o['cls'] == 'outlet' and math.hypot(o['x'] - w['cx'], o['y'] - w['cy']) < dh for o in hits):
+                    near = []
+            if near:
                 ratings.setdefault(id(h), []).append(w); continue
         if re.fullmatch(r"[&$S\d ]+", n) or DIMENSION.fullmatch(n) or any(p.match(n.replace(' ', '')) or p.match(n) for p in drops):
             res.dropped_labels.append(n); continue
@@ -991,6 +997,9 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             # (a real word or two, like PHOTO CELL by a coach light, is a note and stays)
             core = re.sub(r'[^A-Za-z0-9]', '', n)
             short = len(core) <= 3 or (len(core) <= 5 and (re.search(r'\d', core) or core.upper() in SYMBOL_LABELS))
+            # or only symbol labels run together ('WP/GFCI', 'GFI & WP'): the outlet's own marks
+            parts = [x for x in re.split(r'[^A-Za-z0-9]+', n.upper()) if x and x not in ('AND',)]
+            short = short or (len(parts) >= 2 and all(x in SYMBOL_LABELS or x == 'GFCI' for x in parts))
             if short and any(math.hypot(h['x'] - w['cx'], h['y'] - w['cy']) < 26 for h in hits):
                 res.dropped_labels.append(n); continue
             if len(re.sub(r'[^A-Za-z0-9]', '', n)) <= 1:
@@ -1000,6 +1009,8 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         group.sort(key=lambda w: (round(w['dbb'][1] / 6), w['dbb'][0]) if not w['vert'] else (round(w['dbb'][0] / 6), -w['dbb'][3]))
         t = rating_text(' '.join(w['n'] for w in group))
         if not re.search(r'2[24]0', t): continue                    # amps alone don't make a rating
+        if re.fullmatch(r'2[24]0V?', t):                            # just the volts: the 220/240V outlet's own label
+            res.dropped_labels.extend(w['n'] for w in group); continue
         w = dict(group[0]); w['n'] = w['text'] = re.sub(r'\s+', ' ', t).strip(); w.pop('lines', None)
         for v in group[1:]: ocr._absorb(w, v)
         notes.append(w)
@@ -1702,6 +1713,14 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         def info(seq):
             return (bent(seq), [end(seq, False), end(seq, True)], [loose(seq, False), loose(seq, True)])
         infos = [info(c) for c in chains]
+        def passes_by(pa, da, pb, db, g, h):
+            """A wire drawn on past the side of a symbol (its box blanks the wire out there): the two ends carry
+            straight on across the gap, which is no wider than the symbol, along a line that misses its middle."""
+            if g < 1.0 or g > 2 * max(hits[h].get('hw', 8), hits[h].get('hh', 8)) + 4: return False
+            u = (pb - pa) / g; c15 = math.cos(math.radians(15.0))
+            if float(da @ u) < c15 or float(-db @ u) < c15: return False      # (each end heads across the gap)
+            d = hxy[h] - pa; off = abs(float(u[0] * d[1] - u[1] * d[0]))
+            return off > 0.6 * max(hits[h].get('hw', 8), hits[h].get('hh', 8))
         reach = 3.5 * gap          # (across a word: a room name written over the wire, 'Tandem', is up to about 50 wide)
         while True:
             grid = {}
@@ -1723,9 +1742,10 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
                                 g = float(np.hypot(*(pb - pa)))
                                 if g > reach: continue
                                 hm = near_hit(tuple((pa + pb) / 2), 20.0)
-                                if hm >= 0 and wire_ok[hm] and np.hypot(*((pa + pb) / 2 - hxy[hm])) <= at_sym(hm) + 1.0:
+                                by = hm >= 0 and wire_ok[hm] and passes_by(pa, da, pb, db, g, hm)
+                                if hm >= 0 and wire_ok[hm] and np.hypot(*((pa + pb) / 2 - hxy[hm])) <= at_sym(hm) + 1.0 and not by:
                                     continue                 # two wires that meet at a symbol stay two wires
-                                if g > gap:                          # a longer gap only where a word was written over the wire
+                                if g > gap and not by:               # a longer gap only where a word (or a symbol's box) was over the wire
                                     m = (pa + pb) / 2
                                     if not any(b[0] <= m[0] <= b[2] and b[1] <= m[1] <= b[3] for b in word_boxes): continue
                                 # close by, the wire may bend sharply; across a longer gap (where a word

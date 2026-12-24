@@ -911,7 +911,12 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             cands = [h for h in hits if h['cls'] in ('ceiling_light', 'disk_light', 'fan')]   # a fan already: its note still takes the wires
             if cands:
                 h = min(cands, key=lambda h: math.hypot(h['x'] - w['cx'], h['y'] - w['cy']))
-                if math.hypot(h['x'] - w['cx'], h['y'] - w['cy']) < 60:
+                near_note = math.hypot(h['x'] - w['cx'], h['y'] - w['cy']) < 60
+                if not near_note:
+                    # a tall note ('BLOCK & / WIRE FOR / FAN') read from its last line: the light is by its first line
+                    off = lambda h: min(gap((h['x'], h['y'], h['x'], h['y']), g['bb']) for g in group)
+                    h = min(cands, key=off); near_note = off(h) < 30
+                if near_note:
                     if h['cls'] != 'fan': h['review'] = 'Turned into a fan from the builder note'
                     h['cls'] = 'fan'; h['mods'].append('note: ' + ' '.join(g['text'] for g in group))
                     for g in group: h.setdefault('note_boxes', []).append(g['bb'])   # wires drawn to the note go to the fan

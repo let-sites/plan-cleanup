@@ -626,6 +626,16 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
                        and p['rect'].y0 >= h['y'] - r and p['rect'].y1 <= h['y'] + r)
         hits[:] = [h for h in hits if h['cls'] in ('switch', 'dimmer') or own_strokes(h) >= 6
                    or not any(bb[0] - 0.5 <= h['x'] <= bb[2] + 0.5 and bb[1] - 0.5 <= h['y'] <= bb[3] + 0.5 for bb in lb)]
+        # a switch matched this poorly (a wire's bend by a can) is one only in a row of S's (its S crowded by the
+        # next one and a 3); and a can matched only fairly is one only on a ring of strokes (its square)
+        hits[:] = [h for h in hits if not (h['cls'] in ('switch', 'dimmer') and h['score'] < 0.5 and not any(
+            g is not h and g['cls'] in ('switch', 'dimmer') and g['score'] >= 0.6 and math.hypot(g['x'] - h['x'], g['y'] - h['y']) <= 12
+            for g in hits))]
+        def pen_strokes(h):     # (a can's square is drawn in the heavier pen; a detector's or a jack's circle isn't)
+            return sum(1 for p in elec if p['type'] == 's' and (p.get('width') or 0) >= 0.3 and abs(p['rect'].x0 - h['x']) <= 3.5
+                       and abs(p['rect'].x1 - h['x']) <= 3.5 and abs(p['rect'].y0 - h['y']) <= 3.5 and abs(p['rect'].y1 - h['y']) <= 3.5)
+        hits[:] = [h for h in hits if not (h['cls'] == 'recessed_can' and h['score'] < 0.75 and pen_strokes(h) < 6
+                                           and not any(math.hypot(x - h['x'], y - h['y']) <= 2.5 for x, y, _, _ in rings))]
     hits += typed_switches(texts, hits, profile)
     # an outlet drawn dashed (under a counter: the disposal's and the dishwasher's in the sink cabinet) has no
     # picture to match: a dashed ring of an outlet's size with nothing found on it is one
@@ -672,6 +682,37 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         for cx, cy, hw, hh, ux, uy in vanity_bars(pl, role):
             hits[:] = [h for h in hits if not (h['cls'] == 'wall_light' and abs(h['x'] - cx) <= hw + 3 and abs(h['y'] - cy) <= hh + 3)]
             hits.append(dict(cls='wall_light', score=0.9, x=cx, y=cy, hw=hw, hh=hh, scores={}, bar=(ux, uy)))
+    # a light bar out in the garage ceiling (two long lines a few points apart, wires running to it), with the
+    # opener's ceiling outlet in a box beside it: a ceiling light, and the outlet the sheet-wide search passed over
+    if tiny:
+        L_ = []
+        for p in elec:
+            it = p['items']
+            if p['type'] != 's' or len(it) != 1 or it[0][0] != 'l' or (p.get('width') or 0) < 0.3: continue
+            a_, b_ = it[0][1], it[0][2]
+            if abs(a_.x - b_.x) < 0.2 and 40 <= abs(a_.y - b_.y) <= 110: L_.append(('v', a_.x, min(a_.y, b_.y), max(a_.y, b_.y)))
+            elif abs(a_.y - b_.y) < 0.2 and 40 <= abs(a_.x - b_.x) <= 110: L_.append(('h', a_.y, min(a_.x, b_.x), max(a_.x, b_.x)))
+        ends_ = [(q.x, q.y) for p in elec if p['type'] == 's' and (p.get('width') or 0) >= 0.3
+                 for q in (p['items'][0][1], p['items'][-1][-1])]
+        for k, (o, f1, lo, hi) in enumerate(L_):
+            for o2, f2, lo2, hi2 in L_[k + 1:]:
+                if o2 != o or not 4 <= abs(f2 - f1) <= 9 or abs(lo - lo2) > 1 or abs(hi - hi2) > 1: continue
+                f0, f9 = min(f1, f2), max(f1, f2)
+                X0, Y0, X1, Y1 = (f0, lo, f9, hi) if o == 'v' else (lo, f0, hi, f9)
+                corners = [(X0, Y0), (X0, Y1), (X1, Y0), (X1, Y1)]
+                wires = sum(1 for x, y in ends_ if X0 - 1.5 <= x <= X1 + 1.5 and Y0 - 1.5 <= y <= Y1 + 1.5
+                            and min(abs(x - X0), abs(x - X1), abs(y - Y0), abs(y - Y1)) <= 1.5
+                            and all(math.hypot(x - u, y - v) > 2.0 for u, v in corners))
+                cx, cy = (X0 + X1) / 2, (Y0 + Y1) / 2
+                if wires < 1 or any(abs(h['x'] - cx) <= (X1 - X0) / 2 + 2 and abs(h['y'] - cy) <= (Y1 - Y0) / 2 + 2 for h in hits): continue
+                hits.append(dict(cls='ceiling_light', score=0.8, x=cx, y=cy, hw=(X1 - X0) / 2, hh=(Y1 - Y0) / 2, scores={}, bar_light=True))
+                # its outlet: in a box against the bar
+                best = None
+                for sx in ((X1 + 8, cy), (X0 - 8, cy)) if o == 'v' else ((cx, Y1 + 8), (cx, Y0 - 8)):
+                    m = detect.score_at(img, region, examples, 'ceiling_outlet', sx[0], sx[1], search=6, scan=True)
+                    if m and m[0] >= 0.6 and (best is None or m[0] > best[0]): best = m
+                if best and not any(math.hypot(h['x'] - best[1], h['y'] - best[2]) < 6 for h in hits):
+                    hits.append(dict(cls='ceiling_outlet', score=best[0], x=best[1], y=best[2], hw=best[3], hh=best[4], scores={}))
     # 2. text
     progress('Reading text')
     # the builder typed their text (Pulte): its words are all in the typed text. Reading the linework as well only

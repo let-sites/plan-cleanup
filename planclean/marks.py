@@ -21,10 +21,16 @@ def _smooth_runs(pl, thin, R, E, cand, role, n_min=4, tol=0.3, turn=0.35):
     seg = [j for j in range(len(thin)) if role(pl[thin[j]]) == 'electrical' and len(pl[thin[j]]['items']) == 1
            and pl[thin[j]]['items'][0][0] == 'l' and max(R[j, 2] - R[j, 0], R[j, 3] - R[j, 1]) <= 25]
     if not seg: return set()
-    S = np.array(seg); P = E[S]
+    grid = {}                    # the pieces' ends by 1-unit cell (tol is under one cell)
+    for j in seg:
+        for x, y in (E[j, :2], E[j, 2:]): grid.setdefault((math.floor(x), math.floor(y)), []).append((j, x, y))
     def nbrs(j, q):
-        a = np.hypot(P[:, 0] - q[0], P[:, 1] - q[1]); b = np.hypot(P[:, 2] - q[0], P[:, 3] - q[1])
-        return [int(S[i]) for i in np.nonzero((a <= tol) | (b <= tol))[0] if S[i] != j]
+        cx, cy = math.floor(q[0]), math.floor(q[1]); out = set()
+        for i in (-1, 0, 1):
+            for m in (-1, 0, 1):
+                for k, x, y in grid.get((cx + i, cy + m), ()):
+                    if k != j and math.hypot(x - q[0], y - q[1]) <= tol: out.add(k)
+        return sorted(out)
     def direc(j):
         e = E[j]; v = np.array([e[2] - e[0], e[3] - e[1]]); n = np.hypot(*v)
         return v / n if n > 0 else v

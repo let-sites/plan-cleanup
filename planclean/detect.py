@@ -1,6 +1,6 @@
 """Find builder symbols on a sheet by comparing against examples the user clicked once."""
 from __future__ import annotations
-import math
+import math, os
 import numpy as np, cv2
 from .vec import raster, polylines, draw_text
 
@@ -465,11 +465,15 @@ def classify(img, region, examples, anc, search=2.0, wall_bias=('wall_light', 'c
         elif soft:
             best = soft; best['scores'] = {k: round(float(v), 3) for k, v in per.items() if v > 0.4}
         if slant and (best is None or best.get('weak')):
-            slant['scores'] = {k: round(float(v), 3) for k, v in per.items() if v > 0.4}; gang_slant.append(slant)
-        return best
-    for kind, ax, ay in anc:
-        h = match_at(ax, ay, kind)
-        if h: found.append(h)
+            slant['scores'] = {k: round(float(v), 3) for k, v in per.items() if v > 0.4}
+        else: slant = None
+        return best, slant
+    # each anchor on its own: spread over the cores (OpenCV lets go of Python's lock while it matches), results in order
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max(1, min(16, os.cpu_count() or 1))) as pool:
+        for h, sl in pool.map(lambda a: match_at(a[1], a[2], a[0]), anc, chunksize=8):
+            if h: found.append(h)
+            if sl: gang_slant.append(sl)
     # an S of a slanted gang that fits less clearly (a wire or the next S crossing it) counts when an S beside it
     # (a gang's spacing away) fits clearly at the same turn: Opt. Fireplace's '3 S S 3'
     clear = [h for h in found if isinstance(h.get('turn'), float) and h['cls'] in DIAGONAL and not h.get('weak')]

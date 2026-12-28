@@ -1556,6 +1556,45 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             if max(r.width, r.height) <= 50 and any(i[0] == 'c' for i in p['items']) \
                     and max(bx0 - r.x1, r.x0 - bx1, by0 - r.y1, r.y0 - by1) > 5:
                 outside.add(k)
+    # an outline out past the walls (a slab, a deck): long straight lines that turn a corner into another line at
+    # both ends, three or more of them joined, is drawing, not a leader (a note's arrow may end on it)
+    outline = set()
+    if tiny and (arch or outside):
+        def seg(p):
+            it = p['items']
+            if role(p) != 'misc' or len(it) != 1 or it[0][0] != 'l': return None
+            a, b = it[0][1], it[0][2]; L = math.hypot(b.x - a.x, b.y - a.y)
+            return (a, b, L) if L >= 20 else None
+        S_ = {k: g for k, p in enumerate(pl) if (g := seg(p))}
+        cell = {}
+        for k, (a, b, L) in S_.items():
+            for q in (a, b): cell.setdefault((int(q.x // 4), int(q.y // 4)), []).append((k, q))
+        def corner(k, q):
+            a, b, L = S_[k]; out = []
+            for i in (-1, 0, 1):
+                for m in (-1, 0, 1):
+                    for j, e in cell.get((int(q.x // 4) + i, int(q.y // 4) + m), ()):
+                        if j == k or math.hypot(e.x - q.x, e.y - q.y) > 1.5: continue
+                        c, d, M = S_[j]
+                        if abs((b.x - a.x) * (d.y - c.y) - (b.y - a.y) * (d.x - c.x)) > 0.5 * L * M: out.append(j)
+            return out
+        both = {}
+        for k in arch | outside:
+            if k in S_ and S_[k][2] >= 60:
+                ca, cb = corner(k, S_[k][0]), corner(k, S_[k][1])
+                if ca and cb: both[k] = ca + cb
+        adj = {}
+        for k, js in both.items():
+            for j in js: adj.setdefault(k, set()).add(j); adj.setdefault(j, set()).add(k)
+        seen = set()
+        for k in both:
+            if k in seen: continue
+            comp = {k}; todo = [k]
+            while todo:
+                for j in adj.get(todo.pop(), ()):
+                    if j not in comp: comp.add(j); todo.append(j)
+            seen |= comp
+            if sum(S_[j][2] >= 60 for j in comp) >= 3: outline |= comp
     def at_edge(it):
         return any(min(abs(q.x - region[0]), abs(q.x - region[2]), abs(q.y - region[1]), abs(q.y - region[3])) <= 1.5 for q in it[1:3])
     for k, p in enumerate(pl):
@@ -1566,7 +1605,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             removed['section marks'] = removed.get('section marks', 0) + 1; continue
         if id(p) in glyph_ids:
             removed['text strokes'] += 1; continue           # drawn lettering: what's kept of it is written as text
-        if k in arch or k in outside:
+        if (k in arch or k in outside) and k not in outline:
             removed['architect marks'] = removed.get('architect marks', 0) + 1; continue
         if rl == 'remove': removed['removed pens'] += 1; continue
         if tiny and rl in ('electrical', 'misc') and len(p['items']) == 1 and p['items'][0][0] == 'l' \

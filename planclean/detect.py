@@ -435,10 +435,18 @@ def classify(img, region, examples, anc, search=2.0, wall_bias=('wall_light', 'c
             T.append((ex, k, np.ascontiguousarray(np.rot90(t, k))))
         if ex.kind == 'glyph' and ex.cls in DIAGONAL:
             for a in SLANTS: T.append((ex, a / 90, turn45(t, a / 45)))
+    # each picture at half size too: a quick look first, and the full one only where it might fit. (At half size a
+    # picture scores within a few hundredths of its full score; on Koelbel's page 14 none under 0.25 at half size
+    # reached 0.31 at full, and only scores over 0.4 count for anything.)
+    def half(t):
+        if t.shape[0] < 8 or t.shape[1] < 8: return None
+        h = cv2.resize(t, (t.shape[1] // 2, t.shape[0] // 2), interpolation=cv2.INTER_AREA)
+        return h if float(h.std()) >= 0.5 else None
+    TH = [half(t) for _, _, t in T]
     found = []; gang_slant = []
     def match_at(ax, ay, kind):
-        best = None; per = {}; soft = None; slant = None
-        for ex, k, t in T:
+        best = None; per = {}; soft = None; slant = None; halves = {}
+        for (ex, k, t), th in zip(T, TH):
             if ex.kind != kind: continue
             m = max(ex.half, getattr(ex, 'half_y', 0) or ex.half) + search      # turned, a tall box is a wide one
             if kind == 'glyph': m += glyph_reach     # a letter of tiny strokes is often found by one of its parts (an S's bowl)
@@ -446,6 +454,11 @@ def classify(img, region, examples, anc, search=2.0, wall_bias=('wall_light', 'c
             if x0 < 0 or y0 < 0: continue
             win = img[y0:y0 + n, x0:x0 + n]
             if win.shape[0] < t.shape[0] or win.shape[1] < t.shape[1]: continue
+            if th is not None:
+                wh = halves.get((x0, y0, n))
+                if wh is None: wh = halves[(x0, y0, n)] = cv2.resize(win, (win.shape[1] // 2, win.shape[0] // 2), interpolation=cv2.INTER_AREA)
+                if wh.shape[0] >= th.shape[0] and wh.shape[1] >= th.shape[1] and \
+                        cv2.minMaxLoc(cv2.matchTemplate(wh, th, cv2.TM_CCOEFF_NORMED))[1] < 0.25: continue
             res = cv2.matchTemplate(win, t, cv2.TM_CCOEFF_NORMED)
             _, mx, _, loc = cv2.minMaxLoc(res)
             if isinstance(k, float) and mx < max(ex.threshold, DIAGONAL_MIN):
@@ -473,10 +486,15 @@ def classify(img, region, examples, anc, search=2.0, wall_bias=('wall_light', 'c
         return best, slant
     # each anchor on its own: spread over the cores (OpenCV lets go of Python's lock while it matches), results in order
     from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(max(1, min(16, os.cpu_count() or 1))) as pool:
-        for h, sl in pool.map(lambda a: match_at(a[1], a[2], a[0]), anc, chunksize=8):
-            if h: found.append(h)
-            if sl: gang_slant.append(sl)
+    # (one OpenCV thread each: its own threads on top of these, on a small window, only fight over the cores)
+    nt = cv2.getNumThreads(); cv2.setNumThreads(1)
+    try:
+        with ThreadPoolExecutor(max(1, min(16, os.cpu_count() or 1))) as pool:
+            for h, sl in pool.map(lambda a: match_at(a[1], a[2], a[0]), anc, chunksize=8):
+                if h: found.append(h)
+                if sl: gang_slant.append(sl)
+    finally:
+        cv2.setNumThreads(nt)
     # an S of a slanted gang that fits less clearly (a wire or the next S crossing it) counts when an S beside it
     # (a gang's spacing away) fits clearly at the same turn: Opt. Fireplace's '3 S S 3'
     clear = [h for h in found if isinstance(h.get('turn'), float) and h['cls'] in DIAGONAL and not h.get('weak')]

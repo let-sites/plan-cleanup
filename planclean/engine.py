@@ -562,9 +562,24 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         # (over the shower). Put in for a look.
         ends = [(q.x, q.y) for p in pl if role(p) == 'electrical' and (p.get('width') or 0) >= 0.3 and p['type'] == 's'
                 for q in (p['items'][0][1], p['items'][-1][-1])]
+        def outlet_lines(x, y, r):
+            """Two strokes side by side straight out of the ring the same way: an outlet's lines."""
+            out = []
+            for p in elec:
+                if p['type'] != 's' or len(p['items']) != 1 or p['items'][0][0] != 'l': continue
+                a_, b_ = p['items'][0][1], p['items'][0][2]
+                da, db = math.hypot(a_.x - x, a_.y - y), math.hypot(b_.x - x, b_.y - y)
+                n, f = (a_, b_) if da < db else (b_, a_)
+                L = math.hypot(f.x - n.x, f.y - n.y)
+                if L >= 1.5 and abs(min(da, db) - r) <= 1.2 and max(da, db) <= r + 6: out.append(((f.x - n.x) / L, (f.y - n.y) / L, n))
+            return any(u[0] * v[0] + u[1] * v[1] > 0.97 and 0.8 <= abs((u[2].x - v[2].x) * u[1] - (u[2].y - v[2].y) * u[0]) <= 5
+                       for i, u in enumerate(out) for v in out[i + 1:])
         for x, y, r, ticks in rings:
             if ticks or not 4.1 <= r <= 5.0 or any(math.hypot(h['x'] - x, h['y'] - y) < r + 2 for h in hits): continue
             if any(math.hypot(ex - x, ey - y) <= r + 1.5 for ex, ey in ends):
+                # (an outlet's ring, its two lines ending on it like wires, crowded by the outlet above it: an outlet)
+                if outlet_lines(x, y, r):
+                    hits.append(dict(cls='outlet', score=0.7, x=x, y=y, hw=r + 3, hh=r + 3, scores={})); continue
                 hits.append(dict(cls='recessed_can', score=0.7, x=x, y=y, hw=r, hh=r, scores={}))
         # a switch drawn in strokes is an S: a run of strokes about twice as long as wide. A door jamb, a fan's
         # curl or a wire's bend that looked like one has none
@@ -576,6 +591,24 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         on = {}
         for h in hits:
             if h['cls'] in ('switch', 'dimmer') and not h.get('tdir'): on[id(h)] = s_glyph(h)
+        # two S's side by side, touching (a two-gang drawn tight): one box twice an S's width, found once between
+        # them. Split it, the way round its halves each match an S
+        for h in [h for h in hits if on.get(id(h), 0) is None]:
+            for b in sb:
+                w_, h_ = b[2] - b[0], b[3] - b[1]
+                if not (b[0] <= h['x'] <= b[2] and b[1] <= h['y'] <= b[3] and 8 <= min(w_, h_) and max(w_, h_) <= 15
+                        and max(w_, h_) <= 1.4 * min(w_, h_)): continue
+                pairs = [((b[0], b[1], (b[0] + b[2]) / 2, b[3]), ((b[0] + b[2]) / 2, b[1], b[2], b[3])),
+                         ((b[0], b[1], b[2], (b[1] + b[3]) / 2), (b[0], (b[1] + b[3]) / 2, b[2], b[3]))]
+                sc = [min((m[0] if m else 0) for m in [detect.score_at(img, region, examples, h['cls'], (q[0] + q[2]) / 2,
+                                                                      (q[1] + q[3]) / 2, search=1.5) for q in pr]) for pr in pairs]
+                k = int(sc[1] > sc[0])
+                best = (sc[k], pairs[k]) if sc[k] >= 0.55 and sc[k] >= sc[1 - k] + 0.1 else None
+                if best:
+                    for q in best[1]:
+                        n = dict(h, x=(q[0] + q[2]) / 2, y=(q[1] + q[3]) / 2, score=best[0]); hits.append(n); on[id(n)] = q
+                    on[id(h)] = None
+                    break
         hits[:] = [h for h in hits if on.get(id(h), True) is not None]
         # one S found twice (a little apart, on the same S): the better one
         best = {}
@@ -583,6 +616,26 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             g = on.get(id(h))
             if g and (g not in best or h['score'] > best[g]['score']): best[g] = h
         hits[:] = [h for h in hits if not on.get(id(h)) or best[on[id(h)]] is h]
+        # a letter (the Q of EQ, the P of WP: lettered in filled outlines) matched as a drawn symbol: a light or
+        # outlet has strokes of its own there; a letter has none
+        lb = [tuple(p['rect']) for p in pl if is_filled(p) and pen_key(p) != 'fill #ffffff' and len(p['items']) >= 6
+              and 2 <= max(p['rect'].width, p['rect'].height) <= 12 and role(p) != 'electrical']
+        def own_strokes(h):
+            r = max(h.get('hw', 4), h.get('hh', 4))
+            return sum(1 for p in elec if p['type'] == 's' and p['rect'].x0 >= h['x'] - r and p['rect'].x1 <= h['x'] + r
+                       and p['rect'].y0 >= h['y'] - r and p['rect'].y1 <= h['y'] + r)
+        hits[:] = [h for h in hits if h['cls'] in ('switch', 'dimmer') or own_strokes(h) >= 6
+                   or not any(bb[0] - 0.5 <= h['x'] <= bb[2] + 0.5 and bb[1] - 0.5 <= h['y'] <= bb[3] + 0.5 for bb in lb)]
+        # a switch matched this poorly (a wire's bend by a can) is one only in a row of S's (its S crowded by the
+        # next one and a 3); and a can matched only fairly is one only on a ring of strokes (its square)
+        hits[:] = [h for h in hits if not (h['cls'] in ('switch', 'dimmer') and h['score'] < 0.5 and not any(
+            g is not h and g['cls'] in ('switch', 'dimmer') and g['score'] >= 0.6 and math.hypot(g['x'] - h['x'], g['y'] - h['y']) <= 12
+            for g in hits))]
+        def pen_strokes(h):     # (a can's square is drawn in the heavier pen; a detector's or a jack's circle isn't)
+            return sum(1 for p in elec if p['type'] == 's' and (p.get('width') or 0) >= 0.3 and abs(p['rect'].x0 - h['x']) <= 3.5
+                       and abs(p['rect'].x1 - h['x']) <= 3.5 and abs(p['rect'].y0 - h['y']) <= 3.5 and abs(p['rect'].y1 - h['y']) <= 3.5)
+        hits[:] = [h for h in hits if not (h['cls'] == 'recessed_can' and h['score'] < 0.75 and pen_strokes(h) < 6
+                                           and not any(math.hypot(x - h['x'], y - h['y']) <= 2.5 for x, y, _, _ in rings))]
     hits += typed_switches(texts, hits, profile)
     # an outlet drawn dashed (under a counter: the disposal's and the dishwasher's in the sink cabinet) has no
     # picture to match: a dashed ring of an outlet's size with nothing found on it is one
@@ -629,6 +682,37 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         for cx, cy, hw, hh, ux, uy in vanity_bars(pl, role):
             hits[:] = [h for h in hits if not (h['cls'] == 'wall_light' and abs(h['x'] - cx) <= hw + 3 and abs(h['y'] - cy) <= hh + 3)]
             hits.append(dict(cls='wall_light', score=0.9, x=cx, y=cy, hw=hw, hh=hh, scores={}, bar=(ux, uy)))
+    # a light bar out in the garage ceiling (two long lines a few points apart, wires running to it), with the
+    # opener's ceiling outlet in a box beside it: a ceiling light, and the outlet the sheet-wide search passed over
+    if tiny:
+        L_ = []
+        for p in elec:
+            it = p['items']
+            if p['type'] != 's' or len(it) != 1 or it[0][0] != 'l' or (p.get('width') or 0) < 0.3: continue
+            a_, b_ = it[0][1], it[0][2]
+            if abs(a_.x - b_.x) < 0.2 and 40 <= abs(a_.y - b_.y) <= 110: L_.append(('v', a_.x, min(a_.y, b_.y), max(a_.y, b_.y)))
+            elif abs(a_.y - b_.y) < 0.2 and 40 <= abs(a_.x - b_.x) <= 110: L_.append(('h', a_.y, min(a_.x, b_.x), max(a_.x, b_.x)))
+        ends_ = [(q.x, q.y) for p in elec if p['type'] == 's' and (p.get('width') or 0) >= 0.3
+                 for q in (p['items'][0][1], p['items'][-1][-1])]
+        for k, (o, f1, lo, hi) in enumerate(L_):
+            for o2, f2, lo2, hi2 in L_[k + 1:]:
+                if o2 != o or not 4 <= abs(f2 - f1) <= 9 or abs(lo - lo2) > 1 or abs(hi - hi2) > 1: continue
+                f0, f9 = min(f1, f2), max(f1, f2)
+                X0, Y0, X1, Y1 = (f0, lo, f9, hi) if o == 'v' else (lo, f0, hi, f9)
+                corners = [(X0, Y0), (X0, Y1), (X1, Y0), (X1, Y1)]
+                wires = sum(1 for x, y in ends_ if X0 - 1.5 <= x <= X1 + 1.5 and Y0 - 1.5 <= y <= Y1 + 1.5
+                            and min(abs(x - X0), abs(x - X1), abs(y - Y0), abs(y - Y1)) <= 1.5
+                            and all(math.hypot(x - u, y - v) > 2.0 for u, v in corners))
+                cx, cy = (X0 + X1) / 2, (Y0 + Y1) / 2
+                if wires < 1 or any(abs(h['x'] - cx) <= (X1 - X0) / 2 + 2 and abs(h['y'] - cy) <= (Y1 - Y0) / 2 + 2 for h in hits): continue
+                hits.append(dict(cls='ceiling_light', score=0.8, x=cx, y=cy, hw=(X1 - X0) / 2, hh=(Y1 - Y0) / 2, scores={}, bar_light=True))
+                # its outlet: in a box against the bar
+                best = None
+                for sx in ((X1 + 8, cy), (X0 - 8, cy)) if o == 'v' else ((cx, Y1 + 8), (cx, Y0 - 8)):
+                    m = detect.score_at(img, region, examples, 'ceiling_outlet', sx[0], sx[1], search=6, scan=True)
+                    if m and m[0] >= 0.6 and (best is None or m[0] > best[0]): best = m
+                if best and not any(math.hypot(h['x'] - best[1], h['y'] - best[2]) < 6 for h in hits):
+                    hits.append(dict(cls='ceiling_outlet', score=best[0], x=best[1], y=best[2], hw=best[3], hh=best[4], scores={}))
     # 2. text
     progress('Reading text')
     # the builder typed their text (Pulte): its words are all in the typed text. Reading the linework as well only
@@ -765,10 +849,15 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             n = _lay(p); return n.startswith(('A-', 'S-', 'L-', 'C-')) or 'DIM' in n
         layer_role = role
         role = lambda p: 'misc' if layer_role(p) == 'electrical' and _arch(p) else layer_role(p)
-    walls = sample_lines([p for p in pl if role(p) == 'wall' and not is_filled(p)])
-    faces = sample_lines([p for p in pl if role(p) in ('wall', 'opening', 'casework') and not is_filled(p)
+    def shows(p):
+        """It prints: a white box behind a label (white fill, white or no outline) hides what's under it, it's no wall."""
+        white = lambda c: c is None or min(c) >= 0.95
+        return (p['type'] in ('s', 'fs') and not white(p.get('color'))) or (p['type'] in ('f', 'fs') and not white(p.get('fill')))
+    walls = sample_lines([p for p in pl if role(p) == 'wall' and not is_filled(p) and shows(p)])
+    faces = sample_lines([p for p in pl if role(p) in ('wall', 'opening', 'casework') and not is_filled(p) and shows(p)
                           and all(i[0] in ('l', 're', 'qu') for i in p['items'])])
-    anyline, anydir = sample_lines_dir([p for p in pl if role(p) not in ('electrical', 'remove')
+    # (the white box behind a GFCI or 220V written beside a symbol is not the wall it sits on)
+    anyline, anydir = sample_lines_dir([p for p in pl if role(p) not in ('electrical', 'remove') and shows(p)
                                         and all(i[0] in ('l', 're', 'qu') for i in p['items'])])
     RAYS = ((1, 0), (-1, 0), (0, 1), (0, -1))
     def wall_along(x, y, dx_, dy_, reach=18.0):
@@ -863,7 +952,12 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             cands = [h for h in hits if h['cls'] in ('ceiling_light', 'disk_light', 'fan')]   # a fan already: its note still takes the wires
             if cands:
                 h = min(cands, key=lambda h: math.hypot(h['x'] - w['cx'], h['y'] - w['cy']))
-                if math.hypot(h['x'] - w['cx'], h['y'] - w['cy']) < 60:
+                near_note = math.hypot(h['x'] - w['cx'], h['y'] - w['cy']) < 60
+                if not near_note:
+                    # a tall note ('BLOCK & / WIRE FOR / FAN') read from its last line: the light is by its first line
+                    off = lambda h: min(gap((h['x'], h['y'], h['x'], h['y']), g['bb']) for g in group)
+                    h = min(cands, key=off); near_note = off(h) < 30
+                if near_note:
                     if h['cls'] != 'fan': h['review'] = 'Turned into a fan from the builder note'
                     h['cls'] = 'fan'; h['mods'].append('note: ' + ' '.join(g['text'] for g in group))
                     for g in group: h.setdefault('note_boxes', []).append(g['bb'])   # wires drawn to the note go to the fan
@@ -920,6 +1014,12 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             near = [h for h in hits if h['cls'] == 'outlet_240' and math.hypot(h['x'] - w['cx'], h['y'] - w['cy']) < 45]
             if near:
                 h = min(near, key=lambda h: math.hypot(h['x'] - w['cx'], h['y'] - w['cy']))
+                # a GFCI written beside the next outlet along the counter (no volts or amps of its own) is that
+                # outlet's label, not part of the 220/240V outlet's rating
+                dh = math.hypot(h['x'] - w['cx'], h['y'] - w['cy'])
+                if not re.search(r'2[24]0|\d ?A\b', n) and any(o['cls'] == 'outlet' and math.hypot(o['x'] - w['cx'], o['y'] - w['cy']) < dh for o in hits):
+                    near = []
+            if near:
                 ratings.setdefault(id(h), []).append(w); continue
         if re.fullmatch(r"[&$S\d ]+", n) or DIMENSION.fullmatch(n) or any(p.match(n.replace(' ', '')) or p.match(n) for p in drops):
             res.dropped_labels.append(n); continue
@@ -938,6 +1038,9 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             # (a real word or two, like PHOTO CELL by a coach light, is a note and stays)
             core = re.sub(r'[^A-Za-z0-9]', '', n)
             short = len(core) <= 3 or (len(core) <= 5 and (re.search(r'\d', core) or core.upper() in SYMBOL_LABELS))
+            # or only symbol labels run together ('WP/GFCI', 'GFI & WP'): the outlet's own marks
+            parts = [x for x in re.split(r'[^A-Za-z0-9]+', n.upper()) if x and x not in ('AND',)]
+            short = short or (len(parts) >= 2 and all(x in SYMBOL_LABELS or x == 'GFCI' for x in parts))
             if short and any(math.hypot(h['x'] - w['cx'], h['y'] - w['cy']) < 26 for h in hits):
                 res.dropped_labels.append(n); continue
             if len(re.sub(r'[^A-Za-z0-9]', '', n)) <= 1:
@@ -947,6 +1050,8 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         group.sort(key=lambda w: (round(w['dbb'][1] / 6), w['dbb'][0]) if not w['vert'] else (round(w['dbb'][0] / 6), -w['dbb'][3]))
         t = rating_text(' '.join(w['n'] for w in group))
         if not re.search(r'2[24]0', t): continue                    # amps alone don't make a rating
+        if re.fullmatch(r'2[24]0V?', t):                            # just the volts: the 220/240V outlet's own label
+            res.dropped_labels.extend(w['n'] for w in group); continue
         w = dict(group[0]); w['n'] = w['text'] = re.sub(r'\s+', ' ', t).strip(); w.pop('lines', None)
         for v in group[1:]: ocr._absorb(w, v)
         notes.append(w)
@@ -1093,6 +1198,21 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
     removed = {'symbol parts': 0, 'text strokes': 0, 'loose glyphs': 0, 'removed pens': 0,
                'symbols left off (builder settings)': len(hidden)}
     if removed_hatch: removed['hatching'] = removed_hatch
+    # an S that is a letter of a word written in the room ('CO/SD.' by a detector), with no wall to sit on, is no switch
+    def letter_at(w, x, y):
+        """The letters of word w that lie at (x, y) (one either side too: a letter's place is read only roughly)."""
+        (a0, a1), _ = ocr._axes(w); t = w['n'].replace(' ', '')
+        if a1 - a0 < 1 or not t: return t
+        dx_, dy_ = ocr._disp(x, y, page.rotation); along = -dy_ if w['vert'] else dx_
+        k = int((along - a0) / (a1 - a0) * len(t))
+        return t[max(0, k - 1):k + 2]
+    for i, h in enumerate(hits):
+        if h['cls'] not in ('switch', 'dimmer') or i in hidden: continue
+        inw = [w for w in words if w['bb'][0] <= h['x'] <= w['bb'][2] and w['bb'][1] <= h['y'] <= w['bb'][3]
+               and len(w['n']) >= 3 and re.search(r'[A-RT-Z]', w['n'])]
+        # (on a wall, or right on the word's S: still a switch; another of its letters ('CO/SD.': its O) never is)
+        if inw and (facing(h['x'], h['y'])[0] > 18 or any(not re.search(r'[S$5]', letter_at(w, h['x'], h['y'])) for w in inw)):
+            hidden.add(i); removed['letters taken for switches'] = removed.get('letters taken for switches', 0) + 1
     # Containment tests done in bulk with numpy: a plan can have tens of thousands of
     # paths and thousands of symbol hits or words, and a Python double loop over them
     # takes minutes.
@@ -1414,10 +1534,15 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
                 return abs((b.x - a.x) * (d.y - c.y) - (b.y - a.y) * (d.x - c.x)) > 0.2 * L * M
             return not any(j != k and j in straight and j not in outside and math.hypot(x - q.x, y - q.y) < 1.0 and turns(j)
                            for i in (-1, 0, 1) for m in (-1, 0, 1) for x, y, j in cells.get((cx + i, cy + m), ()))
+        def carries_on(q, k):     # (a wire drawn in short straight pieces, out to a light past the walls, runs on from here)
+            cx, cy = int(q.x // 2), int(q.y // 2)
+            return tiny and any(j != k and math.hypot(x - q.x, y - q.y) < 0.3 for i in (-1, 0, 1) for m in (-1, 0, 1)
+                                for x, y, j in cells.get((cx + i, cy + m), ()))
         for k, (a, b) in straight.items():
             if k in outside or k in dash_keep: continue
             for o, i in ((a, b), (b, a)):
-                if out_by(o) > 3 and (out_by(i) > -45 or out_by(o) > 8) and near_hit((o.x, o.y), 6) < 0 and no_corner(o, k):
+                if out_by(o) > 3 and (out_by(i) > -45 or out_by(o) > 8) and near_hit((o.x, o.y), 6) < 0 and no_corner(o, k) \
+                        and not (carries_on(o, k) and carries_on(i, k) and math.hypot(o.x - i.x, o.y - i.y) < 12):
                     outside.add(k)
                     for j, (c, d) in straight.items():
                         if j in outside or j == k or j in dash_keep: continue
@@ -1431,6 +1556,45 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             if max(r.width, r.height) <= 50 and any(i[0] == 'c' for i in p['items']) \
                     and max(bx0 - r.x1, r.x0 - bx1, by0 - r.y1, r.y0 - by1) > 5:
                 outside.add(k)
+    # an outline out past the walls (a slab, a deck): long straight lines that turn a corner into another line at
+    # both ends, three or more of them joined, is drawing, not a leader (a note's arrow may end on it)
+    outline = set()
+    if tiny and (arch or outside):
+        def seg(p):
+            it = p['items']
+            if role(p) != 'misc' or len(it) != 1 or it[0][0] != 'l': return None
+            a, b = it[0][1], it[0][2]; L = math.hypot(b.x - a.x, b.y - a.y)
+            return (a, b, L) if L >= 20 else None
+        S_ = {k: g for k, p in enumerate(pl) if (g := seg(p))}
+        cell = {}
+        for k, (a, b, L) in S_.items():
+            for q in (a, b): cell.setdefault((int(q.x // 4), int(q.y // 4)), []).append((k, q))
+        def corner(k, q):
+            a, b, L = S_[k]; out = []
+            for i in (-1, 0, 1):
+                for m in (-1, 0, 1):
+                    for j, e in cell.get((int(q.x // 4) + i, int(q.y // 4) + m), ()):
+                        if j == k or math.hypot(e.x - q.x, e.y - q.y) > 1.5: continue
+                        c, d, M = S_[j]
+                        if abs((b.x - a.x) * (d.y - c.y) - (b.y - a.y) * (d.x - c.x)) > 0.5 * L * M: out.append(j)
+            return out
+        both = {}
+        for k in arch | outside:
+            if k in S_ and S_[k][2] >= 60:
+                ca, cb = corner(k, S_[k][0]), corner(k, S_[k][1])
+                if ca and cb: both[k] = ca + cb
+        adj = {}
+        for k, js in both.items():
+            for j in js: adj.setdefault(k, set()).add(j); adj.setdefault(j, set()).add(k)
+        seen = set()
+        for k in both:
+            if k in seen: continue
+            comp = {k}; todo = [k]
+            while todo:
+                for j in adj.get(todo.pop(), ()):
+                    if j not in comp: comp.add(j); todo.append(j)
+            seen |= comp
+            if sum(S_[j][2] >= 60 for j in comp) >= 3: outline |= comp
     def at_edge(it):
         return any(min(abs(q.x - region[0]), abs(q.x - region[2]), abs(q.y - region[1]), abs(q.y - region[3])) <= 1.5 for q in it[1:3])
     for k, p in enumerate(pl):
@@ -1441,7 +1605,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             removed['section marks'] = removed.get('section marks', 0) + 1; continue
         if id(p) in glyph_ids:
             removed['text strokes'] += 1; continue           # drawn lettering: what's kept of it is written as text
-        if k in arch or k in outside:
+        if (k in arch or k in outside) and k not in outline:
             removed['architect marks'] = removed.get('architect marks', 0) + 1; continue
         if rl == 'remove': removed['removed pens'] += 1; continue
         if tiny and rl in ('electrical', 'misc') and len(p['items']) == 1 and p['items'][0][0] == 'l' \
@@ -1629,6 +1793,14 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         def info(seq):
             return (bent(seq), [end(seq, False), end(seq, True)], [loose(seq, False), loose(seq, True)])
         infos = [info(c) for c in chains]
+        def passes_by(pa, da, pb, db, g, h):
+            """A wire drawn on past the side of a symbol (its box blanks the wire out there): the two ends carry
+            straight on across the gap, which is no wider than the symbol, along a line that misses its middle."""
+            if g < 1.0 or g > 2 * max(hits[h].get('hw', 8), hits[h].get('hh', 8)) + 4: return False
+            u = (pb - pa) / g; c15 = math.cos(math.radians(15.0))
+            if float(da @ u) < c15 or float(-db @ u) < c15: return False      # (each end heads across the gap)
+            d = hxy[h] - pa; off = abs(float(u[0] * d[1] - u[1] * d[0]))
+            return off > 0.6 * max(hits[h].get('hw', 8), hits[h].get('hh', 8))
         reach = 3.5 * gap          # (across a word: a room name written over the wire, 'Tandem', is up to about 50 wide)
         while True:
             grid = {}
@@ -1650,9 +1822,10 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
                                 g = float(np.hypot(*(pb - pa)))
                                 if g > reach: continue
                                 hm = near_hit(tuple((pa + pb) / 2), 20.0)
-                                if hm >= 0 and wire_ok[hm] and np.hypot(*((pa + pb) / 2 - hxy[hm])) <= at_sym(hm) + 1.0:
+                                by = hm >= 0 and wire_ok[hm] and passes_by(pa, da, pb, db, g, hm)
+                                if hm >= 0 and wire_ok[hm] and np.hypot(*((pa + pb) / 2 - hxy[hm])) <= at_sym(hm) + 1.0 and not by:
                                     continue                 # two wires that meet at a symbol stay two wires
-                                if g > gap:                          # a longer gap only where a word was written over the wire
+                                if g > gap and not by:               # a longer gap only where a word (or a symbol's box) was over the wire
                                     m = (pa + pb) / 2
                                     if not any(b[0] <= m[0] <= b[2] and b[1] <= m[1] <= b[3] for b in word_boxes): continue
                                 # close by, the wire may bend sharply; across a longer gap (where a word
@@ -1742,15 +1915,64 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             X, Y = tx(cx, cy); res.arcs.append(('wiring', float(X), float(Y), float(r * K), float((-a1) % 360), float((-a0) % 360)))
         else: res.lines.append(('wiring', [tx(*f[1]), tx(*f[2])], False))
     wired = set()                    # symbols a wire was drawn to
-    _ch = join_free_ends(split_at_symbols(wiring.chain(wire_pieces, gap=16.0)))
     # a wire that reaches the end of a switch's stem ends there: the chain can run on into the letters beside a
     # gang (the D, T or 3 by an S) and down to the next switch's stem (American Legend: SSS at a patio door)
     # (both ends of a stem: on some sheets the stem runs through the S, the wire reaching it on the room side)
     sw_stem = np.array([pt for pt, i in stems if hits[i]['cls'] in ('switch', 'dimmer')]
                        + [pt for i, pts in hint_ends.items() if hits[i]['cls'] in ('switch', 'dimmer') for pt in pts], float).reshape(-1, 2)
+    def at_stem(v): return bool(len(sw_stem)) and float(np.hypot(*(sw_stem - v).T).min()) <= 0.8
+    def split_at_stems(chains):
+        """Two wires that each end at a stem of a gang of switches (SS: a light's wire to one, the next wire on from the
+        other) chain up across the gap between the stems: cut there, each a wire of its own."""
+        out = []
+        for seq in chains:
+            cur = [seq[0]]
+            for k in range(1, len(seq)):
+                rest = sum(plen(q) for q in seq[k:])
+                if (at_stem(seq[k - 1][-1]) or at_stem(seq[k][0])) and sum(plen(q) for q in cur) >= 12 and rest >= 12:
+                    out.append(cur); cur = []
+                cur.append(seq[k])
+            out.append(cur)
+        return out
+    OUTLETS_ = ('outlet', 'outlet_240', 'ceiling_outlet', 'floor_outlet')
+    def join_past_outlets(chains):
+        """A light's wire drawn on past an outlet to its switch: the builder's dashes break off at the outlet and start
+        again beyond it. One chain from a light and one to a switch, both ending at the same outlet and carrying
+        on the same way across it, are that one wire."""
+        def end(seq, last):
+            q = seq[-1] if last else seq[0]
+            return (q[-1], wiring._dir(q, True)) if last else (q[0], wiring._dir(q, False))
+        LIT = LIGHTS + ('recessed_can', 'fan', 'exhaust_fan')
+        while True:
+            at = {}
+            for c, seq in enumerate(chains):
+                for last in (False, True):
+                    h = wire_hit(end(seq, last)[0])
+                    if h >= 0 and hits[h]['cls'] in OUTLETS_: at.setdefault(h, []).append((c, last))
+            best = None
+            for h, es in at.items():
+                if len(es) != 2 or es[0][0] == es[1][0]: continue
+                (ci, li), (cj, lj) = es
+                oi, oj = wire_hit(end(chains[ci], not li)[0]), wire_hit(end(chains[cj], not lj)[0])
+                if oi < 0 or oj < 0: continue
+                ki, kj = hits[oi]['cls'], hits[oj]['cls']
+                if ki in ('switch', 'dimmer') and kj in LIT: (ci, li, oi), (cj, lj, oj) = (cj, lj, oj), (ci, li, oi)
+                elif not (ki in LIT and kj in ('switch', 'dimmer')): continue
+                (pa, da), (pb, db) = end(chains[ci], li), end(chains[cj], lj)
+                g = pb - pa; gl = float(np.hypot(*g))
+                if gl > 2 * ATTACH or gl < 1.0: continue
+                if float(da @ (g / gl)) < 0.3 or float(-db @ (g / gl)) < 0.3: continue      # it carries on across the outlet
+                best = (ci, li, cj, lj); break
+            if not best: return chains
+            ci, li, cj, lj = best
+            a = chains[ci] if li else [q[::-1] for q in chains[ci][::-1]]      # light ... -> the outlet
+            b = chains[cj] if not lj else [q[::-1] for q in chains[cj][::-1]]  # the outlet -> ... switch
+            chains = [c for k, c in enumerate(chains) if k not in (ci, cj)] + [a + b]
+            past_outlet.append(a[0][0].copy())
+    past_outlet = []                 # the light ends of wires joined up past an outlet
+    _ch = join_past_outlets(split_at_stems(join_free_ends(split_at_symbols(wiring.chain(wire_pieces, gap=16.0)))))
     def stop_at_stem(seq):
         if not len(sw_stem) or len(seq) < 2: return seq
-        def at_stem(v): return float(np.hypot(*(sw_stem - v).T).min()) <= 0.8
         for _ in range(2):
             for k in range(len(seq) - 1, 0, -1):
                 if at_stem(seq[k - 1][-1]):
@@ -1763,10 +1985,26 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         P = np.vstack([seq[0]] + [q[1:] if np.hypot(*(q[0] - seq[0][-1])) < 0.05 else q for q in seq[1:]])
         length = float(np.sum(np.hypot(*np.diff(P, axis=0).T)))
         ia, ib = wire_hit(P[0]), wire_hit(P[-1])
+        if tiny and len(P) > 4:
+            # a wire runs to a switch and stops: one that seems to run on through an S (joined up past it to a
+            # stroke beyond) ends at that switch
+            for j, h in enumerate(hits):
+                if h['cls'] not in ('switch', 'dimmer') or j in (ia, ib): continue
+                d = np.hypot(P[2:-2, 0] - h['x'], P[2:-2, 1] - h['y'])
+                if len(d) and float(d.min()) <= 5.0:
+                    m = int(d.argmin()) + 2
+                    if ia >= 0 and hits[ia]['cls'] not in ('switch', 'dimmer'): P, ib = P[:m + 1], j
+                    elif ib >= 0 and hits[ib]['cls'] not in ('switch', 'dimmer'): P, ia = P[m:], j
+                    else: continue
+                    seq = [P[i:i + 2] for i in range(len(P) - 1)]; length = float(np.sum(np.hypot(*np.diff(P, axis=0).T))); break
         if float((P.max(axis=0) - P.min(axis=0)).max()) < 8 and near_hit(P.mean(axis=0), 28) >= 0:
             removed['stray letters'] += 1; continue          # bits of GFI / WP / 220 labels
         def _tight(i, pt): return i >= 0 and math.hypot(hits[i]["x"] - pt[0], hits[i]["y"] - pt[1]) <= at_sym(i) + 4
         solid_wire = len(seq) == 1 and len(P) >= 6 and ia != ib and _tight(ia, P[0]) and _tight(ib, P[-1])
+        if tiny and (ia >= 0) != (ib >= 0) and hits[max(ia, ib)]['cls'] == 'fan' and length < 30 and \
+                float(np.hypot(*(P - [hits[max(ia, ib)]['x'], hits[max(ia, ib)]['y']]).T).max()) <= \
+                max(hits[max(ia, ib)].get('hw', 0), hits[max(ia, ib)].get('hh', 0)) + 14:
+            removed['symbol parts'] += 1; continue           # a fan's blade outline, left over: not a wire
         if tiny and len(seq) == 1 and length < 15 and (ia >= 0) != (ib >= 0) and not solid_wire:
             removed['symbol parts'] += 1; continue           # a short tail on a symbol (a wire's hook at a fan's hub)
         if len(seq) == 1 and not solid_wire:     # (a solid curve from one symbol right to another is a wire drawn solid)
@@ -1796,7 +2034,8 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         links = (ia >= 0 and ib >= 0 and ia != ib and length < 50 and (len(seq) <= 2 or dash_dot(seq))
                  and hits[ia]['cls'] not in OUTLETS and hits[ib]['cls'] not in OUTLETS)
         # on a sheet drawn in tiny strokes a wire from a switch can run straight, in many short pieces
-        links = links or (tiny and ia >= 0 and ib >= 0 and ia != ib and len(seq) >= 2
+        if tiny and links and not curved and not (_tight(ia, P[0]) and _tight(ib, P[-1])): links = False   # (a straight line that only passes by)
+        links = links or (tiny and ia >= 0 and ib >= 0 and ia != ib and len(seq) >= 2 and _tight(ia, P[0]) and _tight(ib, P[-1])
                           and ('switch' in (hits[ia]['cls'], hits[ib]['cls']) or 'dimmer' in (hits[ia]['cls'], hits[ib]['cls'])))
         if (not curved and not dash_dot(seq) and not links) or (closed and ia < 0 and ib < 0):
             removed['dashed lines kept'] = removed.get('dashed lines kept', 0) + 1
@@ -1820,12 +2059,22 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             if L < 1: return None
             nrm = np.array([-AB[1], AB[0]]) / L
             off = (P - A) @ nrm; k = int(np.abs(off).argmax())
-            f = wiring.arc_through(tuple(A), tuple(P[k]), tuple(B)) if abs(off[k]) > 0.02 * L else ('line', tuple(A), tuple(B))
-            curve = wiring.arc_points(*f[1:]) if f[0] == 'arc' else np.linspace(f[1], f[2], 40)
             # every point of the builder's wire must lie close to the new curve
             # (the ends may bend in to the symbol centre, so only the middle of the run is checked)
             n = len(P); mid = P[int(n * 0.15):max(int(n * 0.85), int(n * 0.15) + 1)]
-            dev = max(float(np.hypot(curve[:, 0] - x, curve[:, 1] - y).min()) for x, y in mid[::max(1, len(mid) // 40)])
+            probe = mid[::max(1, len(mid) // 40)]
+            def through(m):
+                f = wiring.arc_through(tuple(A), tuple(m), tuple(B)) if abs(float((m - A) @ nrm)) > 0.02 * L else ('line', tuple(A), tuple(B))
+                curve = wiring.arc_points(*f[1:]) if f[0] == 'arc' else np.linspace(f[1], f[2], 40)
+                return f, max(float(np.hypot(curve[:, 0] - x, curve[:, 1] - y).min()) for x, y in probe)
+            f, dev = through(P[k])
+            if dev > max(3.0, 0.03 * L):
+                # the wire bends more one end than the other (an S-bend round a word): the arc through its furthest
+                # point misses the rest of it. The arc that keeps closest to the whole run follows it best
+                for m in P[int(n * 0.1):max(int(n * 0.9), int(n * 0.1) + 1)][::max(1, n // 30)]:
+                    if abs(float((m - A) @ nrm)) <= 0.02 * L: continue
+                    g, dg = through(m)
+                    if g[0] == 'arc' and dg < dev - 0.5 and (g[5] - g[4]) % 360 <= 200: f, dev = g, dg
             return f if (dev <= max(5.0, 0.15 * L) or forced) else None
         forced = to_note(ia, P[0]) or to_note(ib, P[-1])
         # a run lying along a word the text reader only partly read ('RINKLE' for SPRINKLER) is its letters, not a wire
@@ -1857,6 +2106,8 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         elif hA is not None and hB is not None:
             tries = tries[:3]       # a wire between two symbols never keeps both its builder ends (an S-bend is one arc below)
             if tiny: tries = tries[:1]      # (a solid wire drawn in pieces ends where its symbol is: right to it)
+            # (a light's wire run on past an outlet to its switch goes light to switch: it bends round the outlet)
+            if any(float(np.hypot(*(e - v))) < 0.05 for v in past_outlet for e in (P[0], P[-1])): tries = tries[:1]
         for A, B in tries:
             f = redraw(A if A is not None else P[0], B if B is not None else P[-1])
             if f and f[0] == 'arc' and A is not None and B is not None and abs((f[5] - f[4]) % 360) > 200:
@@ -1965,6 +2216,26 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         if frozenset((a, b)) in seen: continue
         seen.add(frozenset((a, b))); kept.append((a, b, f))
     sym_wires[:] = kept
+    if tiny:
+        # a bath fan wired only through a can that has a switch of its own and a light on another switch: the
+        # builder's wire ran on under the can's square to the fan. The fan is that switch's, the can the light's
+        SWC = ('switch', 'dimmer')
+        def wires_of(i): return [(k, b_ if a_ == i else a_) for k, (a_, b_, _) in enumerate(sym_wires) if i in (a_, b_)]
+        for fi, fh in enumerate(hits):
+            if fh['cls'] != 'exhaust_fan': continue
+            w = wires_of(fi)
+            if len(w) != 1 or hits[w[0][1]]['cls'] != 'recessed_can': continue
+            ci = w[0][1]; cw = [(k, o) for k, o in wires_of(ci) if o != fi]
+            sws = [(k, o) for k, o in cw if hits[o]['cls'] in SWC]
+            lit = [o for k, o in cw if hits[o]['cls'] in ('wall_light', 'ceiling_light', 'recessed_can', 'pendant')
+                   and any(hits[x]['cls'] in SWC and x not in [q for _, q in sws] for _, x in wires_of(o))]
+            if len(sws) != 1 or not lit: continue
+            (ks, si) = sws[0]
+            A, B = np.array([hits[si]['x'], hits[si]['y']]), np.array([fh['x'], fh['y']]); L = float(np.hypot(*(B - A)))
+            if L < 1: continue
+            nrm = np.array([-(B - A)[1], (B - A)[0]]) / L
+            new = (si, fi, wiring.arc_through(tuple(A), tuple((A + B) / 2 + nrm * 0.2 * L), tuple(B)))
+            sym_wires[:] = [t for k, t in enumerate(sym_wires) if k not in (ks, w[0][0])] + [new]
     # Wires from side-by-side symbols (a double switch) to one symbol bow the same way, as parallel arcs.
     groups = {}
     for k, (a, b, f) in enumerate(sym_wires):
@@ -2039,6 +2310,8 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
                 d2 = wall_along(h['x'] - ux * (d - 1.5), h['y'] - uy * (d - 1.5), -ux, -uy, 7.0)   # 1.5 to 5.5 behind it
                 if d2 is None or d - 1.5 + d2 > 18: break
                 d = d - 1.5 + d2
+        if s.cls == 'outlet' and 'CLG' in h['mods'] and d > 18:
+            s.cls = 'ceiling_outlet'      # an outlet marked CLG out in the room is on the ceiling (a garage door opener's)
         s.dx, s.dy = ux, -uy
         if d <= 18: s.wall = d * K      # the block's insert point goes on this wall line (kept for every type: its type can change in review)
         if not s.review and h['score'] < 0.75: s.review = f"Low match ({h['score']:.2f})"
@@ -2065,6 +2338,23 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             (rx, ry), ds = best[1], best[2]
             for b, v in zip(gang, ds):
                 b.dx, b.dy = -rx, ry; b.wall = v * K
+        else:       # one of them finds no wall that way: they all face the way most of them do
+            from collections import Counter
+            (fx, fy), n = Counter((b.dx, b.dy) for b in gang).most_common(1)[0]
+            if n * 2 > len(gang):
+                for b in gang: b.dx, b.dy = fx, fy
+        # in a row, evenly spaced (the S's are drawn only roughly so)
+        if len(gang) >= 3:
+            ax = 0 if max(b.x for b in gang) - min(b.x for b in gang) >= max(b.y for b in gang) - min(b.y for b in gang) else 1
+            pos = lambda b: (b.x, b.y)[ax]
+            row = sorted(gang, key=pos)
+            cross = sorted((b.y, b.x)[ax] for b in row)[len(row) // 2]
+            if max(abs((b.y, b.x)[ax] - cross) for b in row) <= 3.0:
+                lo, hi = pos(row[0]), pos(row[-1])
+                for k, b in enumerate(row):
+                    v = lo + (hi - lo) * k / (len(row) - 1)
+                    if ax == 0: b.x, b.y = v, cross
+                    else: b.x, b.y = cross, v
     for w in rooms:
         X, Y = tx(*w.get('room_c', (w['cx'], w['cy']))); res.texts.append(Text('room', w.get('room_lines', [w['room']]), X, Y))
     for w in notes:
@@ -2097,6 +2387,22 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         # sheet_layout() moves it (and the scale line) under the plan when the drawing is saved
         X, Y = tx(sum(w['cx'] for w in titles) / len(titles), sum(w['cy'] for w in titles) / len(titles))
         res.texts.append(Text('title', lines, X, Y))
+    if tiny:
+        # a leader's arrowhead left on its own (its leader and its tag went): a small closed triangle with no wire
+        # running into it (a home run's arrow stays, on the end of its wire)
+        def tri(pts):
+            if len(pts) != 4 or math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]) > 0.05: return False
+            return max(math.hypot(pts[i][0] - pts[i + 1][0], pts[i][1] - pts[i + 1][1]) for i in range(3)) <= 10.0
+        ends_ = [q for role_, pts, _ in res.lines if not tri(pts) for q in (pts[0], pts[-1])]
+        for a_ in res.arcs:
+            _, cx, cy, r_, a0, a1 = a_
+            ends_ += [(cx + r_ * math.cos(math.radians(t)), cy + r_ * math.sin(math.radians(t))) for t in (a0, a1)]
+        E = np.array(ends_, float).reshape(-1, 2)
+        def loose(pts):
+            return not len(E) or float(min(np.hypot(E[:, 0] - x, E[:, 1] - y).min() for x, y in pts[:3])) > 1.0
+        n0 = len(res.lines)
+        res.lines[:] = [ln for ln in res.lines if not (ln[0] in ('wiring', 'misc') and tri(ln[1]) and loose(ln[1]))]
+        if len(res.lines) < n0: removed['arrowheads'] = n0 - len(res.lines)
     res.stats = dict(removed=removed, words=len(words), symbols=len(hits), blank=bool(blank))
     if blank_found: res.stats['blank_found'] = blank_found
     return res

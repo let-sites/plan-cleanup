@@ -156,14 +156,17 @@ def stroke_glyph_boxes(paths, tiny):
     while not done:                   # (few runs: a sheet's letters and symbols, not its hatch)
         done = True; out = []
         for b in boxes:
-            for a in out[-40:]:
+            b0, b1, b2, b3 = b[0], b[1], b[2], b[3]; bw = b2 - b0; bh = b3 - b1
+            bbig = (bw if bw > bh else bh) >= 7.5
+            for a in out[-40:]:       # (the same test as min/max written out: a hatched sheet has many runs)
+                a0, a1, a2, a3 = a[0], a[1], a[2], a[3]; aw = a2 - a0; ah = a3 - a1
                 # (two runs each a whole letter already, an S beside an S in a gang, stay two)
-                if max(a[2] - a[0], a[3] - a[1]) >= 7.5 and max(b[2] - b[0], b[3] - b[1]) >= 7.5: continue
-                ov = min(a[2], b[2]) - max(a[0], b[0])    # stacked one over the other (a letter's parts)
-                oh = min(a[3], b[3]) - max(a[1], b[1])    # or side by side (an S written sideways, along a wall)
-                if ((ov >= 0.5 * min(a[2] - a[0], b[2] - b[0]) and a[1] - G <= b[3] and b[1] - G <= a[3]) or
-                        (oh >= 0.5 * min(a[3] - a[1], b[3] - b[1]) and a[0] - G <= b[2] and b[0] - G <= a[2])):
-                    u = [min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]), a[4] + b[4]]
+                if bbig and (aw if aw > ah else ah) >= 7.5: continue
+                lo = a0 if a0 > b0 else b0; hi = a2 if a2 < b2 else b2; ov = hi - lo      # stacked one over the other
+                lo = a1 if a1 > b1 else b1; hi = a3 if a3 < b3 else b3; oh = hi - lo      # or side by side
+                if ((ov >= 0.5 * (aw if aw < bw else bw) and a1 - G <= b3 and b1 - G <= a3) or
+                        (oh >= 0.5 * (ah if ah < bh else bh) and a0 - G <= b2 and b0 - G <= a2)):
+                    u = [min(a0, b0), min(a1, b1), max(a2, b2), max(a3, b3), a[4] + b[4]]
                     if max(u[2] - u[0], u[3] - u[1]) < 12:
                         a[:] = u; done = False; break
             else: out.append(b)

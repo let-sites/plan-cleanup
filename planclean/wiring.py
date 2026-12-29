@@ -178,3 +178,69 @@ def arc_through(a, m, b):
     if (t2 - t1) % 360 <= (t3 - t1) % 360:
         return ('arc', ux, uy, r, t1, t3)       # a -> m -> b is counter-clockwise
     return ('arc', ux, uy, r, t3, t1)
+
+
+def drawn_curves(strokes, least=12.0, corner=45.0):
+    """Wires drawn solid, as one curve in many short straight strokes (Koelbel): each stroke starts exactly where the
+    one before it ended, bending gently. strokes: (key, a, b) in the order they were drawn.
+    Returns (keys, points) for each open curve."""
+    runs, keys, pts = [], [], []
+    def close():
+        if len(keys) >= 4: runs.append((list(keys), np.array(pts, float)))
+        keys.clear(); pts.clear()
+    for k, a, b in strokes:
+        if math.hypot(b[0] - a[0], b[1] - a[1]) < 1e-6: continue
+        if pts:
+            on = math.hypot(a[0] - pts[-1][0], a[1] - pts[-1][1]) <= 0.05
+            if on:
+                u = math.atan2(pts[-1][1] - pts[-2][1], pts[-1][0] - pts[-2][0]); v = math.atan2(b[1] - a[1], b[0] - a[0])
+                on = abs((v - u + math.pi) % (2 * math.pi) - math.pi) <= math.radians(corner)
+            if not on: close()
+        if not pts: pts.append(tuple(a))
+        pts.append(tuple(b)); keys.append(k)
+    close()
+    return [(ks, P) for ks, P in runs if open_curve(P, least)]
+
+
+def open_curve(P, least=12.0):
+    """Points that make one bending line long enough for a wire: not straight, not closed on itself (a round symbol)."""
+    V = np.diff(P, axis=0); V = V[np.hypot(*V.T) > 1e-6]
+    if len(V) < 3: return False
+    L = float(np.hypot(*V.T).sum())
+    if L < least or float(np.hypot(*(P[-1] - P[0]))) < 0.35 * L: return False
+    return float(np.ptp(np.unwrap(np.arctan2(V[:, 1], V[:, 0])))) >= math.radians(8.0)
+
+
+def follow(P, A, B, skip_a=0.0, skip_b=0.0, tol=1.5, most=3):
+    """The builder's curve P redrawn from A to B as one arc, or as two or three end to end where one arc strays from
+    it (a wire that bends more at one end). skip_a, skip_b: how far round each end is left out (inside the symbol)."""
+    P = np.asarray(P, float); A = np.asarray(A, float); B = np.asarray(B, float)
+    keep = (np.hypot(*(P - A).T) > skip_a) & (np.hypot(*(P - B).T) > skip_b)
+    Q = P[keep] if keep.sum() >= 2 else P
+    # points evenly along the curve
+    s = np.r_[0, np.cumsum(np.hypot(*np.diff(Q, axis=0).T))]; n = int(np.clip(s[-1] / 4.0, 8, 60))
+    t = np.linspace(0, s[-1], n); Q = np.c_[np.interp(t, s, Q[:, 0]), np.interp(t, s, Q[:, 1])]
+    def best(a, q, b):
+        """The arc from a to b keeping closest to the points q."""
+        got = None; ab = b - a; L = float(np.hypot(*ab)) or 1.0
+        if len(q) == 0: return 0.0, ('line', tuple(a), tuple(b))
+        for m in list(q[::max(1, len(q) // 12)]) + [None]:
+            f = arc_through(tuple(a), tuple(m), tuple(b)) if m is not None else ('line', tuple(a), tuple(b))
+            if f[0] == 'arc':
+                if (f[5] - f[4]) % 360 > 270: continue
+                d = np.abs(np.hypot(q[:, 0] - f[1], q[:, 1] - f[2]) - f[3])
+            else: d = np.abs((q - a) @ np.array([-ab[1], ab[0]]) / L)
+            d = float(d.max())
+            if got is None or d < got[0] - 1e-6: got = (d, f)
+        return got if got else (1e9, ('line', tuple(a), tuple(b)))
+    one = best(A, Q, B)
+    if one[0] <= tol or most < 2: return [one[1]]
+    def join(cuts):
+        ends = [A] + [Q[c] for c in cuts] + [B]; idx = [0] + list(cuts) + [len(Q) - 1]
+        fs = [best(ends[i], Q[idx[i]:idx[i + 1] + 1], ends[i + 1]) for i in range(len(ends) - 1)]
+        return max(f[0] for f in fs), [f[1] for f in fs]
+    two = min((join([c]) for c in range(2, len(Q) - 2)), key=lambda r: r[0])
+    if two[0] <= tol or most < 3: return two[1] if two[0] < 0.7 * one[0] else [one[1]]
+    st = max(1, len(Q) // 16)
+    three = min((join([c, d]) for c in range(2, len(Q) - 4, st) for d in range(c + 2, len(Q) - 2, st)), key=lambda r: r[0])
+    return three[1] if three[0] < 0.7 * two[0] else two[1]

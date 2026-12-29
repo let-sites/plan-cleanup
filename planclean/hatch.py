@@ -72,15 +72,21 @@ def small_strokes(paths):
             and max(p['rect'].width, p['rect'].height) < 1.5]
 
 
-def drawn_in_strokes(paths, near=4.0):
+def stroke_sheet(paths):
+    """The sheet is drawn the way Koelbel's are: a dot hatch over the floors, the walls filled in grey, and everything
+    in short strokes. (Asked of the whole sheet: a small box on it may hold only a few grey walls.)"""
+    return sum(1 for p in paths if light_fill(p)) >= 20 and len(small_strokes(paths)) >= 2000
+
+
+def drawn_in_strokes(paths, near=4.0, sure=False):
     """ids of the tiny straight strokes that are part of a drawing (a letter, a symbol) rather than a hatch's dot:
     runs of them, and the bits within near of a run (an S's upper bowl is two or three strokes, a few points off
-    its lower one)."""
+    its lower one). sure: the whole sheet is known to be drawn that way (stroke_sheet)."""
     specks = small_strokes(paths)
-    if len(specks) < 2000: return set()
+    if len(specks) < 2000 and not (sure and specks): return set()
     # only on a sheet drawn the way Koelbel's are, a dot hatch over the floors and walls in grey: elsewhere
     # (American Legend's lettering, drawn in strokes as fine) the sheet is left as it always was
-    if sum(1 for p in paths if light_fill(p)) < 20: return set()
+    if not sure and sum(1 for p in paths if light_fill(p)) < 20: return set()
     groups = speck_groups(specks)
     box = lambda g: (min(specks[i]['rect'].x0 for i in g), min(specks[i]['rect'].y0 for i in g),
                      max(specks[i]['rect'].x1 for i in g), max(specks[i]['rect'].y1 for i in g))
@@ -111,7 +117,7 @@ def drawn_in_strokes(paths, near=4.0):
     return out
 
 
-def sort_out(pl):
+def sort_out(pl, sure=False):
     """(gone, walls, poche): ids of paths to leave off (the dot hatch, the grey fills, the layer lines inside a wall) and
     of lines that are wall faces (along a grey wall fill's edge), and the grey wall fills (kept as the walls' grey).
     Only on a sheet drawn that way."""
@@ -119,7 +125,7 @@ def sort_out(pl):
     # the dot hatch: thousands of specks, touching none of the drawing's other lines
     specks = [p for p in pl if p['type'] == 's' and len(p['items']) == 1 and p['items'][0][0] == 'l'
               and max(p['rect'].width, p['rect'].height) < 1.5]
-    if len(specks) >= 2000:
+    if len(specks) >= 2000 or sure:
         ends = defaultdict(int)
         sid = {id(p) for p in specks}
         for p in pl:                    # where the rest of the drawing's lines end (a speck there is part of it)
@@ -128,7 +134,7 @@ def sort_out(pl):
             if not it or it[0][0] not in ('l', 'c') or it[-1][0] not in ('l', 'c'): continue
             for q in (it[0][1], it[-1][-1]): ends[(round(q.x * 2), round(q.y * 2))] += 1
         key = lambda q: (round(q.x * 2), round(q.y * 2))
-        drawn = drawn_in_strokes(pl)
+        drawn = drawn_in_strokes(pl, sure=sure)
         if drawn:
             for g in speck_groups(specks):
                 if id(specks[g[0]]) in drawn: continue
@@ -139,7 +145,7 @@ def sort_out(pl):
                 a, b = p['items'][0][1], p['items'][0][2]
                 if not ends[key(a)] and not ends[key(b)]: gone.add(id(p))
     fills = [p for p in pl if light_fill(p)]
-    if len(fills) < 20: return gone, walls, []
+    if len(fills) < 20 and not sure: return gone, walls, []
     gone |= {id(p) for p in fills}                       # (their edges are drawn as lines too)
     # a wall: its grey strips side by side (the wall's layers) make one band; its two faces are the lines along
     # the band's outer edges, the lines inside it are its layers

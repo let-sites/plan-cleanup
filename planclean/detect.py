@@ -128,6 +128,18 @@ def anchors(paths, tiny=frozenset()):
     out += [('glyph', x, y) for x, y, _ in stroke_glyphs(paths, tiny)]
     return out
 
+def on_strokes(anc, paths, least=8, reach=5.0):
+    """On a sheet drawn in tiny strokes: the candidates that sit on a run of strokes joined end to end, as every symbol
+    there does (an outlet's ring is 13 or more). The hatch's dots are a few strokes each: a clump of them is no
+    symbol, and on a hatched floor they are most of the candidates."""
+    from .hatch import speck_groups
+    sp = [p for p in paths if p['type'] == 's' and len(p['items']) == 1 and p['items'][0][0] == 'l'
+          and max(p['rect'].width, p['rect'].height) < 4]
+    R = np.array([(min(sp[i]['rect'].x0 for i in g), min(sp[i]['rect'].y0 for i in g), max(sp[i]['rect'].x1 for i in g),
+                   max(sp[i]['rect'].y1 for i in g)) for g in (speck_groups(sp) if sp else []) if len(g) >= least], float).reshape(-1, 4)
+    return [a for a in anc if a[0] == 'circle' or ((R[:, 0] <= a[1] + reach) & (R[:, 2] >= a[1] - reach)
+                                                   & (R[:, 1] <= a[2] + reach) & (R[:, 3] >= a[2] - reach)).any()]
+
 def stroke_glyphs(paths, tiny):
     """On a sheet drawn in tiny strokes: each letter-sized run of them (a switch's S, a can's circle), as
     (centre x, centre y, half its size)."""
@@ -449,13 +461,15 @@ def classify(img, region, examples, anc, search=2.0, wall_bias=('wall_light', 'c
     """Return detections: dicts with cls, score, x, y (page pts), per-class scores.
     weak: at a circle or glyph, a weak_cls match this far under its threshold is returned too, marked 'weak'
     (a cluttered outlet: its GFI label can vouch for it)."""
-    T = []
+    T = []; taught = {e.cls for e in examples if not e.learned}
     for ex in distinct(examples):
         t = ex.image()
         if float(t.std()) < 1.0: continue               # a blank picture (taught where nothing was drawn): it would match anything
         for k in turns(ex):
             T.append((ex, k, np.ascontiguousarray(np.rot90(t, k))))
-        if ex.kind == 'glyph' and ex.cls in DIAGONAL:
+        # (at a slant, only the pictures taught for it: each is tried at every few degrees, and one saved from the
+        # review, square to its wall, adds nothing there but time)
+        if ex.kind == 'glyph' and ex.cls in DIAGONAL and not (ex.learned and ex.cls in taught):
             for a in SLANTS: T.append((ex, a / 90, turn45(t, a / 45)))
     # each picture at half size too: a quick look first, and the full one only where it might fit. (At half size a
     # picture scores within a few hundredths of its full score; on Koelbel's page 14 none under 0.25 at half size

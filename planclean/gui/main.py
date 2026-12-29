@@ -16,7 +16,7 @@ from planclean.symbols import SYMBOL_TYPES, PEN_ROLES, ORIENTED, label as sym_la
 from planclean.engine import clean_pdf, pens_in, guess_roles
 from planclean.teach import Teacher
 from planclean.vec import in_region, pen_key
-from planclean import oda, dxfout, dwgin
+from planclean import oda, dxfout, dwgin, wires
 from planclean.result import Result, Text, turned, turn_sym
 from planclean.jobs import CleanJob, attach_to_page
 from planclean.plan import Plan, combine, reattach, find_board, on_board, LEVELS, level_rank, level_name, is_option
@@ -140,6 +140,11 @@ LAYER_ROLES = {"keep": "Keep", "remove": "Leave off"}
 class LineSel:
     """Lines and arcs picked on the cleaned plan: ('l', index in result.lines) or ('a', index in result.arcs)."""
     def __init__(self, refs): self.refs = set(refs)
+
+
+class Grip:
+    """A round handle on the selected wire: 0 and -1 its ends, 'mid' its middle."""
+    def __init__(self, grip): self.grip = grip
 
 
 class Worker(QObject):
@@ -337,7 +342,7 @@ class MainWindow(QMainWindow):
         self.view.emptyClicked.connect(self.on_line_click); self.view.rotateRequested.connect(self.ask_rotate)
         self.view.doneClicked.connect(lambda n: self.plan and n < len(self.plan.items) and self.open_item(n))
         self.view.exampleMoved.connect(self.example_moved); self.view.examplePicked.connect(self.example_picked)
-        self.view.symbolMoved.connect(self.move_symbol); self.view.arrowKey.connect(self._arrow); self.view.exampleResized.connect(self.example_resized); self.view.exampleSized.connect(self.example_sized)
+        self.view.symbolMoved.connect(self.move_symbol); self.view.gripMoved.connect(self.move_grip); self.view.arrowKey.connect(self._arrow); self.view.exampleResized.connect(self.example_resized); self.view.exampleSized.connect(self.example_sized)
         for keys, step in (([QKeySequence('+'), QKeySequence('='), QKeySequence(Qt.Key_Plus)], 1), ([QKeySequence('-'), QKeySequence(Qt.Key_Minus)], -1)):
             a = QAction(self); a.setShortcuts(keys); a.setShortcutContext(Qt.WindowShortcut)
             a.triggered.connect(lambda _=False, st=step: getattr(self, '_picked_ex', None) and self.tabs.currentIndex() == 1 and self.example_resized(self._picked_ex, st))
@@ -1052,30 +1057,33 @@ class MainWindow(QMainWindow):
         self.sym_btn = QPushButton('Add Symbol'); self.sym_btn.setToolTip('For one it missed: click it on the plan, then pick what it is (it learns it, too)')
         self.sym_btn.clicked.connect(self.start_place_symbol); grid.addWidget(self.sym_btn, 0, 0)
         self.note_btn = QPushButton('Add Note'); self.note_btn.setToolTip('Click on the plan where it goes, then type it (a ceiling height, say)')
-        self.note_btn.clicked.connect(self.start_place_note); grid.addWidget(self.note_btn, 0, 1)
+        self.note_btn.clicked.connect(self.start_place_note); grid.addWidget(self.note_btn, 1, 0)
+        self.arc_btn = QPushButton('Add Arc'); self.arc_btn.setToolTip('Click one symbol, then the other. To change an arc, click it and drag its handles')
+        self.arc_btn.clicked.connect(self.start_place_arc); grid.addWidget(self.arc_btn, 0, 1)
         self.flag_btn = QPushButton('⚑ Flag'); self.flag_btn.setToolTip('Mark something to fix later in CAD (F): click the spot, then type what. '
                                                                        'It goes in the numbered CHECK list in the DWG, which never prints')
         self.flag_btn.clicked.connect(self.start_place_flag); grid.addWidget(self.flag_btn, 1, 1)
         self.heights_btn = QPushButton('Ceiling Heights'); self.heights_btn.clicked.connect(self.heights_from_sheet)
         self.heights_btn.setToolTip('Finds the floor plan sheet that matches this area and copies its ceiling heights across')
-        grid.addWidget(self.heights_btn, 1, 0)
+        grid.addWidget(self.heights_btn, 2, 0)
         self.rooms_btn = QPushButton('Room Names'); self.rooms_btn.clicked.connect(lambda: self.rooms_from_sheet())
         self.rooms_btn.setToolTip('Finds the floor plan sheet that matches this area and copies its room names across '
                                   '(for a ceiling plan, which has none)')
-        grid.addWidget(self.rooms_btn, 2, 0)
+        grid.addWidget(self.rooms_btn, 2, 1)
         self.fixtures_btn = QPushButton('Fixtures'); self.fixtures_btn.clicked.connect(self.fixtures_from_sheet)
         self.fixtures_btn.setToolTip('Finds the floor plan sheet that matches this area and copies its toilets, sinks, counters, tubs, '
                                      'showers and stairs across (for a sheet that leaves them off)')
-        grid.addWidget(self.fixtures_btn, 2, 1)
+        grid.addWidget(self.fixtures_btn, 3, 0)
         for b in (self.rooms_btn, self.fixtures_btn): b.setVisible(self.admin())    # Koelbel's, still being taught: the admin's only for now
         self.copy_btn = QPushButton('Copy Electrical From…'); self.copy_btn.clicked.connect(self.copy_electrical_from); self.copy_btn.hide()
         self.copy_btn.setToolTip('For a blank plan: copies the symbols, wires and notes from a cleaned plan of the same house and level '
                                  '(another elevation), lined up by the walls')
-        grid.addWidget(self.copy_btn, 3, 0, 1, 2)
-        for b in (self.sym_btn, self.note_btn, self.flag_btn): b.setCheckable(True)
-        for b in (self.sym_btn, self.note_btn, self.flag_btn, self.heights_btn, self.rooms_btn, self.fixtures_btn, self.copy_btn): b.setProperty('round', True)
+        grid.addWidget(self.copy_btn, 4, 0, 1, 2)
+        for b in (self.sym_btn, self.arc_btn, self.note_btn, self.flag_btn): b.setCheckable(True)
+        for b in (self.sym_btn, self.arc_btn, self.note_btn, self.flag_btn, self.heights_btn, self.rooms_btn, self.fixtures_btn, self.copy_btn): b.setProperty('round', True)
         self.view.modeChanged.connect(lambda m: [b.setChecked(m == 'place' and getattr(self, '_placing', '') == k)
-                                                 for k, b in (('symbol', self.sym_btn), ('note', self.note_btn), ('flag', self.flag_btn))])
+                                                 for k, b in (('symbol', self.sym_btn), ('arc', self.arc_btn), ('note', self.note_btn), ('flag', self.flag_btn))])
+        self.view.modeChanged.connect(lambda m: m != 'place' and self.view.set_hint(None))
         v.addLayout(grid)
         v.addSpacing(6)
         self.add_btn = _big('Add to Plan', primary=True); self.add_btn.clicked.connect(self.add_to_plan); v.addWidget(self.add_btn)
@@ -1911,7 +1919,7 @@ class MainWindow(QMainWindow):
 
     def on_teach_click(self, p: QPointF):
         if self.view.mode == 'place':
-            {'symbol': self.place_symbol, 'flag': self.place_flag, 'measure': self.measure_click}.get(getattr(self, '_placing', 'note'), self.place_note)(p); return
+            {'symbol': self.place_symbol, 'arc': self.place_arc, 'flag': self.place_flag, 'measure': self.measure_click}.get(getattr(self, '_placing', 'note'), self.place_note)(p); return
         x, y = self.sheet.from_view(p.x(), p.y())
         self._teacher_at(x, y)
         old = getattr(self, '_recentre', None)
@@ -2822,7 +2830,8 @@ class MainWindow(QMainWindow):
             if cur is not None and not shift: self._sel = None; self._clear_line_hl(); self.statusBar().clearMessage()
             return
         ref = refs[int(own[int(dist.argmin())])]
-        group = {ref} | self._arrow_partners(ref)
+        w = wires.whole(self.result, ref)
+        group = set(w[0]) if w else {ref} | self._arrow_partners(ref)
         if shift and cur is not None:
             refs_ = cur.refs - group if ref in cur.refs else cur.refs | group
         else:
@@ -2830,6 +2839,8 @@ class MainWindow(QMainWindow):
         self._clear_line_hl(); self.sel_box.hide()
         if not refs_: self._sel = None; self.statusBar().clearMessage(); return
         self._sel = LineSel(refs_); self._show_line_sel()
+        if refs_ == set(w[0] if w else ()):
+            self.statusBar().showMessage('Selected an arc. Drag its middle to bend it, or an end to another symbol. Delete removes it (⌘Z undoes).'); return
         n = len(refs_)
         self.statusBar().showMessage(f'Selected {"a line" if n == 1 else f"{n} lines"}. Delete removes {"it" if n == 1 else "them"} '
                                      f'(⌘Z undoes). Shift-click to pick more, Esc to let go.')
@@ -2845,6 +2856,53 @@ class MainWindow(QMainWindow):
         it = self.view.add_paths(polys, '#2f7fb0', 0)
         pen = it.pen(); pen.setWidthF(5); pen.setCosmetic(True); it.setPen(pen); it.setOpacity(0.55); it.setZValue(7)
         self._line_hl = [it]
+        first = next(iter(s.refs)); w = wires.whole(self.result, first)
+        if w is None or set(w[0]) != s.refs: return
+        self._grip_wire = w
+        for k, p in ((0, w[1][0]), (-1, w[1][-1]), ('mid', wires.middle(w[1]))):
+            g = self.view.add_marker(0, 0, '#2f7fb0', payload=Grip(k), ring=True, r=6)
+            g.setFlag(g.GraphicsItemFlag.ItemIgnoresTransformations); g.setPos(*self._view_pt(*p))     # (the same size at any zoom)
+            g.setBrush(QColor('white')); g.setZValue(12); self._line_hl.append(g)
+
+    def move_grip(self, g, p, done):
+        """A selected wire's handle dragged: its middle bends it, an end goes to another symbol."""
+        w = getattr(self, '_grip_wire', None)
+        if not self.result or w is None or not isinstance(getattr(self, '_sel', None), LineSel): return
+        chain, pts = w; to = self._to_drawing(*self.sheet.from_view(p.x(), p.y()))
+        if g.grip == 'mid': new = wires.through(pts[0], to, pts[-1])
+        else:
+            s = wires.symbol_at(self.result, to, 12.0)
+            new = wires.moved(pts, g.grip, (s.x, s.y) if s is not None else to)
+        for it in self._line_hl:
+            if it.scene() is not None: self.view.scene_.removeItem(it)
+        if not done:
+            it = self.view.add_paths([[self._view_pt(*q) for q in new]], '#2f7fb0', 0)
+            pen = it.pen(); pen.setWidthF(3); pen.setCosmetic(True); it.setPen(pen); it.setZValue(12); self._line_hl = [it]; return
+        self._snap(); wires.remove(self.result, chain)
+        self._pick_wire(wires.put(self.result, new[0], wires.middle(new), new[-1]))
+        self.statusBar().showMessage('Changed. ⌘Z to undo.', 4000)
+
+    def _pick_wire(self, ref):
+        self._sel = LineSel(wires.whole(self.result, ref)[0]); sel = self._sel
+        self.draw_result(); self.fill_review(); self._sel = sel; self._show_line_sel(); self._show_corner(True)
+
+    def start_place_arc(self):
+        if not self.result: return
+        if self.view.mode == 'place' and getattr(self, '_placing', '') == 'arc':     # clicked again: cancel
+            self.view.set_mode('review'); self.statusBar().clearMessage(); return
+        self._placing = 'arc'; self._arc_from = None; self.view.set_mode('place', Qt.CrossCursor)
+        self.statusBar().showMessage('Adding an arc: click one symbol, then the other. Esc to cancel.')
+
+    def place_arc(self, p):
+        to = self._to_drawing(*self.sheet.from_view(p.x(), p.y())); s = wires.symbol_at(self.result, to, 14.0)
+        at = (s.x, s.y) if s is not None else to
+        if self._arc_from is None:
+            self._arc_from = at; self.view.set_hint('Now the other end', QPointF(*self._view_pt(*at))); return
+        a = self._arc_from; self._arc_from = None; self.view.set_hint(None); self.view.set_mode('review')
+        if math.hypot(at[0] - a[0], at[1] - a[1]) < 2: self.statusBar().clearMessage(); return
+        self._snap(); q = wires.between(a, at)
+        self._pick_wire(wires.put(self.result, q[0], wires.middle(q), q[-1]))
+        self.statusBar().showMessage('Added. Drag its middle to bend it. ⌘Z to undo.', 6000)
 
     def delete_lines(self, s):
         self._snap()
@@ -3434,7 +3492,8 @@ class MainWindow(QMainWindow):
         if not self.result: return
         x0, y0 = self.sheet.from_view(0.0, 0.0); x1, y1 = self.sheet.from_view(d.x(), d.y())
         a = self._to_drawing(x0, y0); b = self._to_drawing(x1, y1)
-        self._snap(); s.x += b[0] - a[0]; s.y += b[1] - a[1]
+        self._snap(); old = (s.x, s.y); s.x += b[0] - a[0]; s.y += b[1] - a[1]
+        if hasattr(s, 'cls'): wires.follow_symbol(self.result, old, (s.x, s.y))          # its wires go along
         if hasattr(s, 'cls'): self._stay_on(s)
         else: self.draw_result(); self.fill_review(); self.on_pick(s, zoom=False, ask=False)   # a note: no dialog after a move
         self.statusBar().showMessage('Moved. ⌘Z to undo. Arrow keys nudge it (Shift: further).', 4000)

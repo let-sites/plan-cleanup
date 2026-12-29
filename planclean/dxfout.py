@@ -163,6 +163,9 @@ def write_dxf(res: Result, path, library_doc, block_for, text_room=3.0, text_not
                 h = msp.add_hatch(color=7, dxfattribs={'layer': lay}); h.paths.add_polyline_path(pts, is_closed=True)
     for role, cx, cy, r, a0, a1 in wire_arcs:
         msp.add_arc((cx, cy), r, a0, a1, dxfattribs={'layer': layer_of(role)})
+    from . import wires
+    ends = [e for ref in wires.pieces(res) for e in wires._ends(res, ref)]
+    wire_ends = {(s.x, s.y) for s in res.symbols if any(abs(e[0] - s.x) < wires.NEAR and abs(e[1] - s.y) < wires.NEAR for e in ends)}
     missing = set()
     for s in res.symbols:
         if s.cls == 'remove': continue
@@ -176,7 +179,10 @@ def write_dxf(res: Result, path, library_doc, block_for, text_room=3.0, text_not
         except Exception: pass
         if s.review or getattr(s, 'added', False):
             what = sym_label(s.cls).split(' (')[0]
-            checks.append((s.x, s.y, 12, f'{what}: added by hand, draw its wire' if getattr(s, 'added', False) else f'{what}: {s.review}'))
+            if getattr(s, 'added', False):
+                wired = (s.x, s.y) in wire_ends
+                checks.append((s.x, s.y, 12, f'{what}: added by hand' + ('' if wired else ', draw its wire')))
+            else: checks.append((s.x, s.y, 12, f'{what}: {s.review}'))
     for t in (sheet_layout(res, text_title) if layout else res.texts):
         if t.kind == 'flag':                     # to fix by hand: only in the CHECK list, never drawn
             checks.append((t.x, t.y, 10, f'FLAG: {" ".join(t.lines)}')); continue

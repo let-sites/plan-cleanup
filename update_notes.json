@@ -92,6 +92,8 @@
   "Koelbel plans: letters like the Q in EQ aren't read as lights, wall packs aren't read as switches, tight switch pairs are both found, switch rows are evenly spaced, and fan, fireplace, bath and outside-light arcs follow the drawing.",
   "Plans: wires split at the stems of a switch pair (SS), a light's wire drawn past an outlet goes to its switch, S-bend wires follow the builder's line closer, and a switch on a letter of CO/SD is dropped.",
   "Plans: a tall BLOCK & WIRE FOR FAN note turns the light by its first line into a fan.",
-  "Plans: a WP/GFCI written by an outlet, or a bare 220V by a range or dryer outlet, isn't kept as a note (the GFCI of the next outlet along isn't added to the range's 220V); a light's wire drawn past the edge of an exhaust fan box goes on to its switch."
+  "Plans: a WP/GFCI written by an outlet, or a bare 220V by a range or dryer outlet, isn't kept as a note (the GFCI of the next outlet along isn't added to the range's 220V); a light's wire drawn past the edge of an exhaust fan box goes on to its switch.",
+  "Arcs can be fixed in the review: click one and drag its middle or an end, or use Add Arc. Moving a symbol takes its arcs along.",
+  "Koelbel plans: arcs follow the builder's own arcs, more switches, vanity lights, fans and floor outlets are found, and cleaning is faster."
  ]
 }

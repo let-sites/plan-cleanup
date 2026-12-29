@@ -96,6 +96,8 @@ def record_finished(team_dir, builder, item, result, pdf_path=None):
 
 
 # ---------- the finished drawing, read back
+LOOK_EVERY = 6 * 3600       # OneDrive is looked through this often,
+LOOK_FOR = 180 * 86400      # for this long after an export
 QUIET = 12 * 3600     # not touched for this long: done with it for now (changed again later, it's read again)
 SAME = 24.0           # inches: a block nudged this little is still the same symbol
 ROOM = 24.0           # inches around an area that still count as in it
@@ -175,31 +177,82 @@ def final_symbols(doc, key, rec, block_of):
     return out
 
 
-def read_back(team_dir, block_of, oda_path='', log=lambda m: None, now=None):
+def synced_folders(team_dir=None):
+    """The OneDrive folders on this computer (finished drawings are filed there)."""
+    home = Path.home()
+    roots = [Path(os.environ[k]) for k in ('OneDriveCommercial', 'OneDrive', 'OneDriveConsumer') if os.environ.get(k)]
+    roots += list(home.glob('OneDrive*')) + list((home / 'Library' / 'CloudStorage').glob('OneDrive*'))
+    if team_dir:                                                       # (the one the team folder is in, wherever that is)
+        up = [q for q in Path(team_dir).parents if q.name.lower().startswith('onedrive')]
+        roots += up[-1:]
+    out = []
+    for r in roots:
+        try: r = r.resolve()
+        except OSError: continue
+        if r.is_dir() and not any(r == q or q in r.parents for q in out): out = [q for q in out if r not in q.parents] + [r]
+    return out
+
+
+def drawings_in(roots):
+    """Every drawing filed there: [(name without its ending, path, last saved)]. Names and dates only: nothing is
+    opened, so a file kept online isn't downloaded."""
+    out = []
+    for r in roots:
+        for d, subs, files in os.walk(r):
+            subs[:] = [x for x in subs if not x.startswith('.')]
+            for n in files:
+                if n.lower().endswith(('.dwg', '.dxf')) and not n.startswith('.'):
+                    q = os.path.join(d, n)
+                    try: out.append((os.path.splitext(n)[0].lower(), q, os.stat(q).st_mtime))
+                    except OSError: pass
+    return out
+
+
+def read_back(team_dir, block_of, oda_path='', log=lambda m: None, now=None, roots=None):
     """This computer's exported drawings that have been changed in CAD since, and left alone for a while: what's on them
-    now is the right answer."""
+    now is the right answer. Looked for where it was saved, and by its name (or its name with something added) in
+    OneDrive; the tags on its blocks show it's the one. Drawings are only read."""
     from . import dwgin, oda
     f = exports_file()
     try: d = json.loads(f.read_text())
     except Exception: return 0
-    done = 0
+    now = now or time.time(); done = 0; filed = None
     for path, x in list(d.items()):
         try:
-            m = os.stat(path).st_mtime
-            if m <= x['wrote'] + 5 or m == x.get('read') or (now or time.time()) - m < QUIET: continue
-            doc = dwgin.open_drawing(oda.to_dxf(path, oda.find_converter(oda_path)))
-            fin = learning_dir(team_dir, x['builder']) / 'finished'
-            for k in x['keys']:
-                rf = fin / f'{k}.json'
-                if not rf.exists(): continue
-                rec = json.loads(rf.read_text()); got = final_symbols(doc, k, rec, block_of)
-                if got is None: log(f'{Path(path).name}: area {k} not found in it'); continue
-                rec['final'] = got; rec['when'] = m; _write_json(rf, rec); done += 1
-            try: cur = json.loads(f.read_text())                        # (another export may have been added meanwhile)
-            except Exception: cur = d
-            if path in cur and cur[path]['wrote'] == x['wrote']: cur[path]['read'] = m; _write_json(f, cur)
-        except FileNotFoundError: continue                             # renamed, moved, or its drive isn't here
-        except Exception as e: log(f'could not read {Path(path).name}: {e}')
+            seen = dict(x.get('seen') or {})                                 # drawings looked into: path -> when it was last saved
+            new = lambda q, m: m > x['wrote'] + 5 and m != seen.get(q) and now - m >= QUIET
+            cands = []
+            for q in {path, x.get('at') or path}:
+                try: cands.append((q, os.stat(q).st_mtime))
+                except OSError: pass
+            look = now - x.get('looked', 0) >= LOOK_EVERY and now - x['wrote'] <= LOOK_FOR
+            if look:
+                if filed is None: filed = drawings_in(synced_folders(team_dir) if roots is None else roots)
+                stem = Path(path).stem.lower()
+                cands += [(q, m) for n, q, m in filed if n.startswith(stem) and q not in {c[0] for c in cands}]
+            got_at = None; read = 0
+            for q, m in sorted((c for c in cands if new(*c)), key=lambda c: -c[1]):       # the latest first
+                if m <= x.get('read', 0): break                        # (an older copy than the one already read)
+                try: doc = dwgin.open_drawing(oda.to_dxf(q, oda.find_converter(oda_path)))
+                except Exception as e: log(f'could not read {Path(q).name}: {e}'); continue
+                seen[q] = m; fin = learning_dir(team_dir, x['builder']) / 'finished'; n = 0
+                for k in x['keys']:
+                    rf = fin / f'{k}.json'
+                    if not rf.exists(): continue
+                    rec = json.loads(rf.read_text()); got = final_symbols(doc, k, rec, block_of)
+                    if got is None: continue
+                    rec['final'] = got; rec['when'] = m; _write_json(rf, rec); n += 1
+                if n: got_at = q; read = m; done += n; break
+                log(f'{Path(q).name}: not this plan')
+            if look or seen != (x.get('seen') or {}) or got_at:
+                try: cur = json.loads(f.read_text())                   # (another export may have been added meanwhile)
+                except Exception: cur = d
+                if path in cur and cur[path]['wrote'] == x['wrote']:
+                    c = cur[path]; c['seen'] = seen
+                    if look: c['looked'] = now
+                    if got_at: c['at'] = got_at; c['read'] = read
+                    _write_json(f, cur)
+        except Exception as e: log(f'could not look for {Path(path).name}: {e}')
     return done
 
 

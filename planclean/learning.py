@@ -119,10 +119,24 @@ def unknown_changes(before, after, fixed):
     return sum(not any(math.hypot(f[1] - x, f[2] - y) <= NEAR for _, _, x, y in fixed) for f in diff)
 
 
+def _program():
+    """This version of the program: an update can find other things with the same builder."""
+    global _prog
+    if _prog is None:
+        from . import __version__
+        h = hashlib.sha1(str(__version__).encode())
+        for n in ('engine', 'detect', 'marks', 'vec', 'jobs', 'rooms', 'ocr', 'symbols', 'optional', 'fixtures', 'wiring'):
+            try: h.update((Path(__file__).parent / f'{n}.py').read_bytes())
+            except OSError: pass                 # (packed into the app: its version number says it)
+        _prog = h.hexdigest()
+    return _prog
+_prog = None
+
+
 def version(profile):
-    """A builder's pictures and settings, as one short id (what was found is kept per version)."""
+    """A builder's pictures and settings and the program itself, as one short id (what was found is kept per version)."""
     d = asdict(profile); d.pop('turns', None)
-    return hashlib.sha1(json.dumps(d, sort_keys=True, default=str).encode()).hexdigest()[:12]
+    return hashlib.sha1((_program() + json.dumps(d, sort_keys=True, default=str)).encode()).hexdigest()[:12]
 
 
 def clean_finished(rec_dir, key, profile):

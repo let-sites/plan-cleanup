@@ -110,3 +110,7 @@ def test_changes_nobody_looked_at_hold_it_back(monkeypatch):
         return got
     monkeypatch.setattr(learning, 'clean_finished', fake)
     assert learning.run(str(team), str(pf.parent))[0][2] == 'waiting' and types(pf) == ['outlet']
+
+def test_an_update_of_the_program_checks_again(monkeypatch):
+    p = Profile(name='Acme'); a = learning.version(p); assert learning.version(p) == a
+    monkeypatch.setattr(learning, '_prog', 'newer'); assert learning.version(p) != a

@@ -604,6 +604,9 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
                                                                       (q[1] + q[3]) / 2, search=1.5) for q in pr]) for pr in pairs]
                 k = int(sc[1] > sc[0])
                 best = (sc[k], pairs[k]) if sc[k] >= 0.55 and sc[k] >= sc[1 - k] + 0.1 else None
+                if best and max(best[1][1][0] - best[1][0][0], best[1][1][1] - best[1][0][1]) < 5:
+                    # (halves closer than two S's ever sit: both matched the one S, its box widened by a line across it)
+                    h['score'] = max(h['score'], best[0]); on[id(h)] = b; break
                 if best:
                     # (an S beside it found already: this box is where the two overlap, not two more S's)
                     if any(g is not h and g['cls'] in ('switch', 'dimmer') and on.get(id(g)) is not None and q[0] - 1 <= g['x'] <= q[2] + 1

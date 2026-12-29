@@ -821,8 +821,7 @@ class MainWindow(QMainWindow):
         self._update_seen = ''
         self._update_timer = QTimer(self); self._update_timer.timeout.connect(self.check_update); self._update_timer.start(5 * 60 * 1000)
         QTimer.singleShot(60 * 1000, self.check_update)
-        # in the background: drawings finished in CAD are read back, and the admin's computer tries the review's
-        # suggestions on them (learning.py)
+        # the admin's computer tries the review's suggestions on finished plans, in the background (learning.py)
         self._learn_job = None
         self._learn_timer = QTimer(self); self._learn_timer.timeout.connect(self._learning_check); self._learn_timer.start(60 * 1000)
         self._learn_next = time.time() + 3 * 60
@@ -836,11 +835,10 @@ class MainWindow(QMainWindow):
                     if k == 'changed': self._fresh_profile()     # (its builder file changed)
                 if not j.alive(): self._learn_job = None
                 return
-            if time.time() < self._learn_next or getattr(self, '_job', None) is not None: return
+            if not self.admin() or time.time() < self._learn_next or getattr(self, '_job', None) is not None: return
             self._learn_next = time.time() + 30 * 60
             from planclean import learning
-            self._learn_job = learning.CheckJob(self.settings.team_dir(), self.settings.profiles_dir(), {c: self.settings.block_for(c) for c in SYMBOL_TYPES},
-                                               self.settings.oda_path, self.admin()); self._learn_job.start()
+            self._learn_job = learning.CheckJob(self.settings.team_dir(), self.settings.profiles_dir()); self._learn_job.start()
         except Exception: self._learn_job = None
 
     def _learning_pause(self):
@@ -851,16 +849,13 @@ class MainWindow(QMainWindow):
         except Exception: pass
         self._learn_job = None; self._learn_next = time.time() + 5 * 60
 
-    def _record_finished(self, dwg):
-        """The plan was exported: once its drawing is finished in CAD, it shows this builder's right answers."""
-        if not (self.plan and self.plan.builder and dwg): return
+    def _record_finished(self):
+        """The plan was exported: its areas are this builder's finished plans now (what the check tries suggestions on)."""
+        if not (self.plan and self.plan.builder): return
         from planclean import learning
-        keys = []
         for it in self.plan.items:
-            try: keys.append(learning.record_finished(self.settings.team_dir(), self.plan.builder, it, self.plan.result(it)))
+            try: learning.record_finished(self.settings.team_dir(), self.plan.builder, it, self.plan.result(it))
             except Exception: pass
-        try: learning.exported(dwg, self.plan.builder, [k for k in keys if k])
-        except Exception: pass
         self._learn_next = min(getattr(self, '_learn_next', 0), time.time() + 60)
 
     def check_update(self):
@@ -3669,10 +3664,6 @@ class MainWindow(QMainWindow):
         if box.clickedButton() is not go: return
         try: allres = [self.plan.result(it) for it in self.plan.items]
         except Exception as e: QMessageBox.critical(self, 'Save failed', f'Could not read a saved area:\n{e}'); return
-        try:
-            from planclean import learning
-            for r, it in zip(allres, self.plan.items): learning.tag(it, r)
-        except Exception: pass
         # plans and options go on the master template; elevations go in their own drawing
         items = [it for it in self.plan.items if not is_elev(it.area_type)]
         results = [r for r, it in zip(allres, self.plan.items) if not is_elev(it.area_type)]
@@ -3730,7 +3721,7 @@ class MainWindow(QMainWindow):
             if not out: return
             saved.append(Path(out[0]).name)
         if saved:
-            self._record_finished(main_path)
+            self._record_finished()
             exe = oda.find_converter(self.settings.oda_path)
             msg = 'Saved ' + ' and '.join(saved) + '.'
             if notes: msg += '\n\n' + '\n'.join(notes)

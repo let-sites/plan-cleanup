@@ -3,18 +3,15 @@
 A correction made in the review (a symbol's type changed, an unsure one marked Looks right, one placed by hand) used to
 go straight into the builder: every later clean used it, good or bad, and the builder drifted (a picture of an S's tail
 or an arrowhead learned as a switch found switches on every curve). Now a correction is only a suggestion. A
-plan's drawing, once it has been worked on and saved in CAD, is the builder's record of right answers: each block the
-app wrote carries a tag, so the finished DWG says which symbols stayed, went, changed type or were added. (An export
-is not: plans are often exported to be fixed in CAD.) In the background, on the admin's computer (the one that writes
-the builders), each suggestion is tried on those finished plans: the
+plan exported as finished is kept, with what was on it, as the builder's record of right answers. In the background
+(on the admin's computer, the one that writes the builders), each suggestion is tried on those finished plans: the
 builder with it against the builder without it. It goes into the builder only when it gets 2 or more finished plans,
 from 2 or more people, more right and none less right. A builder keeps about 3 pictures of each symbol: past that, a
 suggestion takes the place of its weakest picture, and only if that does better.
 
 All of it lives in the team folder, under Learning/<builder>/:
   suggest/<id>.json      a suggestion (the picture, who, when, the finished plans it has been tried on)
-  finished/<key>.pdf     the one page of an exported plan, and <key>.json: its box, how it was cleaned, what was on it,
-                         and 'final': what is on it in the finished DWG (without it, it proves nothing yet)
+  finished/<key>.pdf     the one page of a finished plan, and <key>.json: its box, how it was cleaned, what was on it
   checked/<key>-<v>.json what the builder version <v> found on a finished plan (so it's cleaned once per version)
   ready/                 passed the check while LIVE is off: checked again, then kept, once it's on
   kept/, turned_down/    suggestions decided
@@ -60,29 +57,16 @@ def suggest(team_dir, builder, ex: SymbolExample, source=None):
     return ex.id
 
 
-def area_key(item, pdf_path=None):
-    return hashlib.sha1(f'{Path(pdf_path or item.file).name}|{item.page}|{[round(v, 1) for v in item.region]}'.encode()).hexdigest()[:16]
-
-
-def tag(item, result):
-    """Before the drawing is written: every symbol says which one it is."""
-    if item.kind != 'pdf' or item.area_type not in PLAN_KINDS: return
-    k = area_key(item)
-    for i, s in enumerate(result.symbols): s.tag = f'{k}|{i}'
-
-
 def record_finished(team_dir, builder, item, result, pdf_path=None):
-    """An area of an exported plan: its page, its box, how it was cleaned and the symbols on it. It proves nothing until
-    its DWG has been finished in CAD (read_back). Exporting it again replaces it."""
+    """An area of a plan exported as finished: its page, its box, how it was cleaned and the symbols on it (where they
+    were drawn on the sheet). Exporting it again replaces it (the latest is the right answer)."""
     import pymupdf
     if item.kind != 'pdf' or item.area_type not in PLAN_KINDS: return None
     args = (result.stats or {}).get('clean_args')
     if not args or args.get('mode') not in ('plan', 'blank?'): return None
-    syms = [[s.cls, *(map(float, s.src[:2]) if getattr(s, 'src', None) else (None, None)), float(s.x), float(s.y)] for s in result.symbols]
-    xs = [x for _, q, _ in result.lines for x, _ in q]; ys = [y for _, q, _ in result.lines for _, y in q]
-    if not xs or not syms: return None
+    syms = [(s.cls, float(s.src[0]), float(s.src[1])) for s in result.symbols if getattr(s, 'src', None) and s.cls != 'remove']
     pdf_path = pdf_path or item.file
-    key = area_key(item, pdf_path)
+    key = hashlib.sha1(f'{Path(pdf_path).name}|{item.page}|{[round(v, 1) for v in item.region]}'.encode()).hexdigest()[:16]
     d = learning_dir(team_dir, builder) / 'finished'
     src = pymupdf.open(pdf_path)
     # (two boxes on one sheet, or one sheet exported by two people, are one plan's worth of proof)
@@ -90,129 +74,19 @@ def record_finished(team_dir, builder, item, result, pdf_path=None):
     one = pymupdf.open(); one.insert_pdf(src, from_page=item.page, to_page=item.page)
     tmp = d / f'{key}.pdf.tmp'; one.save(str(tmp), garbage=3, deflate=True); tmp.replace(d / f'{key}.pdf')
     _write_json(d / f'{key}.json', dict(region=list(item.region), args=args, symbols=syms, who=who(), when=time.time(),
-                                        label=item.label, sheet=sheet, extent=[min(xs), min(ys), max(xs), max(ys)],
-                                        sheet_map=(result.stats or {}).get('sheet_map')))
+                                        label=item.label, sheet=sheet))
     return key
-
-
-# ---------- the finished drawing, read back
-QUIET = 12 * 3600     # not touched for this long: done with it for now (changed again later, it's read again)
-SAME = 24.0           # inches: a block nudged this little is still the same symbol
-ROOM = 24.0           # inches around an area that still count as in it
-
-
-def exports_file(): return config_dir() / 'exports.json'
-
-
-def exported(dwg, builder, keys):
-    """A drawing was just written, on this computer: look at it again once it has been changed in CAD."""
-    f = exports_file()
-    try: d = json.loads(f.read_text())
-    except Exception: d = {}
-    d[str(dwg)] = dict(builder=builder, keys=list(keys), wrote=os.stat(dwg).st_mtime, read=0)
-    _write_json(f, d)
-
-
-def final_symbols(doc, key, rec, block_of):
-    """What is on an area in the finished drawing: [type(s), page x, page y, how near counts], or None when the drawing
-    can't say (the area was deleted, exploded or redrawn). block_of: symbol type -> block name."""
-    from collections import Counter
-    from .dxfout import TAG_APP, block_offset
-    from .result import sheet_mapper
-    from .symbols import ORIENTED
-    types = {}
-    for c, b in block_of.items(): types.setdefault((b or '').upper(), []).append(c)
-    refs = []
-    for e in doc.modelspace().query('INSERT'):
-        t = None
-        if e.has_xdata(TAG_APP):
-            try:
-                k, i, *v = [x for c, x in e.get_xdata(TAG_APP) if c == 1000][0].split('|')
-                if k == key: t = (int(i), *map(float, v))
-            except Exception: pass
-        refs.append((e, t))
-    mine = [(e, t) for e, t in refs if t]
-    if not mine: return None
-    # the whole area moved on the sheet: the move most of its blocks share
-    (sx, sy), _ = Counter((round(e.dxf.insert.x - t[1], 1), round(e.dxf.insert.y - t[2], 1)) for e, t in mine).most_common(1)[0]
-    syms = rec['symbols']
-    ax, ay = Counter((round(t[3] - syms[t[0]][3], 2), round(t[4] - syms[t[0]][4], 2)) for _, t in mine if t[0] < len(syms)).most_common(1)[0][0]
-    here = lambda x, y: (x - sx - ax, y - sy - ay)                      # drawing -> the area's own inches
-    if rec.get('sheet_map'): to_page = sheet_mapper(rec['sheet_map']); K = rec['sheet_map'][8]
-    else:
-        K = rec['args']['inches_per_pt']; r = rec['region']; to_page = lambda X, Y: (X / K + r[0], -Y / K + r[1])
-    per_pt = math.dist(to_page(0, 0), to_page(1, 0))                    # page points per inch
-    x0, y0, x1, y1 = rec['extent']
-    def kind(e):
-        return types.get(e.dxf.name.upper(), [])
-    def centre(e, c):
-        """A block sits on the wall; what was drawn on the sheet is its symbol's middle."""
-        x, y = e.dxf.insert.x, e.dxf.insert.y
-        blk = doc.blocks.get(e.dxf.name)
-        if c in ORIENTED and blk is not None:
-            off = block_offset(blk); a = math.radians(e.dxf.get('rotation', 0.0) + 90.0); x += off * math.cos(a); y += off * math.sin(a)
-        return here(x, y)
-    out = []; used = set(); kept = 0
-    for i in range(len(syms)):
-        c, px, py = syms[i][:3]
-        if px is None: continue
-        near = [(math.hypot(e.dxf.insert.x - sx - t[1], e.dxf.insert.y - sy - t[2]), n, e) for n, (e, t) in enumerate(refs) if t and t[0] == i]
-        near = [q for q in near if q[0] <= SAME]
-        if not near: continue                                          # deleted, or dragged somewhere else (added there)
-        _, n, e = min(near, key=lambda q: q[:2]); used.add(n); kept += 1
-        ks = kind(e)
-        # (a dynamic block that was stretched has a made-up name, *U12: still what it was)
-        out.append([c if c in ks or not ks else '|'.join(ks), px, py, NEAR])
-    if kept < 0.5 * sum(1 for s in syms if s[1] is not None): return None
-    for n, (e, t) in enumerate(refs):
-        if n in used: continue
-        ks = kind(e) or ([syms[t[0]][0]] if t and t[0] < len(syms) else [])
-        if not ks: continue
-        X, Y = centre(e, ks[0])
-        if not (x0 - ROOM <= X <= x1 + ROOM and y0 - ROOM <= Y <= y1 + ROOM): continue
-        px, py = to_page(X, Y)
-        out.append(['|'.join(ks), px, py, max(NEAR, 10.0 * per_pt)])    # (put in by eye: a looser fit)
-    return out
-
-
-def read_back(team_dir, block_of, oda_path='', log=lambda m: None, now=None):
-    """This computer's exported drawings that have been changed in CAD since, and left alone for a while: what's on them
-    now is the right answer."""
-    from . import dwgin, oda
-    f = exports_file()
-    try: d = json.loads(f.read_text())
-    except Exception: return 0
-    done = 0
-    for path, x in list(d.items()):
-        try:
-            m = os.stat(path).st_mtime
-            if m <= x['wrote'] + 5 or m == x.get('read') or (now or time.time()) - m < QUIET: continue
-            doc = dwgin.open_drawing(oda.to_dxf(path, oda.find_converter(oda_path)))
-            fin = learning_dir(team_dir, x['builder']) / 'finished'
-            for k in x['keys']:
-                rf = fin / f'{k}.json'
-                if not rf.exists(): continue
-                rec = json.loads(rf.read_text()); got = final_symbols(doc, k, rec, block_of)
-                if got is None: log(f'{Path(path).name}: area {k} not found in it'); continue
-                rec['final'] = got; rec['when'] = m; _write_json(rf, rec); done += 1
-            try: cur = json.loads(f.read_text())                        # (another export may have been added meanwhile)
-            except Exception: cur = d
-            if path in cur and cur[path]['wrote'] == x['wrote']: cur[path]['read'] = m; _write_json(f, cur)
-        except FileNotFoundError: continue                             # renamed, moved, or its drive isn't here
-        except Exception as e: log(f'could not read {Path(path).name}: {e}')
-    return done
 
 
 # ---------- the check
 def errors(found, truth, near=NEAR):
     """How far a clean is from the finished plan: symbols it put where there were none, plus ones it missed
     (or got the wrong type), matched closest first."""
-    lim = lambda b: b[3] if len(b) > 3 else near
     pairs = sorted((math.hypot(a[1] - b[1], a[2] - b[2]), i, j) for i, a in enumerate(found) for j, b in enumerate(truth)
-                   if a[0] in b[0].split('|') and math.hypot(a[1] - b[1], a[2] - b[2]) <= lim(b))
+                   if a[0] == b[0] and abs(a[1] - b[1]) <= near and abs(a[2] - b[2]) <= near)
     ui, uj = set(), set()
     for dd, i, j in pairs:
-        if i not in ui and j not in uj: ui.add(i); uj.add(j)
+        if dd <= near and i not in ui and j not in uj: ui.add(i); uj.add(j)
     return (len(found) - len(ui)) + (len(truth) - len(uj))
 
 
@@ -254,7 +128,7 @@ def finished(d):
     for f in (d / 'finished').glob('*.json'):
         try:
             r = json.loads(f.read_text())
-            if r.get('final') is not None and (d / 'finished' / f'{f.stem}.pdf').exists(): out[f.stem] = r
+            if (d / 'finished' / f'{f.stem}.pdf').exists(): out[f.stem] = r
         except Exception: pass
     return out
 
@@ -301,7 +175,7 @@ def check(team_dir, profile, builder, save_profile, log=lambda m: None, stop=lam
             if key in tried and tried[key].get('v') == base_v and tried[key].get('when') == rec.get('when'):
                 r = tried[key]
             else:
-                truth = [tuple(t) for t in rec['final']]
+                truth = [tuple(t) for t in rec['symbols']]
                 try:
                     a = errors(_found(d, key, profile, base_v), truth)
                     b = errors(_found(d, key, new, new_v), truth)
@@ -360,15 +234,13 @@ def _only_one():
     return f
 
 
-def _worker(team_dir, profiles_dir, block_of, oda_path, admin, q):
+def _worker(team_dir, profiles_dir, q):
     try:
         lock = _only_one()
         if lock is None: q.put(('done', [])); return
         try: os.nice(15)                         # in the background: the app's own cleans come first
         except Exception: pass
         parent = os.getppid()
-        read_back(team_dir, block_of, oda_path, log=lambda m: q.put(('log', m)))    # (every computer: its own drawings)
-        if not admin: q.put(('done', [])); return
         q.put(('done', run(team_dir, profiles_dir, log=lambda m: q.put(('log', m)), stop=lambda: os.getppid() != parent,
                            changed=lambda name: q.put(('changed', name)))))
     except Exception:
@@ -376,10 +248,10 @@ def _worker(team_dir, profiles_dir, block_of, oda_path, admin, q):
 
 
 class CheckJob:
-    """Reading finished drawings back, and (admin) the check, in their own process. start(); poll() now and then."""
-    def __init__(self, team_dir, profiles_dir, block_of=None, oda_path='', admin=True):
+    """The check, in its own process. start(); poll() now and then."""
+    def __init__(self, team_dir, profiles_dir):
         import multiprocessing as mp
-        self.ctx = mp.get_context('spawn'); self.q = self.ctx.Queue(); self.args = (str(team_dir or ''), str(profiles_dir), dict(block_of or {}), oda_path or '', admin)
+        self.ctx = mp.get_context('spawn'); self.q = self.ctx.Queue(); self.args = (str(team_dir or ''), str(profiles_dir))
         self.proc = None
 
     def start(self):

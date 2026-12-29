@@ -548,7 +548,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
     from .hatch import drawn_in_strokes, stroke_sheet
     sure = stroke_sheet(full)
     tiny = drawn_in_strokes(pl, sure=sure)
-    hatch_gone, wall_faces, poche = sort_out(pl, sure=sure)
+    hatch_gone, wall_faces, poche = sort_out(pl, sure=sure, drawn=tiny)
     if hatch_gone:
         removed_hatch = len(hatch_gone); pl = [p for p in pl if id(p) not in hatch_gone]
     else: removed_hatch = 0
@@ -563,10 +563,11 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
     # ('WALL LIGHT IS SELECTED') can line up like a symbol
     sym_texts = [l for l in texts if len(l['text'].strip()) <= 3]
     img = detect.symbol_image(symbolish, region, sym_texts)
-    anc = detect.anchors(symbolish, tiny) + text_anchors(sym_texts)
+    s_runs = s_boxes = []
+    if tiny: s_boxes = detect.stroke_glyph_boxes(symbolish, tiny)
+    anc = detect.anchors(symbolish, tiny, s_boxes) + text_anchors(sym_texts)
     if tiny: anc = detect.on_strokes(anc, symbolish)
     OUTLET_CLS = ('outlet', 'switched_outlet', 'outlet_240', 'ceiling_outlet', 'floor_outlet')
-    s_runs = s_boxes = []
     examples = usable_examples(page, profile, full, allp)
     hits = detect.classify(img, region, examples, anc, weak=0.12, weak_cls=OUTLET_CLS, glyph_reach=3.0 if tiny else 0.0)
     if tiny:
@@ -601,7 +602,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
                 hits.append(dict(cls='recessed_can', score=0.7, x=x, y=y, hw=r, hh=r, scores={}))
         # a switch drawn in strokes is an S: a run of strokes about twice as long as wide. A door jamb, a fan's
         # curl or a wire's bend that looked like one has none
-        s_runs, s_boxes = detect.stroke_runs(symbolish, tiny), detect.stroke_glyph_boxes(symbolish, tiny)
+        s_runs = detect.stroke_runs(symbolish, tiny)
         sb = s_runs + s_boxes
         def s_glyph(h):        # the S it is on (the closest-fitting one)
             bx = [tuple(b) for b in sb if b[0] - 1 <= h['x'] <= b[2] + 1 and b[1] - 1 <= h['y'] <= b[3] + 1

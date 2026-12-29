@@ -109,8 +109,9 @@ def match_at_points(img, region, examples, points, threshold=0.8, search=2.0):
         if best: out.append(best)
     return out
 
-def anchors(paths, tiny=frozenset()):
-    """Candidate symbol centres: small circles, and compact glyph-like stroke groups."""
+def anchors(paths, tiny=frozenset(), boxes=None):
+    """Candidate symbol centres: small circles, and compact glyph-like stroke groups. boxes: stroke_glyph_boxes, where
+    they're known already."""
     out = []
     for p in paths:
         r = p['rect']
@@ -125,7 +126,8 @@ def anchors(paths, tiny=frozenset()):
         elif len(p['items']) >= 4 and max(r.width, r.height) < 8 and min(r.width, r.height) > 2.5:
             out.append(('glyph', (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2))
     # a sheet drawn in tiny strokes (Koelbel): a switch's S, a can's circle is a run of them joined end to end
-    out += [('glyph', x, y) for x, y, _ in stroke_glyphs(paths, tiny)]
+    if boxes is None: boxes = stroke_glyph_boxes(paths, tiny)
+    out += [('glyph', (x0 + x1) / 2, (y0 + y1) / 2) for x0, y0, x1, y1 in boxes]
     return out
 
 def on_strokes(anc, paths, least=8, reach=5.0):
@@ -152,6 +154,47 @@ def stroke_runs(paths, tiny):
     return [(min(sp[i]['rect'].x0 for i in g), min(sp[i]['rect'].y0 for i in g), max(sp[i]['rect'].x1 for i in g),
              max(sp[i]['rect'].y1 for i in g)) for g in (speck_groups(sp) if sp else []) if len(g) >= 8]
 
+def letter_runs(boxes, G=4.0, most=12):
+    """A letter's strokes come in runs that don't meet (an S's two bowls, a few points apart): runs [x0, y0, x1, y1,
+    strokes] stacked that close are one, while it stays letter-sized. Top to bottom, each with the first of the 40 before
+    it that it goes with, over and over until none do."""
+    def one(a, b):
+        """The two as one run, or None. (min and max written out: a hatched sheet has tens of thousands of runs)"""
+        a0, a1, a2, a3, an = a; b0, b1, b2, b3, bn = b; aw = a2 - a0; ah = a3 - a1; bw = b2 - b0; bh = b3 - b1
+        # (two runs each a whole letter already, an S beside an S in a gang, stay two)
+        if (bw if bw > bh else bh) >= 7.5 and (aw if aw > ah else ah) >= 7.5: return None
+        lo = a0 if a0 > b0 else b0; hi = a2 if a2 < b2 else b2; ov = hi - lo      # stacked one over the other
+        lo = a1 if a1 > b1 else b1; hi = a3 if a3 < b3 else b3; oh = hi - lo      # or side by side
+        if not ((ov >= 0.5 * (aw if aw < bw else bw) and a1 - G <= b3 and b1 - G <= a3) or
+                (oh >= 0.5 * (ah if ah < bh else bh) and a0 - G <= b2 and b0 - G <= a2)): return None
+        u = [a0 if a0 < b0 else b0, a1 if a1 < b1 else b1, a2 if a2 > b2 else b2, a3 if a3 > b3 else b3, an + bn]
+        return u if max(u[2] - u[0], u[3] - u[1]) < most else None
+    def pairs(X, reach):
+        """Those that might go together, no more than reach places apart: {place: places before it}."""
+        out = {}; w, h = X[:, 2] - X[:, 0], X[:, 3] - X[:, 1]; left = X[:, 0]
+        for s in range(1, min(reach, len(X) - 1) + 1):
+            i = np.flatnonzero(np.abs(left[s:] - left[:-s]) < most); j = i + s
+            o = np.minimum(X[i, 2:4], X[j, 2:4]) - np.maximum(X[i, :2], X[j, :2]) + 1e-6
+            ok = ((o[:, 0] >= 0.5 * np.minimum(w[i], w[j])) & (o[:, 1] >= -G)) | ((o[:, 1] >= 0.5 * np.minimum(h[i], h[j])) & (o[:, 0] >= -G))
+            for u, v in zip(i[ok].tolist(), j[ok].tolist()): out.setdefault(v, []).append(u)
+        return out
+    boxes = sorted(boxes, key=lambda b: b[1]); done = len(boxes) < 2
+    while not done:
+        done = True; out = []; came = []; at = {}; grown = []; reach = 100
+        mates = pairs(np.array(boxes, float), reach)
+        for r, b in enumerate(boxes):
+            late = max(0, len(out) - 40)
+            if grown: grown = [n for n in grown if n >= late]
+            if out and r - came[late] > reach: look = range(late, len(out))
+            elif r in mates: look = sorted({n for n in (at.get(u, -1) for u in mates[r]) if n >= late} | set(grown))
+            else: look = sorted(set(grown)) if grown else ()
+            for n in look:
+                u = one(out[n], b)
+                if u is not None: out[n][:] = u; grown.append(n); done = False; break
+            else: at[r] = len(out); came.append(r); out.append(b)
+        boxes = sorted(out, key=lambda b: b[1])
+    return boxes
+
 def stroke_glyph_boxes(paths, tiny):
     """The same runs as boxes (x0, y0, x1, y1): a switch's S lies along its stem, square to its wall."""
     from .hatch import speck_groups
@@ -160,30 +203,7 @@ def stroke_glyph_boxes(paths, tiny):
     for g in speck_groups(sp) if sp else []:
         boxes.append([min(sp[i]['rect'].x0 for i in g), min(sp[i]['rect'].y0 for i in g),
                       max(sp[i]['rect'].x1 for i in g), max(sp[i]['rect'].y1 for i in g), len(g)])
-    # a letter's strokes come in runs that don't meet (an S's two bowls, a few points apart): runs stacked that
-    # close are one, while it stays letter-sized
-    G = 4.0
-    boxes.sort(key=lambda b: b[1])
-    done = False
-    while not done:                   # (few runs: a sheet's letters and symbols, not its hatch)
-        done = True; out = []
-        for b in boxes:
-            b0, b1, b2, b3 = b[0], b[1], b[2], b[3]; bw = b2 - b0; bh = b3 - b1
-            bbig = (bw if bw > bh else bh) >= 7.5
-            for a in out[-40:]:       # (the same test as min/max written out: a hatched sheet has many runs)
-                a0, a1, a2, a3 = a[0], a[1], a[2], a[3]; aw = a2 - a0; ah = a3 - a1
-                # (two runs each a whole letter already, an S beside an S in a gang, stay two)
-                if bbig and (aw if aw > ah else ah) >= 7.5: continue
-                lo = a0 if a0 > b0 else b0; hi = a2 if a2 < b2 else b2; ov = hi - lo      # stacked one over the other
-                lo = a1 if a1 > b1 else b1; hi = a3 if a3 < b3 else b3; oh = hi - lo      # or side by side
-                if ((ov >= 0.5 * (aw if aw < bw else bw) and a1 - G <= b3 and b1 - G <= a3) or
-                        (oh >= 0.5 * (ah if ah < bh else bh) and a0 - G <= b2 and b0 - G <= a2)):
-                    u = [min(a0, b0), min(a1, b1), max(a2, b2), max(a3, b3), a[4] + b[4]]
-                    if max(u[2] - u[0], u[3] - u[1]) < 12:
-                        a[:] = u; done = False; break
-            else: out.append(b)
-        boxes = sorted(out, key=lambda b: b[1])
-    return [(x0, y0, x1, y1) for x0, y0, x1, y1, n in boxes
+    return [(x0, y0, x1, y1) for x0, y0, x1, y1, n in letter_runs(boxes)
             if n >= 4 and 2.5 < max(x1 - x0, y1 - y0) < 12.5]      # (an exhaust fan's inner curve: just over 12)
 
 def nearest_anchor(anc, x, y, maxd=8):
@@ -491,25 +511,38 @@ def classify(img, region, examples, anc, search=2.0, wall_bias=('wall_light', 'c
     for key, qs in banks.items():
         B = np.stack([q.astype(np.float32).ravel() for _, q in qs], axis=1); B -= B.mean(axis=0)
         banks[key] = ([i for i, _ in qs], B / np.linalg.norm(B, axis=0))
-    def quick(ax, ay, kind):
-        """The pictures that might fit at a spot, and where in its window (quarter size: y0, y1, x0, x1)."""
-        out = {}
+    def quick():
+        """For each anchor: the pictures that might fit there, and where in its window (quarter size: y0, y1, x0, x1).
+        The anchors go together too, some at a time."""
+        out = [{} for _ in anc]; seen = {}
         for (kd, m, (h_, w_)), (ids, B) in banks.items():
-            if kd != kind: continue
-            x0 = int(round((ax - m - region[0]) * S)); y0 = int(round((ay - m - region[1]) * S)); n = int(round(2 * m * S))
-            if x0 < 0 or y0 < 0: continue
-            win = img[y0:y0 + n, x0:x0 + n]
-            if min(win.shape) < 16: continue
-            q = cv2.resize(win, (win.shape[1] // 4, win.shape[0] // 4), interpolation=cv2.INTER_AREA).astype(np.float32)
-            if q.shape[0] < h_ or q.shape[1] < w_: out.update((i, None) for i in ids); continue
-            V = np.lib.stride_tricks.sliding_window_view(q, (h_, w_)); ny, nx = V.shape[:2]
-            P = V.reshape(ny * nx, h_ * w_); P = P - P.mean(axis=1, keepdims=True)
-            d = np.sqrt(np.einsum('ij,ij->i', P, P)); on = np.nonzero(d > 0.5 * math.sqrt(h_ * w_))[0]     # (not blank paper)
-            if not len(on): continue
-            R = (P[on] / d[on][:, None]) @ B; top = R.max(axis=0)
-            for j in np.nonzero(top >= 0.27)[0].tolist():
-                w = on[R[:, j] >= top[j] - 0.12]; yy, xx = w // nx, w % nx
-                out[ids[j]] = (int(yy.min()), int(yy.max()), int(xx.min()), int(xx.max()))
+            groups = {}
+            for n_a, (kind, ax, ay) in enumerate(a[:3] for a in anc):
+                if kd != kind: continue
+                q = seen.get((n_a, m))
+                if q is None:
+                    x0 = int(round((ax - m - region[0]) * S)); y0 = int(round((ay - m - region[1]) * S)); n = int(round(2 * m * S))
+                    win = img[y0:y0 + n, x0:x0 + n] if x0 >= 0 and y0 >= 0 else img[:0]
+                    q = seen[(n_a, m)] = cv2.resize(win, (win.shape[1] // 4, win.shape[0] // 4), interpolation=cv2.INTER_AREA).astype(np.float32) \
+                        if min(win.shape) >= 16 else win
+                if min(q.shape) < 4: continue
+                if q.shape[0] < h_ or q.shape[1] < w_: out[n_a].update((i, None) for i in ids); continue
+                groups.setdefault(q.shape, []).append((n_a, q))
+            for (H, W), qs in groups.items():
+                ny, nx = H - h_ + 1, W - w_ + 1; step = max(1, 4_000_000 // (ny * nx * h_ * w_))
+                for s in range(0, len(qs), step):
+                    some = qs[s:s + step]; c = len(some)
+                    P = np.lib.stride_tricks.sliding_window_view(np.stack([q for _, q in some]), (h_, w_), axis=(1, 2)).reshape(c * ny * nx, h_ * w_)
+                    d = np.sqrt(np.maximum(np.einsum('ij,ij->i', P, P) - P.sum(axis=1) ** 2 / (h_ * w_), 0))
+                    on = d > 0.5 * math.sqrt(h_ * w_)                    # (not blank paper)
+                    R = (P @ B) * np.where(on, 1 / np.maximum(d, 1e-6), 0).astype(np.float32)[:, None]     # (B's columns add up to nothing: no need to take P's mean off)
+                    R = R.reshape(c, ny * nx, -1); top = R.max(axis=1)
+                    ci, ji = np.nonzero(top >= 0.27)
+                    if not len(ci): continue
+                    near = (R.transpose(0, 2, 1)[ci, ji] >= top[ci, ji][:, None] - 0.12).reshape(len(ci), ny, nx)
+                    rows, cols = near.any(axis=2), near.any(axis=1)
+                    box = np.stack([rows.argmax(1), ny - 1 - rows[:, ::-1].argmax(1), cols.argmax(1), nx - 1 - cols[:, ::-1].argmax(1)], axis=1).tolist()
+                    for u, j, b in zip(ci.tolist(), ji.tolist(), box): out[some[u][0]][ids[j]] = tuple(b)
         return out
     def part_of(win, t, box, f):
         """The part of a window a picture was seen in at the size before (f times smaller), and its corner."""
@@ -517,8 +550,8 @@ def classify(img, region, examples, anc, search=2.0, wall_bias=('wall_light', 'c
         w = win[a:f * box[1] + 2 * f + t.shape[0], b:f * box[3] + 2 * f + t.shape[1]]
         return (w, a, b) if w.shape[0] >= t.shape[0] and w.shape[1] >= t.shape[1] else (win, 0, 0)
     found = []; gang_slant = []
-    def match_at(ax, ay, kind):
-        best = None; per = {}; soft = None; slant = None; halves = {}; might = quick(ax, ay, kind)
+    def match_at(ax, ay, kind, might):
+        best = None; per = {}; soft = None; slant = None; halves = {}
         for i, (ex, k, t) in enumerate(T):
             if ex.kind != kind or (i in small and i not in might): continue
             m = TM[i]; th = TH[i]
@@ -569,7 +602,7 @@ def classify(img, region, examples, anc, search=2.0, wall_bias=('wall_light', 'c
     nt = cv2.getNumThreads(); cv2.setNumThreads(1)
     try:
         with ThreadPoolExecutor(max(1, min(16, os.cpu_count() or 1))) as pool:
-            for h, sl in pool.map(lambda a: match_at(a[1], a[2], a[0]), anc, chunksize=8):
+            for h, sl in pool.map(lambda a: match_at(a[0][1], a[0][2], a[0][0], a[1]), list(zip(anc, quick() if banks else [{}] * len(anc))), chunksize=8):
                 if h: found.append(h)
                 if sl: gang_slant.append(sl)
     finally:

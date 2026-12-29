@@ -821,7 +821,7 @@ class MainWindow(QMainWindow):
         self._update_seen = ''
         self._update_timer = QTimer(self); self._update_timer.timeout.connect(self.check_update); self._update_timer.start(5 * 60 * 1000)
         QTimer.singleShot(60 * 1000, self.check_update)
-        # the admin's computer tries the review's suggestions on finished plans, in the background (learning.py)
+        # the admin's computer tries the review's suggestions on exported plans, in the background (learning.py)
         self._learn_job = None
         self._learn_timer = QTimer(self); self._learn_timer.timeout.connect(self._learning_check); self._learn_timer.start(60 * 1000)
         self._learn_next = time.time() + 3 * 60
@@ -850,7 +850,7 @@ class MainWindow(QMainWindow):
         self._learn_job = None; self._learn_next = time.time() + 5 * 60
 
     def _record_finished(self):
-        """The plan was exported: its areas are this builder's finished plans now (what the check tries suggestions on)."""
+        """The plan was exported: what was fixed on it in the review is what the check tries suggestions on."""
         if not (self.plan and self.plan.builder): return
         from planclean import learning
         for it in self.plan.items:
@@ -2955,7 +2955,7 @@ class MainWindow(QMainWindow):
                 ex, (x, y) = self._teacher_at(x, y).example_at(x, y, cls); ex.learned = True
                 self._stamp(ex, x, y)
             except Exception: ex = None
-            # a fix is only a suggestion: it goes into the builder once the finished plans show it helps (learning.py)
+            # a fix is only a suggestion: it goes into the builder once other plans' fixes show it helps (learning.py)
             self._not_learned = ''
             if ex is not None and not self._worth_learning(ex): ex = None
         X, Y = self._to_drawing(x, y)
@@ -3471,7 +3471,7 @@ class MainWindow(QMainWindow):
             pass
 
     def _suggest(self, ex):
-        """A correction from the review, saved as a suggestion for the builder (tried on finished plans first)."""
+        """A correction from the review, saved as a suggestion for the builder (tried on exported plans first)."""
         try:
             from planclean import learning
             learning.suggest(self.settings.team_dir(), self.profile.name, ex, source=list(getattr(ex, 'where', []) or []))
@@ -3489,7 +3489,7 @@ class MainWindow(QMainWindow):
             found = sum(1 for h in classify(t.img, t.R, [ex], t.anchors) if h['cls'] == ex.cls)
             have = sum(1 for s in self.result.symbols if s.cls == ex.cls)
             # many more than were found: a label, a tick or a line learned as the symbol (Micha's rows of outlets).
-            # Not even suggested (the finished plans would turn it down, after a long check).
+            # Not even suggested (the check would turn it down, after a long check).
             if found > max(have * 1.5, have + 5): return False
             return True
         except Exception: return False

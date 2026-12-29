@@ -2,17 +2,20 @@
 
 A correction made in the review (a symbol's type changed, an unsure one marked Looks right, one placed by hand) used to
 go straight into the builder: every later clean used it, good or bad, and the builder drifted (a picture of an S's tail
-or an arrowhead learned as a switch found switches on every curve). Now a correction is only a suggestion. A
-plan exported as finished is kept, with what was on it, as the builder's record of right answers. In the background
-(on the admin's computer, the one that writes the builders), each suggestion is tried on those finished plans: the
-builder with it against the builder without it. It goes into the builder only when it gets 2 or more finished plans,
-from 2 or more people, more right and none less right. A builder keeps about 3 pictures of each symbol: past that, a
-suggestion takes the place of its weakest picture, and only if that does better.
+or an arrowhead learned as a switch found switches on every curve). Now a correction is only a suggestion.
+
+When a plan is exported, what people fixed on it in the review is kept as the builder's record of right answers: only
+the spots someone added, deleted, changed or marked Looks right. Everything else on it counts as not known, never as
+right (plans are often exported to be fixed in CAD; the office's drawings themselves are never read). In the background,
+on the admin's computer (the one that writes the builders), each suggestion is tried on those plans: the builder with it
+against the builder without it. It goes into the builder only when it gets fixed spots right on 2 or more sheets, from 2
+or more people, undoes none, and changes little that nobody looked at. A builder keeps about 3 pictures of each symbol:
+past that, a suggestion takes the place of its weakest picture.
 
 All of it lives in the team folder, under Learning/<builder>/:
-  suggest/<id>.json      a suggestion (the picture, who, when, the finished plans it has been tried on)
-  finished/<key>.pdf     the one page of a finished plan, and <key>.json: its box, how it was cleaned, what was on it
-  checked/<key>-<v>.json what the builder version <v> found on a finished plan (so it's cleaned once per version)
+  suggest/<id>.json      a suggestion (the picture, who, when, the plans it has been tried on)
+  finished/<key>.pdf     the one page of an exported plan, and <key>.json: its box, how it was cleaned, what was fixed
+  checked/<key>-<v>.json what the builder version <v> found on that plan (so it's cleaned once per version)
   ready/                 passed the check while LIVE is off: checked again, then kept, once it's on
   kept/, turned_down/    suggestions decided
   before/                the builder as it was before each one kept
@@ -28,7 +31,8 @@ LIVE = False          # False: collect and check, but change no builder (what wo
 PER_SYMBOL = 3        # about this many pictures of each symbol
 NEED_PLANS = 2        # a suggestion is kept when it helps on this many finished plans,
 NEED_PEOPLE = 2       # from this many people, and makes none worse
-NEAR = 4.0            # page points: a symbol found this close to one on the finished plan is that one
+NEAR = 4.0            # page points: a symbol found this close to a spot is the one there
+UNKNOWN = 3           # it may change this many spots nobody looked at (or as many as it fixes): more, and it waits
 PLAN_KINDS = ('Electrical plan', 'Option')
 
 
@@ -50,21 +54,40 @@ def _write_json(path, d):
 
 # ---------- what people do in the app
 def suggest(team_dir, builder, ex: SymbolExample, source=None):
-    """A correction from the review: kept as a suggestion until the finished plans say it helps."""
+    """A correction from the review: kept as a suggestion until the plans people fixed say it helps."""
     d = learning_dir(team_dir, builder)
     e = asdict(ex); e['learned'] = True
     _write_json(d / 'suggest' / f'{ex.id}.json', dict(example=e, who=who(), when=time.time(), source=source or [], tried={}))
     return ex.id
 
 
+def fixes(result):
+    """What a person fixed in the review: ('is', type, x, y) or ('not', type, x, y), page points. A spot nobody touched
+    isn't in it."""
+    left = {}
+    for s in result.symbols:
+        if getattr(s, 'src', None): left.setdefault((round(s.src[0], 2), round(s.src[1], 2)), []).append(s)
+    out = []
+    for cls, x, y, unsure in (result.stats or {}).get('found') or []:
+        here = left.get((round(x, 2), round(y, 2))) or []
+        s = next((q for q in here if q.cls == cls), here[0] if here else None)
+        if s is None: out.append(['not', cls, x, y]); continue
+        here.remove(s)
+        if s.cls == 'remove': out.append(['not', cls, x, y])
+        elif s.cls != cls: out.append(['not', cls, x, y]); out.append(['is', s.cls, x, y])
+        elif unsure and not s.review: out.append(['is', cls, x, y])
+    for ss in left.values():
+        out += [['is', s.cls, float(s.src[0]), float(s.src[1])] for s in ss if getattr(s, 'added', False) and s.cls != 'remove']
+    return out
+
+
 def record_finished(team_dir, builder, item, result, pdf_path=None):
-    """An area of a plan exported as finished: its page, its box, how it was cleaned and the symbols on it (where they
-    were drawn on the sheet). Exporting it again replaces it (the latest is the right answer)."""
+    """An area of an exported plan: its page, its box, how it was cleaned and what was fixed on it. Exporting it again
+    replaces it."""
     import pymupdf
     if item.kind != 'pdf' or item.area_type not in PLAN_KINDS: return None
     args = (result.stats or {}).get('clean_args')
-    if not args or args.get('mode') not in ('plan', 'blank?'): return None
-    syms = [(s.cls, float(s.src[0]), float(s.src[1])) for s in result.symbols if getattr(s, 'src', None) and s.cls != 'remove']
+    if not args or args.get('mode') not in ('plan', 'blank?') or 'found' not in result.stats: return None
     pdf_path = pdf_path or item.file
     key = hashlib.sha1(f'{Path(pdf_path).name}|{item.page}|{[round(v, 1) for v in item.region]}'.encode()).hexdigest()[:16]
     d = learning_dir(team_dir, builder) / 'finished'
@@ -73,21 +96,27 @@ def record_finished(team_dir, builder, item, result, pdf_path=None):
     sheet = hashlib.sha1(src[item.page].read_contents() or b'').hexdigest()[:16]
     one = pymupdf.open(); one.insert_pdf(src, from_page=item.page, to_page=item.page)
     tmp = d / f'{key}.pdf.tmp'; one.save(str(tmp), garbage=3, deflate=True); tmp.replace(d / f'{key}.pdf')
-    _write_json(d / f'{key}.json', dict(region=list(item.region), args=args, symbols=syms, who=who(), when=time.time(),
+    _write_json(d / f'{key}.json', dict(region=list(item.region), args=args, fixes=fixes(result), who=who(), when=time.time(),
                                         label=item.label, sheet=sheet))
     return key
 
 
 # ---------- the check
-def errors(found, truth, near=NEAR):
-    """How far a clean is from the finished plan: symbols it put where there were none, plus ones it missed
-    (or got the wrong type), matched closest first."""
-    pairs = sorted((math.hypot(a[1] - b[1], a[2] - b[2]), i, j) for i, a in enumerate(found) for j, b in enumerate(truth)
-                   if a[0] == b[0] and abs(a[1] - b[1]) <= near and abs(a[2] - b[2]) <= near)
-    ui, uj = set(), set()
-    for dd, i, j in pairs:
-        if dd <= near and i not in ui and j not in uj: ui.add(i); uj.add(j)
-    return (len(found) - len(ui)) + (len(truth) - len(uj))
+def _at(found, cls, x, y):
+    return any(f[0] == cls and math.hypot(f[1] - x, f[2] - y) <= NEAR for f in found)
+
+
+def wrong(found, fixed):
+    """How much a clean gets wrong at the spots people fixed: what isn't there, what shouldn't be, and another type
+    found right on a symbol (close: a switch beside it is its own)."""
+    n = sum(_at(found, c, x, y) != (k == 'is') for k, c, x, y in fixed)
+    return n + sum(any(f[0] != c and math.hypot(f[1] - x, f[2] - y) <= 1.5 for f in found) for k, c, x, y in fixed if k == 'is')
+
+
+def unknown_changes(before, after, fixed):
+    """Symbols that came or went where nobody looked: they may be right or wrong."""
+    diff = [f for f in before if not _at(after, *f[:3])] + [f for f in after if not _at(before, *f[:3])]
+    return sum(not any(math.hypot(f[1] - x, f[2] - y) <= NEAR for _, _, x, y in fixed) for f in diff)
 
 
 def version(profile):
@@ -97,7 +126,7 @@ def version(profile):
 
 
 def clean_finished(rec_dir, key, profile):
-    """Clean a finished plan's area again with this builder, as the app cleaned it: the symbols found."""
+    """Clean an exported plan's area again with this builder, as the app cleaned it: the symbols found."""
     import queue
     from .jobs import _clean_pdf_worker
     rec = json.loads((rec_dir / f'{key}.json').read_text())
@@ -128,7 +157,7 @@ def finished(d):
     for f in (d / 'finished').glob('*.json'):
         try:
             r = json.loads(f.read_text())
-            if (d / 'finished' / f'{f.stem}.pdf').exists(): out[f.stem] = r
+            if 'fixes' in r and (d / 'finished' / f'{f.stem}.pdf').exists(): out[f.stem] = r
         except Exception: pass
     return out
 
@@ -152,7 +181,7 @@ def with_suggestion(profile, ex: SymbolExample):
 
 
 def check(team_dir, profile, builder, save_profile, log=lambda m: None, stop=lambda: False, people=NEED_PEOPLE):
-    """Try each suggestion for one builder on its finished plans. save_profile(old, new) writes the builder (with a
+    """Try each suggestion for one builder on its exported plans. save_profile(old, new) writes the builder (with a
     copy of the old one kept) and returns it as it is now. Returns what it decided: [(id, 'kept' | 'ready' | 'turned down' | 'waiting')]."""
     d = learning_dir(team_dir, builder)
     recs = finished(d)
@@ -175,14 +204,14 @@ def check(team_dir, profile, builder, save_profile, log=lambda m: None, stop=lam
             if key in tried and tried[key].get('v') == base_v and tried[key].get('when') == rec.get('when'):
                 r = tried[key]
             else:
-                truth = [tuple(t) for t in rec['symbols']]
                 try:
-                    a = errors(_found(d, key, profile, base_v), truth)
-                    b = errors(_found(d, key, new, new_v), truth)
+                    fa, fb = _found(d, key, profile, base_v), _found(d, key, new, new_v)
+                    a, b = wrong(fa, rec['fixes']), wrong(fb, rec['fixes']); u = unknown_changes(fa, fb, rec['fixes'])
                 except Exception as e:
                     log(f'could not check {key}: {e}'); unsure = True; continue
-                r = tried[key] = dict(v=base_v, when=rec.get('when'), before=a, after=b)
+                r = tried[key] = dict(v=base_v, when=rec.get('when'), before=a, after=b, unknown=u)
                 s['tried'] = tried; _write_json(f, s)
+            if r.get('unknown', 0) > max(UNKNOWN, r['before'] - r['after']): unsure = True
             if r['after'] > r['before']: worse.append(key)
             elif r['after'] < r['before']: better.append((rec.get('sheet') or key, rec.get('who', '')))
             if worse: break

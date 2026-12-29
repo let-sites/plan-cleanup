@@ -132,6 +132,8 @@ def _clean_pdf_worker(pdf_path, page_index, region, profile, q, mode='auto'):
             res.stats['sheet_map'] = (Minv.a, Minv.b, Minv.c, Minv.d, Minv.e, Minv.f, region[0], region[1], profile.inches_per_pt)
         res.to_page = None                      # functions can't cross processes
         res.stats['clean_args'] = dict(args, mode=mode)
+        # what the app itself found, so what a person fixed in the review can be told from what nobody looked at
+        res.stats['found'] = [(s.cls, *map(float, s.src[:2]), bool(s.review)) for s in res.symbols if getattr(s, 'src', None)]
         q.put(('done', res))
     except Exception:
         q.put(('failed', traceback.format_exc()))

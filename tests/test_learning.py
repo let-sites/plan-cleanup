@@ -53,7 +53,7 @@ def finish(dwg, change=lambda msp, doc: None):
 
 def setup(monkeypatch, people=('ann', 'bob'), same_sheet=False):
     monkeypatch.setattr(learning, 'LIVE', True)
-    tmp = Path(tempfile.mkdtemp()); monkeypatch.setattr(learning, 'config_dir', lambda: tmp); monkeypatch.setattr(learning, 'synced_folders', lambda t=None: []); team = tmp / 'team'; (team / 'Builders').mkdir(parents=True)
+    tmp = Path(tempfile.mkdtemp()); monkeypatch.setattr(learning, 'config_dir', lambda: tmp); team = tmp / 'team'; (team / 'Builders').mkdir(parents=True)
     pdfs = [sheet(tmp / f'{i}.pdf', 250 if same_sheet else 250 + 40 * i) for i in range(2)]
     page = pymupdf.open(pdfs[0])[0]; full = Profile(name='Acme')
     for k in pens_in([p for p in page.get_drawings() if in_region(p, BOX)]): full.pen_roles[k] = 'wall' if k.startswith('0.96') else 'electrical'
@@ -109,7 +109,7 @@ def test_what_was_taught_meanwhile_stays(monkeypatch):
     assert learning.run(str(team), str(pf.parent))[0][2] == 'kept' and types(pf) == ['ceiling_light', 'outlet', 'switch']
 
 def test_the_finished_drawing_is_the_answer(monkeypatch):
-    tmp = Path(tempfile.mkdtemp()); team = tmp / 'team'; team.mkdir(); monkeypatch.setattr(learning, 'config_dir', lambda: tmp); monkeypatch.setattr(learning, 'synced_folders', lambda t=None: [])
+    tmp = Path(tempfile.mkdtemp()); team = tmp / 'team'; team.mkdir(); monkeypatch.setattr(learning, 'config_dir', lambda: tmp)
     pdf = sheet(tmp / 'a.pdf', 300); page = pymupdf.open(pdf)[0]; full = Profile(name='Acme')
     for k in pens_in([p for p in page.get_drawings() if in_region(p, BOX)]): full.pen_roles[k] = 'wall' if k.startswith('0.96') else 'electrical'
     t = Teacher(page, BOX, full); full.symbols = [t.example_at(109, 200, 'outlet')[0], t.example_at(300, 300, 'ceiling_light')[0]]
@@ -137,26 +137,3 @@ def test_the_finished_drawing_is_the_answer(monkeypatch):
     assert learning.read_back(str(team), BLOCKS, now=now) == 0                                       # read once
     now = finish(dwg, lambda msp, doc: [msp.delete_entity(e) for e in list(msp.query('INSERT')) if e.has_xdata(dxfout.TAG_APP)])
     was = rec()['final']; learning.read_back(str(team), BLOCKS, now=now); assert rec()['final'] == was   # gone or exploded: says nothing
-
-def test_a_drawing_filed_in_onedrive_is_found(monkeypatch):
-    import shutil
-    tmp = Path(tempfile.mkdtemp()); team = tmp / 'team'; team.mkdir(); monkeypatch.setattr(learning, 'config_dir', lambda: tmp)
-    pdf = sheet(tmp / 'a.pdf', 300); page = pymupdf.open(pdf)[0]; full = Profile(name='Acme')
-    for k in pens_in([p for p in page.get_drawings() if in_region(p, BOX)]): full.pen_roles[k] = 'wall' if k.startswith('0.96') else 'electrical'
-    t = Teacher(page, BOX, full); full.symbols = [t.example_at(109, 200, 'outlet')[0], t.example_at(300, 300, 'ceiling_light')[0]]
-    res = clean(pdf, full); dwg, key = export(tmp, team, 'LET Oak', pdf, res, monkeypatch, 'ann')
-    job = tmp / 'OneDrive - LET' / 'Jobs' / 'Oak'; job.mkdir(parents=True); roots = [tmp / 'OneDrive - LET']
-    rec = lambda: json.loads((team / 'Learning/Acme/finished' / f'{key}.json').read_text())
-    back = lambda now: learning.read_back(str(team), BLOCKS, log=print, now=now, roots=roots)
-    # another plan with a longer name beside it; and this one, moved there and renamed a little
-    ezdxf.new('R2018').saveas(job / 'LET Oak Ridge.dxf')
-    here = job / 'LET Oak - final.dxf'; shutil.move(dwg, here)
-    now = os.stat(here).st_mtime + 86400
-    assert back(now) == 0 and 'final' not in rec()                      # only moved so far
-    def off(msp, doc): msp.delete_entity([e for e in msp.query('INSERT') if e.has_xdata(dxfout.TAG_APP)][0])
-    was = here.read_bytes(); now = finish(here, off) + 86400
-    later = now + 100; os.utime(job / 'LET Oak Ridge.dxf', (now - 80000, now - 80000))     # saved later than ours
-    before = here.read_bytes()
-    assert back(now) == 1 and len(rec()['final']) == 3 and here.read_bytes() == before      # found, right one, not changed
-    assert back(later) == 0
-    now = finish(here, off) + 86400 * 3; assert back(now) == 1 and len(rec()['final']) == 2      # changed again: read again

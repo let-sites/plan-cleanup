@@ -605,6 +605,10 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
                 k = int(sc[1] > sc[0])
                 best = (sc[k], pairs[k]) if sc[k] >= 0.55 and sc[k] >= sc[1 - k] + 0.1 else None
                 if best:
+                    # (an S beside it found already: this box is where the two overlap, not two more S's)
+                    if any(g is not h and g['cls'] in ('switch', 'dimmer') and on.get(id(g)) is not None and q[0] - 1 <= g['x'] <= q[2] + 1
+                           and q[1] - 1 <= g['y'] <= q[3] + 1 for g in hits for q in best[1]):
+                        on[id(h)] = None; break
                     for q in best[1]:
                         n = dict(h, x=(q[0] + q[2]) / 2, y=(q[1] + q[3]) / 2, score=best[0]); hits.append(n); on[id(n)] = q
                     on[id(h)] = None
@@ -2279,6 +2283,14 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
     # 6. symbols in drawing units, facing into the room
     s_boxes = detect.stroke_glyph_boxes(symbolish, tiny) if tiny else []
     s_runs = detect.stroke_runs(symbolish, tiny) if tiny else []
+    # one outlet found twice by two passes, a little apart (closer than its box's half): the better one
+    OUT_ = ('outlet', 'switched_outlet', 'outlet_240', 'ceiling_outlet', 'floor_outlet')
+    for i, h in enumerate(hits):
+        if i in hidden or h['cls'] not in OUT_: continue
+        if any(j != i and j not in hidden and g['cls'] in OUT_ and (g['score'], -j) > (h['score'], -i)
+               and math.hypot(g['x'] - h['x'], g['y'] - h['y']) < 0.9 * max(h.get('hw', 4), g.get('hw', 4))
+               for j, g in enumerate(hits)):
+            hidden.add(i)
     for hi, h in enumerate(hits):
         if hi in hidden or h.get('as_drawn'): continue
         X, Y = tx(h['x'], h['y'])

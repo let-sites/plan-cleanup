@@ -399,11 +399,33 @@ def ring_symbols(img, region, examples, rings, hits, classes):
             add.append(dict(cls=best[5], score=best[0], x=x, y=y, hw=best[3], hh=best[4], scores={best[5]: round(best[0], 3)}))
     return add
 
+def look_alike(exs, floor=0.5):
+    """The pictures of one type that look like one taught for it. A picture saved from the review is often a poor
+    cut (the tail of an S, an arrowhead, the 3 beside it) that a loose look matches to any curve; where the type has
+    taught pictures, a saved one counts only if its middle is found in one of them."""
+    taught = [e.image() for e in exs if not e.learned]
+    if not taught: return exs
+    out = []
+    for e in exs:
+        if not e.learned: out.append(e); continue
+        k = _alike.get(e.id)
+        if k is None:
+            t = e.image(); h, w = t.shape; c = t[h // 8:h - h // 8, w // 8:w - w // 8]
+            k = 0.0
+            for u in taught:
+                if u.shape[0] < c.shape[0] or u.shape[1] < c.shape[1]: continue
+                if float(c.std()) < 1.0 or float(u.std()) < 1.0: continue
+                k = max(k, cv2.minMaxLoc(cv2.matchTemplate(u, c, cv2.TM_CCOEFF_NORMED))[1])
+            _alike[e.id] = k
+        if k >= floor: out.append(e)
+    return out
+_alike = {}
+
 def wired_letters(img, region, examples, anc, hits, paths, floor=0.44):
     """A switch's S crossed by a wire or a label matches less well. One that a wire runs right up to (a solid wire's
     loose end at the letter) is a switch when it still looks like one."""
     from collections import Counter
-    sw = [e for e in examples if e.cls == 'switch']
+    sw = look_alike([e for e in examples if e.cls == 'switch'])
     if not sw: return []
     ends = Counter()
     for p in paths:
@@ -418,7 +440,7 @@ def wired_letters(img, region, examples, anc, hits, paths, floor=0.44):
     for k, x, y in anc:
         if k != 'glyph' or any(math.hypot(h['x'] - x, h['y'] - y) < 6 for h in hits + add): continue
         if not (np.hypot(F[:, 0] - x, F[:, 1] - y) <= 6.5).any(): continue
-        m = score_at(img, region, examples, "switch", x, y, search=2.5)
+        m = score_at(img, region, sw, "switch", x, y, search=2.5)
         if m and m[0] >= floor:
             add.append(dict(cls='switch', score=m[0], x=m[1], y=m[2], hw=m[3], hh=m[4], scores={'switch': round(m[0], 3)}))
     return add

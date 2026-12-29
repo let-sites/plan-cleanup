@@ -30,6 +30,7 @@ def clean(pdf, prof):
     return v
 
 def setup(monkeypatch, people=('ann', 'bob'), same_sheet=False):
+    monkeypatch.setattr(learning, 'LIVE', True)
     tmp = Path(tempfile.mkdtemp()); team = tmp / 'team'; (team / 'Builders').mkdir(parents=True)
     pdfs = [sheet(tmp / f'{i}.pdf', 250 if same_sheet else 250 + 40 * i) for i in range(2)]
     page = pymupdf.open(pdfs[0])[0]; full = Profile(name='Acme')
@@ -54,6 +55,13 @@ def test_kept_when_it_helps(monkeypatch):
     assert [x[2] for x in r] == ['kept'] and types(pf) == ['ceiling_light', 'outlet'] and told == ['Acme']
     assert [f.name for f in pf.parent.glob('*')] == ['Acme.json']                 # no copy that looks like a builder
     assert len(list((team / 'Learning' / 'Acme' / 'before').glob('*.json'))) == 1
+
+def test_collecting_changes_no_builder(monkeypatch):
+    team, pf, out, lit = setup(monkeypatch); monkeypatch.setattr(learning, 'LIVE', False)
+    learning.suggest(str(team), 'Acme', lit); was = pf.read_bytes()
+    assert learning.run(str(team), str(pf.parent))[0][2] == 'ready' and pf.read_bytes() == was
+    monkeypatch.setattr(learning, 'LIVE', True)                                   # turned on later: kept then
+    assert learning.run(str(team), str(pf.parent))[0][2] == 'kept' and types(pf) == ['ceiling_light', 'outlet']
 
 def test_turned_down_when_it_hurts(monkeypatch):
     team, pf, out, lit = setup(monkeypatch)

@@ -13,6 +13,7 @@ All of it lives in the team folder, under Learning/<builder>/:
   suggest/<id>.json      a suggestion (the picture, who, when, the finished plans it has been tried on)
   finished/<key>.pdf     the one page of a finished plan, and <key>.json: its box, how it was cleaned, what was on it
   checked/<key>-<v>.json what the builder version <v> found on a finished plan (so it's cleaned once per version)
+  ready/                 passed the check while LIVE is off: checked again, then kept, once it's on
   kept/, turned_down/    suggestions decided
   before/                the builder as it was before each one kept
 """
@@ -23,6 +24,7 @@ from pathlib import Path
 
 from .profile import Profile, SymbolExample, safe_name, config_dir
 
+LIVE = False          # False: collect and check, but change no builder (what would be kept waits in ready/)
 PER_SYMBOL = 3        # about this many pictures of each symbol
 NEED_PLANS = 2        # a suggestion is kept when it helps on this many finished plans,
 NEED_PEOPLE = 2       # from this many people, and makes none worse
@@ -38,7 +40,7 @@ def who():
 def learning_dir(team_dir, builder):
     base = Path(team_dir) if team_dir else config_dir()
     d = base / 'Learning' / safe_name(builder)
-    for sub in ('suggest', 'finished', 'checked', 'kept', 'turned_down', 'before'): (d / sub).mkdir(parents=True, exist_ok=True)
+    for sub in ('suggest', 'finished', 'checked', 'ready', 'kept', 'turned_down', 'before'): (d / sub).mkdir(parents=True, exist_ok=True)
     return d
 
 
@@ -151,10 +153,12 @@ def with_suggestion(profile, ex: SymbolExample):
 
 def check(team_dir, profile, builder, save_profile, log=lambda m: None, stop=lambda: False, people=NEED_PEOPLE):
     """Try each suggestion for one builder on its finished plans. save_profile(old, new) writes the builder (with a
-    copy of the old one kept) and returns it as it is now. Returns what it decided: [(id, 'kept' | 'turned down' | 'waiting')]."""
+    copy of the old one kept) and returns it as it is now. Returns what it decided: [(id, 'kept' | 'ready' | 'turned down' | 'waiting')]."""
     d = learning_dir(team_dir, builder)
     recs = finished(d)
     out = []
+    if LIVE:
+        for f in (d / 'ready').glob('*.json'): f.replace(d / 'suggest' / f.name)
     for f in sorted((d / 'suggest').glob('*.json'), key=lambda f: f.stat().st_mtime):
         if stop(): break
         try: s = json.loads(f.read_text())
@@ -186,6 +190,8 @@ def check(team_dir, profile, builder, save_profile, log=lambda m: None, stop=lam
         if worse:
             f.replace(d / 'turned_down' / f.name); out.append((ex.id, 'turned down')); log(f'{ex.cls} {ex.id}: worse on {worse[0]}')
         elif not unsure and len({b[0] for b in better}) >= NEED_PLANS and len({b[1] for b in better}) >= people:
+            if not LIVE:
+                f.replace(d / 'ready' / f.name); out.append((ex.id, 'ready')); log(f'{ex.cls} {ex.id}: would be kept'); continue
             profile = save_profile(profile, new)
             f.replace(d / 'kept' / f.name); out.append((ex.id, 'kept')); log(f'{ex.cls} {ex.id}: kept ({len(better)} plans better)')
         else:
@@ -202,7 +208,7 @@ def run(team_dir, profiles_dir, log=print, stop=lambda: False, changed=lambda na
     for bd in sorted(root.iterdir()):
         if stop(): break
         pf = Path(profiles_dir) / f'{bd.name}.json'
-        if not bd.is_dir() or not pf.exists() or not any((bd / 'suggest').glob('*.json')): continue
+        if not bd.is_dir() or not pf.exists() or not any(f for sub in (('suggest', 'ready') if LIVE else ('suggest',)) for f in (bd / sub).glob('*.json')): continue
         profile = Profile.load(pf)
         def save(old, new, pf=pf, bd=bd):
             """Only the pictures it swapped: whatever was taught meanwhile stays."""

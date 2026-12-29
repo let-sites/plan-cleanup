@@ -12,6 +12,8 @@ LAYERS = [('BASE-WALLS', 7), ('BASE-DOORS-WINDOWS', 8), ('BASE-CABINETS', 8), ('
 ROLE_LAYER = {'wall': 'BASE-WALLS', 'opening': 'BASE-DOORS-WINDOWS', 'casework': 'BASE-CABINETS',
               'misc': 'BASE-MISC', 'wiring': 'ELEC-WIRING'}
 
+TAG_APP = 'PLANCLEANUP'       # the app's name on the tag its blocks carry
+
 def load_library(path):
     from ezdxf import recover
     doc, _ = recover.readfile(path)
@@ -171,6 +173,9 @@ def write_dxf(res: Result, path, library_doc, block_for, text_room=3.0, text_not
             missing.add(name or s.cls); name = 'UNMAPPED'
         x, y, rot = placement(s, out.blocks.get(name))
         ref = msp.add_blockref(name, (x, y), dxfattribs={'layer': symbol_layer, 'rotation': rot})
+        if getattr(s, 'tag', ''):        # nothing to see in CAD: which symbol it is, and where it was put
+            if TAG_APP not in out.appids: out.appids.add(TAG_APP)
+            ref.set_xdata(TAG_APP, [(1000, f'{s.tag}|{x:.3f}|{y:.3f}|{s.x:.3f}|{s.y:.3f}')])
         try:
             if any(e.dxftype() == 'ATTDEF' for e in out.blocks.get(name)): ref.add_auto_attribs({})   # e.g. the 4" on a can
         except Exception: pass

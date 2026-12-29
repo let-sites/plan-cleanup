@@ -19,6 +19,7 @@ class Sym:
     user_turn: int = 0       # quarter turns a person gave it in the review, clockwise degrees (what the builder learns from)
     fix: int = 0             # the turn the builder's learned correction already gave it, clockwise degrees
     turn: float = 0.0        # extra turn a person gave it in the review, degrees (symbols that don't sit on a wall)
+    tag: str = ""            # which symbol of which area it is, kept on its block in the DWG (learning.py reads it back)
     shape: str = ""          # the type its drawing matched, before a note or a wall changed it ('' = same / unknown)
 
 @dataclass

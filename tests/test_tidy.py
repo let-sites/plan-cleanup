@@ -40,3 +40,38 @@ def test_an_i_is_read_with_its_word():
     i, far, tall = box(84, 0, 84.9, 8), box(120, 0, 120.9, 8), box(-3, -20, -2.1, 40)
     got = drawn_letters(word + [i, far, tall])
     assert any(p is i for p in got) and not any(p is far or p is tall for p in got)
+
+def test_letter_runs_joins_the_same_runs_as_trying_every_pair():
+    """The quick way against the plain one: each run with the first of the 40 before it that it goes with."""
+    import numpy as np
+    from planclean.detect import letter_runs
+    G = 4.0
+    def one(a, b):
+        w = lambda q: q[2] - q[0]; h = lambda q: q[3] - q[1]
+        if max(w(a), h(a)) >= 7.5 and max(w(b), h(b)) >= 7.5: return None
+        ov, oh = min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
+        if not ((ov >= 0.5 * min(w(a), w(b)) and a[1] - G <= b[3] and b[1] - G <= a[3]) or
+                (oh >= 0.5 * min(h(a), h(b)) and a[0] - G <= b[2] and b[0] - G <= a[2])): return None
+        u = [min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]), a[4] + b[4]]
+        return u if max(w(u), h(u)) < 12 else None
+    def plain(boxes):
+        boxes = sorted(boxes, key=lambda b: b[1]); done = False
+        while not done:
+            done = True; out = []
+            for b in boxes:
+                for a in out[-40:]:
+                    u = one(a, b)
+                    if u: a[:] = u; done = False; break
+                else: out.append(b)
+            boxes = sorted(out, key=lambda b: b[1])
+        return boxes
+    rng = np.random.default_rng(5)
+    for n, wide, tall in ((400, 150, 80), (1500, 400, 60), (900, 900, 30), (300, 40, 40), (1, 5, 5), (0, 5, 5)):
+        xy = rng.uniform(0, (wide, tall), (n, 2)); wh = rng.exponential(1.5, (n, 2))
+        B = [[x, y, x + w, y + h, int(k)] for (x, y), (w, h), k in zip(xy.tolist(), wh.tolist(), rng.integers(1, 9, n))]
+        assert letter_runs([b[:] for b in B]) == plain([b[:] for b in B])
+
+def test_stroke_groups():
+    from planclean.hatch import speck_groups
+    s = [line((0, 0), (1, 0)), line((9, 9), (9.5, 9)), line((1.5, 0.3), (2, 1)), line((2, 1.7), (3, 3)), line((30, 1), (31, 1)), line((9.9, 9.6), (11, 11))]
+    assert speck_groups(s) == [[0, 2, 3], [1, 5], [4]] and speck_groups([]) == []

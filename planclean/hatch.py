@@ -33,29 +33,49 @@ def light_fill(p):
     return p['type'] in ('f', 'fs') and f is not None and all(0.5 < c < 0.95 for c in f[:3])
 
 
+def pairs_within(X, reach):
+    """Every pair of points no more than reach apart, across and down: two lists of their numbers."""
+    import numpy as np
+    none = np.zeros(0, np.int64); n = len(X)
+    if n < 2: return none, none
+    # sorted into squares that wide: each square against itself and four of those round it, so every pair comes up once
+    C = np.floor(X / reach).astype(np.int64); C -= C.min(axis=0) - 1
+    wide = int(C[:, 1].max()) + 3; key = C[:, 0] * wide + C[:, 1]
+    order = np.argsort(key, kind='stable'); ks = key[order]; X = X[order]; at = np.arange(n)
+    A, B = [], []
+    def look(lo, hi):
+        for step in range(int((hi - lo).max())):
+            i = at[lo + step < hi]; j = lo[i] + step
+            ok = (np.abs(X[i] - X[j]) <= reach).all(axis=1); A.append(order[i[ok]]); B.append(order[j[ok]])
+    look(at + 1, np.searchsorted(ks, ks, side='right'))
+    for off in (1, wide - 1, wide, wide + 1): look(np.searchsorted(ks, ks + off), np.searchsorted(ks, ks + off, side='right'))
+    return np.concatenate(A or [none]), np.concatenate(B or [none])
+
+
 def speck_groups(specks, tol=0.8):
     """The tiny strokes joined end to end (within tol: a letter's strokes don't quite meet), as lists of indexes
     into specks."""
-    par = list(range(len(specks)))
-    def top(i):
-        while par[i] != i: par[i] = par[par[i]]; i = par[i]
-        return i
-    cell = defaultdict(list)
-    pts = []
+    import numpy as np
+    n = len(specks)
+    if not n: return []
+    P = np.empty((2 * n, 2))
     for i, p in enumerate(specks):
-        for q in p['items'][0][1:3]:
-            pts.append((q.x, q.y, i)); cell[(int(q.x // tol), int(q.y // tol))].append(len(pts) - 1)
-    for n, (x, y, i) in enumerate(pts):
-        cx, cy = int(x // tol), int(y // tol)
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
-                for m in cell.get((cx + dx, cy + dy), ()):
-                    if m <= n: continue
-                    X, Y, j = pts[m]
-                    if j != i and (X - x) ** 2 + (Y - y) ** 2 <= tol * tol: par[top(j)] = top(i)
-    groups = defaultdict(list)
-    for i in range(len(specks)): groups[top(i)].append(i)
-    return list(groups.values())
+        _, a, b = p['items'][0][:3]; P[2 * i] = a.x, a.y; P[2 * i + 1] = b.x, b.y
+    A, B = pairs_within(P, tol); d = P[A] - P[B]
+    ok = (d[:, 0] ** 2 + d[:, 1] ** 2 <= tol * tol) & (A // 2 != B // 2); A, B = A[ok] // 2, B[ok] // 2
+    # joined up: each takes the lowest number next to it until nothing changes
+    top = np.arange(n)
+    while len(A):
+        a, b = top[A], top[B]; lo, hi = np.minimum(a, b), np.maximum(a, b); m = lo != hi
+        if not m.any(): break
+        np.minimum.at(top, hi[m], lo[m]); A, B = A[m], B[m]
+        while True:
+            t2 = top[top]
+            if (t2 == top).all(): break
+            top = t2
+    order = np.argsort(top, kind='stable'); cut = np.flatnonzero(np.diff(top[order])) + 1
+    ol = order.tolist(); cut = [0] + cut.tolist() + [n]
+    return [ol[i:j] for i, j in zip(cut, cut[1:])]
 
 
 def strokes(specks, g):
@@ -117,10 +137,10 @@ def drawn_in_strokes(paths, near=4.0, sure=False):
     return out
 
 
-def sort_out(pl, sure=False):
+def sort_out(pl, sure=False, drawn=None):
     """(gone, walls, poche): ids of paths to leave off (the dot hatch, the grey fills, the layer lines inside a wall) and
     of lines that are wall faces (along a grey wall fill's edge), and the grey wall fills (kept as the walls' grey).
-    Only on a sheet drawn that way."""
+    Only on a sheet drawn that way. drawn: drawn_in_strokes(pl), where it's known already."""
     gone, walls = set(), set()
     # the dot hatch: thousands of specks, touching none of the drawing's other lines
     specks = [p for p in pl if p['type'] == 's' and len(p['items']) == 1 and p['items'][0][0] == 'l'
@@ -134,7 +154,7 @@ def sort_out(pl, sure=False):
             if not it or it[0][0] not in ('l', 'c') or it[-1][0] not in ('l', 'c'): continue
             for q in (it[0][1], it[-1][-1]): ends[(round(q.x * 2), round(q.y * 2))] += 1
         key = lambda q: (round(q.x * 2), round(q.y * 2))
-        drawn = drawn_in_strokes(pl, sure=sure)
+        if drawn is None: drawn = drawn_in_strokes(pl, sure=sure)
         if drawn:
             for g in speck_groups(specks):
                 if id(specks[g[0]]) in drawn: continue

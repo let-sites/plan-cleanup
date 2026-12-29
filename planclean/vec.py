@@ -269,7 +269,13 @@ def working_page(path, index, f=1.0):
     W, H = p.rect.width * f, p.rect.height * f
     if rot: p.set_rotation(0)
     out = pymupdf.open(); n = out.new_page(width=W, height=H)
-    n.show_pdf_page(n.rect, src, index, rotate=-rot)
+    # (this copy is never saved: squeezing its drawing small, seconds on a big sheet, is left out)
+    squeeze = getattr(pymupdf, 'JM_compress_buffer', None)
+    try:
+        if squeeze: pymupdf.JM_compress_buffer = lambda b: pymupdf.mupdf.FzBuffer()
+        n.show_pdf_page(n.rect, src, index, rotate=-rot)
+    finally:
+        if squeeze: pymupdf.JM_compress_buffer = squeeze
     return WorkingPage(n, f), M, (src, out)
 
 

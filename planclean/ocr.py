@@ -80,6 +80,11 @@ def _read_image(im, wanted=lambda box: True):
     """Read a grey picture: [(box, text, score)]. Only the boxes wanted are read (finding them is one step, reading
     each the other)."""
     e = engine(); H, W = im.shape
+    try: import rapidocr_onnxruntime.utils as u; ours = hasattr(u, 'reduce_max_side') and hasattr(e, 'text_rec')
+    except ImportError: ours = False
+    if not ours:               # another version of the reader (a computer not on requirements.txt): its own way, slower
+        res, _ = e(cv2.cvtColor(im, cv2.COLOR_GRAY2BGR), use_cls=False)
+        return [(np.array(b, np.float32), t, float(s)) for b, t, s in (res or []) if wanted(np.array(b, np.float32))]
     im, found, rh, rw, top = _find_text(e, im)
     if not len(found): return []
     b = np.array(found, np.float32); b[:, :, 1] -= top; b[:, :, 0] *= rw; b[:, :, 1] *= rh

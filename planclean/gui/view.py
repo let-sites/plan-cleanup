@@ -20,6 +20,7 @@ class SheetView(QGraphicsView):
     arrowKey = Signal(int, bool)
     noteSelected = Signal(object)            # a plain click on a note: select it (drag to move)
     noteEdit = Signal(object)                # a double-click on a note: edit it
+    gripMoved = Signal(object, QPointF, bool)   # a selected wire's round handle dragged: where to; bool: let go there
     symbolMoved = Signal(object, QPointF)    # a symbol dragged in the review: how far, in view units
     exampleSized = Signal(str, float, float) # a taught symbol's box edge dragged: new half width and height, in view units
     itemPicked = Signal(object)
@@ -244,6 +245,7 @@ class SheetView(QGraphicsView):
             self.clicked.emit(p); return
         if self.mode == 'review' and e.button() == Qt.LeftButton:
             obj = self._obj_at(e.position().toPoint())
+            if hasattr(obj, 'grip'): self._gdrag = [obj, e.position(), False]; self.viewport().setCursor(Qt.ClosedHandCursor); return
             if obj is not None:
                 if hasattr(obj, 'cls'): self._sdrag = [obj, p, None]          # a symbol: may be dragged somewhere else
                 elif hasattr(obj, 'lines'): self._sdrag = [obj, p, None]; return   # a note: picked (to edit) on release, unless it's dragged
@@ -301,6 +303,10 @@ class SheetView(QGraphicsView):
             self.verticalScrollBar().setValue(int(self.verticalScrollBar().value() - d.y())); return
         if self._band is not None:
             self._band.setRect(QRectF(self._start, self.mapToScene(e.position().toPoint())).normalized()); return
+        if getattr(self, '_gdrag', None) is not None:
+            g = self._gdrag
+            if g[2] or (e.position() - g[1]).manhattanLength() >= 4: g[2] = True; self.gripMoved.emit(g[0], self.mapToScene(e.position().toPoint()), False)
+            return
         if getattr(self, '_sdrag', None) is not None:
             obj, start, items = self._sdrag; p = self.mapToScene(e.position().toPoint())
             if items is None:
@@ -325,6 +331,10 @@ class SheetView(QGraphicsView):
         super().mouseMoveEvent(e)
 
     def mouseReleaseEvent(self, e):
+        if getattr(self, '_gdrag', None) is not None:
+            g = self._gdrag; self._gdrag = None; self.set_mode(self.mode)
+            if g[2]: self.gripMoved.emit(g[0], self.mapToScene(e.position().toPoint()), True)
+            return
         if getattr(self, '_sdrag', None) is not None:
             obj, start, items = self._sdrag; self._sdrag = None; self.set_mode(self.mode)
             if items is not None: self.symbolMoved.emit(obj, self.mapToScene(e.position().toPoint()) - start)

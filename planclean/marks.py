@@ -24,26 +24,28 @@ def _smooth_runs(pl, thin, R, E, cand, role, n_min=4, tol=0.3, turn=0.35):
     grid = {}                    # the pieces' ends by 1-unit cell (tol is under one cell)
     for j in seg:
         for x, y in (E[j, :2], E[j, 2:]): grid.setdefault((math.floor(x), math.floor(y)), []).append((j, x, y))
-    def nbrs(j, q):
+    met = {}
+    def nbrs(j, side):
+        if (j, side) in met: return met[j, side]
+        q = (float(E[j, 2 * side]), float(E[j, 2 * side + 1]))
         cx, cy = math.floor(q[0]), math.floor(q[1]); out = set()
         for i in (-1, 0, 1):
             for m in (-1, 0, 1):
                 for k, x, y in grid.get((cx + i, cy + m), ()):
                     if k != j and math.hypot(x - q[0], y - q[1]) <= tol: out.add(k)
-        return sorted(out)
-    def direc(j):
-        e = E[j]; v = np.array([e[2] - e[0], e[3] - e[1]]); n = np.hypot(*v)
-        return v / n if n > 0 else v
+        met[j, side] = sorted(out)
+        return met[j, side]
+    D = E[:, 2:] - E[:, :2]; n_ = np.hypot(D[:, 0], D[:, 1]); D = (D / np.where(n_ > 0, n_, 1.0)[:, None]).tolist()
     segset = set(seg); out = set()
     for j in cand:
         if j not in segset: continue
         run = {j}; todo = [j]
         while todo and len(run) < n_min:
-            k = todo.pop(); u = direc(k)
-            for q in (E[k, :2], E[k, 2:]):
-                for m in nbrs(k, q):
+            k = todo.pop(); ux, uy = D[k]
+            for side in (0, 1):
+                for m in nbrs(k, side):
                     if m in run: continue
-                    if abs(abs(float(np.dot(u, direc(m)))) - 1.0) > 1 - math.cos(turn): continue
+                    if abs(abs(ux * D[m][0] + uy * D[m][1]) - 1.0) > 1 - math.cos(turn): continue
                     run.add(m); todo.append(m)
         if len(run) >= n_min: out.add(j)
     return out
@@ -164,25 +166,32 @@ def _surrounds(pl, ks, cx, cy):
 def _dashes_on(pl, thin, R, lead):
     """A grid line goes on past its leader as long dashes, square to the sheet: follow them, exactly in line,
     while the gaps stay short (it can pass under a wall)."""
-    out = set()
+    out = set(); lead = set(lead)
+    # the level (and the upright) strokes, in order of where their line lies: each lead looks only along its own
+    lines = {}
+    for horiz in (True, False):
+        flat = np.nonzero((R[:, 3] - R[:, 1] <= 0.3) if horiz else (R[:, 2] - R[:, 0] <= 0.3))[0]
+        mid = ((R[flat, 1] + R[flat, 3]) if horiz else (R[flat, 0] + R[flat, 2])) / 2
+        o = np.argsort(mid, kind='stable'); lines[horiz] = (flat[o], mid[o])
     for j in list(lead):
         w, h = R[j, 2] - R[j, 0], R[j, 3] - R[j, 1]
         if min(w, h) > 0.3: continue
-        horiz = w > h
+        horiz = bool(w > h); flat, mid = lines[horiz]
+        line = (R[j, 1] + R[j, 3]) / 2 if horiz else (R[j, 0] + R[j, 2]) / 2
+        near = np.sort(flat[np.searchsorted(mid, line - 0.31):np.searchsorted(mid, line + 0.31)])
+        near = near[np.abs(((R[near, 1] + R[near, 3]) if horiz else (R[near, 0] + R[near, 2])) / 2 - line) <= 0.3]
+        near = np.array([i for i in near.tolist() if i not in lead], int)
+        if not len(near): continue
+        lo, hi = (R[near, 0], R[near, 2]) if horiz else (R[near, 1], R[near, 3])
         for sgn in (1, -1):
             at = (R[j, 2] if sgn > 0 else R[j, 0]) if horiz else (R[j, 3] if sgn > 0 else R[j, 1])
-            line = (R[j, 1] + R[j, 3]) / 2 if horiz else (R[j, 0] + R[j, 2]) / 2
-            taken = np.zeros(len(thin), bool); taken[list(lead)] = True
-            flat = (R[:, 3] - R[:, 1] <= 0.3) if horiz else (R[:, 2] - R[:, 0] <= 0.3)
-            on = np.abs(((R[:, 1] + R[:, 3]) if horiz else (R[:, 0] + R[:, 2])) / 2 - line) <= 0.3
-            ok = flat & on
-            chain = []
+            free = np.ones(len(near), bool); chain = []
             while True:
-                gap = ((R[:, 0] - at) if sgn > 0 else (at - R[:, 2])) if horiz else ((R[:, 1] - at) if sgn > 0 else (at - R[:, 3]))
-                cand = ok & ~taken & (gap >= -0.3) & (gap < 40)
+                gap = (lo - at) if sgn > 0 else (at - hi)
+                cand = free & (gap >= -0.3) & (gap < 40)
                 if not cand.any(): break
-                i = int(np.where(cand, gap, 1e9).argmin()); taken[i] = True; chain.append(i)
-                at = (R[i, 2] if sgn > 0 else R[i, 0]) if horiz else (R[i, 3] if sgn > 0 else R[i, 1])
+                i = int(np.where(cand, gap, 1e9).argmin()); free[i] = False; chain.append(int(near[i]))
+                at = hi[i] if sgn > 0 else lo[i]
             # a grid line is dash-dot (long dashes with short ones or dots between); even dashes are the building's
             # hidden lines
             L = [max(R[i, 2] - R[i, 0], R[i, 3] - R[i, 1]) for i in chain]
@@ -332,7 +341,7 @@ def vanity_bars(pl, role):
                 if abs(a[0] - b[0]) <= 0.3: V.append((a[0], min(a[1], b[1]), max(a[1], b[1])))
                 elif abs(a[1] - b[1]) <= 0.3: H.append((a[1], min(a[0], b[0]), max(a[0], b[0])))
     def cover(lines, pos, lo, hi, side):
-        tot = sum(max(0.0, min(hi, h) - max(lo, l)) for f, l, h in lines if 0.0 <= (f - pos) * side <= 1.8)
+        tot = sum(max(0.0, min(hi, h) - max(lo, l)) for f, l, h in lines if -0.3 <= (f - pos) * side <= 1.8)
         return tot / max(hi - lo, 1e-6)
     # stroke ends (lines and curves of a real pen, not the hatch's hairline dots): where wires start
     ends = []
@@ -359,6 +368,9 @@ def vanity_bars(pl, role):
         # one fill can hold two bars (a double vanity's lights, one path): each of its rectangles alone
         rects, cur = [], []
         for i in p['items']:
+            if i[0] == 're':                       # (a rectangle in one piece)
+                q = i[1]
+                rects += [cur, [('l', q.tl, q.tr), ('l', q.tr, q.br), ('l', q.br, q.bl)]]; cur = []; continue
             if i[0] != 'l': cur = []; continue
             if cur and (abs(cur[-1][2].x - i[1].x) > 0.2 or abs(cur[-1][2].y - i[1].y) > 0.2):
                 rects.append(cur); cur = []

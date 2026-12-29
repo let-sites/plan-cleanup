@@ -56,6 +56,11 @@ def _write_json(path, d):
 def suggest(team_dir, builder, ex: SymbolExample, source=None):
     """A correction from the review: kept as a suggestion until the plans people fixed say it helps."""
     d = learning_dir(team_dir, builder)
+    for f in (d / 'suggest').glob('*.json'):       # the same spot corrected again: the newer picture
+        try: o = json.loads(f.read_text(encoding='utf-8')); at = o.get('source') or []
+        except Exception: continue
+        if source and len(at) == len(source) == 4 and at[:2] == list(source[:2]) and o['example'].get('cls') == ex.cls \
+                and abs(at[2] - source[2]) < 4 and abs(at[3] - source[3]) < 4: f.unlink(missing_ok=True)
     e = asdict(ex); e['learned'] = True
     _write_json(d / 'suggest' / f'{ex.id}.json', dict(example=e, who=who(), when=time.time(), source=source or [], tried={}))
     return ex.id

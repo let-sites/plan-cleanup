@@ -1,6 +1,7 @@
 """Tests on small made-up drawings (no customer files needed)."""
 import math, os, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import numpy as np
 import pymupdf, ezdxf
 from planclean.profile import Profile, Settings
 from planclean.teach import Teacher
@@ -76,3 +77,50 @@ def test_dwg_input():
     assert [t.lines for t in res.texts if t.kind == 'room'] == [['KITCHEN']]
     assert 'GFI' in res.dropped_labels
     assert all(r != 'remove' for r, _, _ in res.lines)
+
+
+def _curve(a, b, bow, n=14):
+    from planclean import wiring
+    f = wiring.arc_through(a, ((a[0] + b[0]) / 2 - (b[1] - a[1]) * bow, (a[1] + b[1]) / 2 + (b[0] - a[0]) * bow), b)
+    P = np.array(wiring.arc_points(*f[1:], step_deg=((f[5] - f[4]) % 360) / n))
+    return P if math.hypot(P[0][0] - a[0], P[0][1] - a[1]) < 1 else P[::-1]
+
+
+def test_drawn_curves():
+    """A wire drawn as one curve of short strokes is read whole; a straight run, a circle and a corner aren't one."""
+    from planclean import wiring
+    A, B = _curve((0, 0), (100, 0), 0.2), _curve((200, 0), (200, 90), -0.15)
+    ring = np.c_[300 + 5 * np.cos(np.linspace(0, 2 * np.pi, 13)), 5 * np.sin(np.linspace(0, 2 * np.pi, 13))]
+    line = np.c_[np.linspace(400, 500, 9), np.zeros(9)]
+    st = [(f'{n}{i}', tuple(p), tuple(q)) for n, P in (('a', A), ('b', B), ('r', ring), ('l', line)) for i, (p, q) in enumerate(zip(P, P[1:]))]
+    got = wiring.drawn_curves(st)
+    assert [ks[0][0] for ks, _ in got] == ['a', 'b'] and len(got[0][1]) == len(A)
+
+
+def test_follow_keeps_to_the_curve():
+    """One arc where one arc fits; two or three where the builder's wire bends more at one end."""
+    from planclean import wiring
+    P = _curve((0, 0), (100, 0), 0.2)
+    assert len(wiring.follow(P, P[0], P[-1])) == 1
+    Q = np.vstack([_curve((0, 0), (30, 40), 0.35), _curve((30, 40), (160, 60), 0.05)[1:]])
+    fs = wiring.follow(Q, Q[0], Q[-1]); assert 2 <= len(fs) <= 3
+    pts = np.vstack([wiring.arc_points(*f[1:], step_deg=1.0) if f[0] == 'arc' else np.linspace(f[1], f[2], 40) for f in fs])
+    assert max(np.hypot(*(pts - q).T).min() for q in Q) < 3.0
+
+
+def test_change_wires_by_hand():
+    from planclean import wires
+    from planclean.result import Result, Sym
+    r = Result(symbols=[Sym('switch', 0, 0), Sym('recessed_can', 100, 0), Sym('fan', 50, 80)])
+    ref = wires.put(r, (0, 0), (50, 20), (100, 0)); chain, pts = wires.whole(r, ref)
+    # an end moved to another symbol, still bowed; then the wire goes along with that symbol
+    k = 0 if math.hypot(*pts[0]) > 1 else -1; new = wires.moved(pts, k, (50, 80)); wires.remove(r, chain)
+    wires.put(r, new[0], wires.middle(new), new[-1])
+    assert wires.symbol_at(r, new[k]).cls == 'fan' and len(wires.pieces(r)) == 1
+    s = r.symbols[2]; s.x, s.y = 60, 90
+    assert wires.follow_symbol(r, (50, 80), (60, 90)) == 1
+    ends = wires._ends(r, wires.pieces(r)[0]); assert any(math.dist(e, (60, 90)) < 0.01 for e in ends) and any(math.dist(e, (0, 0)) < 0.01 for e in ends)
+    # two arcs meeting away from any symbol are one wire; meeting at a symbol they're two
+    r = Result(symbols=[Sym('switch', 0, 0), Sym('recessed_can', 100, 0), Sym('recessed_can', 200, 0)])
+    a = wires.put(r, (0, 0), (25, 10), (50, 5)); wires.put(r, (50, 5), (75, -5), (100, 0)); wires.put(r, (100, 0), (150, 20), (200, 0))
+    assert len(wires.whole(r, a)[0]) == 2

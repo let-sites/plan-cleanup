@@ -92,7 +92,9 @@ def _clean_pdf_worker(pdf_path, page_index, region, profile, q, mode='auto'):
         from planclean.engine import clean_pdf
         from planclean import elevation
         page = pymupdf.open(pdf_path)[page_index]
-        region0 = tuple(region)                  # on the sheet as it is (the title is read off that)
+        region0 = tuple(region)
+        # how it was cleaned: the builder's finished plans are cleaned again the same way to check what it learns
+        args = dict(inches_per_pt=profile.inches_per_pt, print_factor=float(getattr(profile, 'print_factor', 1.0) or 1.0))                  # on the sheet as it is (the title is read off that)
         f = float(getattr(profile, 'print_factor', 1.0) or 1.0)
         if abs(f - 1.0) <= 0.05: f = 1.0
         from planclean.vec import working_page
@@ -129,6 +131,9 @@ def _clean_pdf_worker(pdf_path, page_index, region, profile, q, mode='auto'):
                 if getattr(s, "src", None): o = pymupdf.Point(*s.src[:2]) * Minv; s.src = (o.x, o.y)
             res.stats['sheet_map'] = (Minv.a, Minv.b, Minv.c, Minv.d, Minv.e, Minv.f, region[0], region[1], profile.inches_per_pt)
         res.to_page = None                      # functions can't cross processes
+        res.stats['clean_args'] = dict(args, mode=mode)
+        # what the app itself found, so what a person fixed in the review can be told from what nobody looked at
+        res.stats['found'] = [(s.cls, *map(float, s.src[:2]), bool(s.review)) for s in res.symbols if getattr(s, 'src', None)]
         q.put(('done', res))
     except Exception:
         q.put(('failed', traceback.format_exc()))

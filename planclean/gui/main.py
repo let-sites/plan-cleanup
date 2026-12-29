@@ -1,6 +1,6 @@
 """Plan Cleanup main window."""
 from __future__ import annotations
-import os, re, sys, json, math, traceback, tempfile
+import os, re, sys, json, math, time, traceback, tempfile
 from pathlib import Path
 import pymupdf
 from PySide6.QtCore import Qt, QThread, Signal, QObject, QPointF, QRectF, QTimer, QSize, QEvent
@@ -833,6 +833,42 @@ class MainWindow(QMainWindow):
         self._update_seen = ''
         self._update_timer = QTimer(self); self._update_timer.timeout.connect(self.check_update); self._update_timer.start(5 * 60 * 1000)
         QTimer.singleShot(60 * 1000, self.check_update)
+        # the admin's computer tries the review's suggestions on exported plans, in the background (learning.py)
+        self._learn_job = None
+        self._learn_timer = QTimer(self); self._learn_timer.timeout.connect(self._learning_check); self._learn_timer.start(60 * 1000)
+        self._learn_next = time.time() + 3 * 60
+
+    def _learning_check(self):
+        """Start the check now and then (every half hour, and soon after a plan is exported); pick up what it decided."""
+        try:
+            j = self._learn_job
+            if j is not None:
+                for k, v in j.poll():
+                    if k == 'changed': self._fresh_profile()     # (its builder file changed)
+                if not j.alive(): self._learn_job = None
+                return
+            if not self.admin() or time.time() < self._learn_next or getattr(self, '_job', None) is not None: return
+            self._learn_next = time.time() + 30 * 60
+            from planclean import learning
+            self._learn_job = learning.CheckJob(self.settings.team_dir(), self.settings.profiles_dir()); self._learn_job.start()
+        except Exception: self._learn_job = None
+
+    def _learning_pause(self):
+        """You're cleaning: the check stops and picks up later (at most one of its cleans is done again)."""
+        j = getattr(self, '_learn_job', None)
+        if j is None: return
+        try: j.cancel()
+        except Exception: pass
+        self._learn_job = None; self._learn_next = time.time() + 5 * 60
+
+    def _record_finished(self):
+        """The plan was exported: what was fixed on it in the review is what the check tries suggestions on."""
+        if not (self.plan and self.plan.builder): return
+        from planclean import learning
+        for it in self.plan.items:
+            try: learning.record_finished(self.settings.team_dir(), self.plan.builder, it, self.plan.result(it))
+            except Exception: pass
+        self._learn_next = min(getattr(self, '_learn_next', 0), time.time() + 60)
 
     def check_update(self):
         try:
@@ -2209,6 +2245,7 @@ class MainWindow(QMainWindow):
             if pre and pre[0] == key and key is not None: return
             self._stop_pre()
             if key is None: return
+            self._learning_pause()
             job = CleanJob(self.sheet.doc.name, self.sheet.index, self.region, prof, mode); job.start()
             self._pre = (key, job)
         except Exception: self._pre = None
@@ -2220,6 +2257,7 @@ class MainWindow(QMainWindow):
             except Exception: pass
 
     def run_pdf_job(self, path, index, region, prof, mode='auto'):
+        self._learning_pause()
         self._clean_prof = prof                  # (the floor plan for Fixtures is cleaned the same way)
         pre = getattr(self, '_pre', None); self._pre = None
         if pre and pre[0] is not None and pre[0] == self._job_key(path, index, region, prof, mode): job = pre[1]   # already under way
@@ -2937,11 +2975,9 @@ class MainWindow(QMainWindow):
                 ex, (x, y) = self._teacher_at(x, y).example_at(x, y, cls); ex.learned = True
                 self._stamp(ex, x, y)
             except Exception: ex = None
-            # an employee's fixes change their plan, not the builder: nothing learned (it couldn't be saved, and
-            # kept for the rest of the session it changed every later clean: a symbol added on a label or a
-            # dimension tick became an outlet everywhere there are labels and ticks)
+            # a fix is only a suggestion: it goes into the builder once other plans' fixes show it helps (learning.py)
             self._not_learned = ''
-            if ex is not None and (not self.admin() or not self._worth_learning(ex)): ex = None
+            if ex is not None and not self._worth_learning(ex): ex = None
         X, Y = self._to_drawing(x, y)
         from planclean.result import Sym
         s = Sym(cls=cls, x=X, y=Y, src=(x, y), review='Added by hand: check its turn, then Looks right', added=True)
@@ -2949,10 +2985,9 @@ class MainWindow(QMainWindow):
         if fw:                                   # sit it on the nearest wall, facing into the room
             d, (ux, uy) = fw; s.dx, s.dy = ux, -uy; s.wall = d * self._K()
         self.result.symbols.append(s)
-        if ex is not None:
-            self.profile.symbols.append(ex); self._example_row(ex); self._save_quietly()
+        if ex is not None: self._suggest(ex)
         self._stay_on(s)
-        self.statusBar().showMessage('Added' + (' and learned for next time' if ex else '') + '. R turns it, arrows or drag move it, ⌘Z undoes it.'
+        self.statusBar().showMessage('Added. R turns it, arrows or drag move it, ⌘Z undoes it.'
                                      + (f' ({self._not_learned})' if getattr(self, '_not_learned', '') else ''), 10000)
 
     def _face_wall(self, x, y, reach_in=18.0):
@@ -3448,20 +3483,24 @@ class MainWindow(QMainWindow):
             x, y = self.result.to_page(s.x, s.y)
             ex, _ = self._teacher_at(x, y).example_at(x, y, s.cls)
             ex.learned = True; self._stamp(ex, x, y)
-            if not self.admin() or not self._worth_learning(ex): return     # (see place_symbol)
+            if not self._worth_learning(ex): return     # (see place_symbol)
             from planclean.detect import distinct
-            if ex not in distinct(self.profile.symbols + [ex]):      # it already knows one just like it
-                self.statusBar().showMessage(f'Already knows this {sym_label(s.cls).split(" (")[0].lower()}.', 4000); return
-            self.profile.symbols.append(ex); self._example_row(ex); self._save_quietly()
-            self.statusBar().showMessage(f'Learned: this {sym_label(s.cls).split(" (")[0].lower()} is saved for {self.profile.name}. '
-                                         'Remove it on the Teach tab if that was a mistake.', 8000)
-        except Exception as e:                         # learning is a bonus: never block the review
-            self.statusBar().showMessage(f'Could not learn from that symbol ({e}).', 5000)
+            if ex not in distinct(self.profile.symbols + [ex]): return      # it already knows one just like it
+            self._suggest(ex)
+        except Exception:                              # learning is a bonus: never block the review
+            pass
+
+    def _suggest(self, ex):
+        """A correction from the review, saved as a suggestion for the builder (tried on exported plans first)."""
+        try:
+            from planclean import learning
+            learning.suggest(self.settings.team_dir(), self.profile.name, ex, source=list(getattr(ex, 'where', []) or []))
+        except Exception: pass
 
     def _worth_learning(self, ex):
         """A picture worth keeping as an example: something drawn there (not a click on bare paper), and not one that
         would turn up all over this sheet. Tried on the boxed area first: if it finds many more of its type than the
-        cleanup did (a label, a dimension tick or a line learned as an outlet), you're asked first."""
+        cleanup did (a label, a dimension tick or a line learned as an outlet), it isn't."""
         try:
             if float(ex.image().std()) < 1.0: return False
             t = self.teacher
@@ -3469,17 +3508,9 @@ class MainWindow(QMainWindow):
             from planclean.detect import classify
             found = sum(1 for h in classify(t.img, t.R, [ex], t.anchors) if h['cls'] == ex.cls)
             have = sum(1 for s in self.result.symbols if s.cls == ex.cls)
-            if found > max(have * 1.5, have + 5):
-                # many more than were found: a label, a tick or a line learned as the symbol (Micha's rows of outlets),
-                # or a symbol the cleanup was missing everywhere. Asked, not guessed.
-                kind = sym_label(ex.cls).split(' (')[0].lower()
-                ok = QMessageBox.question(self, 'Learn this symbol?',
-                                          f'Learned from this spot, the {kind} picture would find {found} on this sheet '
-                                          f'(the cleanup found {have}).\n\nIf you clicked a real {kind} that was being missed, '
-                                          'learn it. If it was a label, a dimension or a line, don\'t: every one of those '
-                                          f'would become a {kind}.', QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-                if ok != QMessageBox.Yes:
-                    self._not_learned = 'Not learned.'; self.statusBar().showMessage(self._not_learned, 6000); return False
+            # many more than were found: a label, a tick or a line learned as the symbol (Micha's rows of outlets).
+            # Not even suggested (the check would turn it down, after a long check).
+            if found > max(have * 1.5, have + 5): return False
             return True
         except Exception: return False
 
@@ -3855,6 +3886,7 @@ class MainWindow(QMainWindow):
             if not out: return
             saved.append(Path(out[0]).name)
         if saved:
+            self._record_finished()
             exe = oda.find_converter(self.settings.oda_path)
             msg = 'Saved ' + ' and '.join(saved) + '.'
             if notes: msg += '\n\n' + '\n'.join(notes)

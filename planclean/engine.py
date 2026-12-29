@@ -177,7 +177,22 @@ def drawn_letters(pl):
          and max(p['rect'].width, p['rect'].height) <= 20 and len(p['items']) >= 4]      # (a dash or an apostrophe is 4 lines)
     # lettering has letters with holes (A, B, D, O, 0, 8...): a plan's dots and arrow heads don't
     from .vec import contours
-    return g if sum(len(p['items']) >= 6 and len(contours(p)) >= 2 for p in g) >= 10 else []
+    if sum(len(p['items']) >= 6 and len(contours(p)) >= 2 for p in g) < 10: return []
+    # and an I is a plain bar: one as tall as the letter beside it, on the same line of lettering
+    rows = {}
+    for p in g:
+        q = p['rect']
+        for d, (a, b, c, e) in enumerate(((q.y0, q.y1, q.x0, q.x1), (q.x0, q.x1, q.y0, q.y1))):
+            if b - a >= 3: rows.setdefault((d, round(a)), []).append((a, b, c, e))
+    def is_i(p):
+        if len(p['items']) != 1 or p['items'][0][0] != 're' or not is_filled(p) or not p.get('fill') or max(p['fill']) > 0.5: return False
+        q = p['rect']; d = 0 if q.height > q.width else 1
+        a, b, c, e = (q.y0, q.y1, q.x0, q.x1) if d == 0 else (q.x0, q.x1, q.y0, q.y1)
+        h = b - a
+        if not (3 <= h <= 20 and 0.05 * h <= e - c <= 0.2 * h): return False
+        return any(abs(a - a2) <= 0.06 * h and abs(b - b2) <= 0.06 * h and max(c2 - e, c - e2) <= 0.6 * h and max(c2 - e, c - e2) > -0.01 * h
+                   for n in (-1, 0, 1) for a2, b2, c2, e2 in rows.get((d, round(a) + n), ()))
+    return g + [p for p in pl if is_i(p)]
 
 
 def section_marks(pl, words):
@@ -738,7 +753,8 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         from concurrent.futures import ThreadPoolExecutor
         pool = ThreadPoolExecutor(1)
         lettering = pool.submit(ocr.read_words, gl, region, page.rotation, holes=True); pool.shutdown(wait=False)
-    words = ocr.read_words(elec, region, page.rotation) if len(texts) < 15 else []   # page-fixed tiles: the box drawn doesn't change a word
+    # (Koelbel letters everything in filled outlines: its wiring pen holds no words)
+    words = ocr.read_words(elec, region, page.rotation) if len(texts) < 15 and not (tiny and gl) else []   # page-fixed tiles: the box drawn doesn't change a word
     if texts: words = ocr.merge_same_line(words + ocr.typed_words(texts, page.rotation))
     # (a lone letter or digit is left for the marks around it: a grid bubble's A, a keynote's 2)
     if gl:
@@ -792,12 +808,12 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         toks = re.sub(r'[^A-Z0-9. ]', ' ', title_text(w['n'])).split()
         return sum(len(t) for t in toks if known(t)) / max(1, len(w['n'].replace(' ', ''))) + w['score']
     titles = []
-    if len(letters) >= 20:
+    if len(letters) >= 20 and not (tiny and gl):
         # big lettering reads best small (and whole: a title can be longer than a reading tile); read it at a few
         # sizes and keep, for each spot, the reading that makes the most sense
         cands = []
         for sc in (1.5, 2.0, 2.5):
-            cands += [w for w in ocr.merge_same_line(ocr._read_area(letters, region, page.rotation, sc))
+            cands += [w for w in ocr.merge_same_line(ocr._read_area(letters, region, page.rotation, sc, turns=(0,), least=8.0))
                       if w['size'] >= 12 and len(re.sub(r'[^A-Z0-9]', '', w['n'])) >= 6 and w['score'] >= 0.5]
         for w in sorted(cands, key=title_quality, reverse=True):
             if not any(ocr._overlap(w['bb'], t['bb']) > 0.4 for t in titles):
@@ -1802,11 +1818,18 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             # the builder ran a wire to it: a symbol after all, not a mark
             for i, o in ((ia, ib), (ib, ia)):
                 if i in as_mark and o >= 0 and o not in hidden and long_ >= 40 and i not in not_it: hidden.discard(i)
+    buttons = set()
+    if tiny:
+        from . import tidy
+        arch |= tidy.height_markers(pl, role); buttons = tidy.push_buttons(pl, role, in_hit)
     def at_edge(it):
         return any(min(abs(q.x - region[0]), abs(q.x - region[2]), abs(q.y - region[1]), abs(q.y - region[3])) <= 1.5 for q in it[1:3])
     for k, p in enumerate(pl):
         rl = role(p); r = p['rect']
         if id(p) in drawn_k: continue                            # drawn again as a wire below
+        if k in buttons:
+            for q in polylines(p): res.lines.append(('electrical', [tx(*v) for v in q], False))
+            kept_verbatim.add(k); continue
         if k in blade_sides:
             removed['symbol parts'] += 1; continue
         if k in marks:
@@ -2495,6 +2518,9 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             n0 = len(res.lines)
             res.lines = [l for l in res.lines if not (l[0] == 'misc' and in_fan(l[1]))]
             removed['architect marks'] = removed.get('architect marks', 0) + n0 - len(res.lines)
+        res.lines = tidy.window_edges(res.lines, [(tx(h['x'], h['y']), max(h.get('hw', 5), h.get('hh', 5)) * K + 3.0)
+                                                  for i, h in enumerate(hits) if i not in hidden])
+        res.lines = tidy.specks(res.lines)
     # 6. symbols in drawing units, facing into the room
     # one outlet found twice by two passes, a little apart (closer than its box's half): the better one
     OUT_ = ('outlet', 'switched_outlet', 'outlet_240', 'ceiling_outlet', 'floor_outlet')

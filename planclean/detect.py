@@ -471,21 +471,57 @@ def classify(img, region, examples, anc, search=2.0, wall_bias=('wall_light', 'c
         # review, square to its wall, adds nothing there but time)
         if ex.kind == 'glyph' and ex.cls in DIAGONAL and not (ex.learned and ex.cls in taught):
             for a in SLANTS: T.append((ex, a / 90, turn45(t, a / 45)))
-    # each picture at half size too: a quick look first, and the full one only where it might fit. (At half size a
-    # picture scores within a few hundredths of its full score; on Koelbel's page 14 none under 0.25 at half size
-    # reached 0.31 at full, and only scores over 0.4 count for anything.)
-    def half(t):
-        if t.shape[0] < 8 or t.shape[1] < 8: return None
-        h = cv2.resize(t, (t.shape[1] // 2, t.shape[0] // 2), interpolation=cv2.INTER_AREA)
+    # each picture at half and quarter size too: a quick look first, and the full one only where it might fit. (Only
+    # scores over 0.4 count for anything. On three builders' plans, every picture over 0.4 at full size was over 0.36
+    # at half size and 0.31 at quarter size.)
+    def less(t, f):
+        if min(t.shape) < 4 * f: return None
+        h = cv2.resize(t, (t.shape[1] // f, t.shape[0] // f), interpolation=cv2.INTER_AREA)
         return h if float(h.std()) >= 0.5 else None
-    TH = [half(t) for _, _, t in T]
+    def margin_of(ex):
+        m = max(ex.half, getattr(ex, 'half_y', 0) or ex.half) + search      # turned, a tall box is a wide one
+        return m + (glyph_reach if ex.kind == 'glyph' else 0.0)     # a letter of tiny strokes is often found by one of its parts (an S's bowl)
+    TH = [less(t, 2) for _, _, t in T]; TM = [margin_of(ex) for ex, _, _ in T]
+    # a letter looked for well around its anchor (glyph_reach) has many places to try: at quarter size all the pictures
+    # of one size go together, every place in the window against every picture in one multiplication of two small tables
+    banks = {}; small = set()
+    for i, (ex, k, t) in enumerate(T):
+        q = less(t, 4) if ex.kind == 'glyph' and glyph_reach and TH[i] is not None else None
+        if q is not None: banks.setdefault((ex.kind, TM[i], q.shape), []).append((i, q)); small.add(i)
+    for key, qs in banks.items():
+        B = np.stack([q.astype(np.float32).ravel() for _, q in qs], axis=1); B -= B.mean(axis=0)
+        banks[key] = ([i for i, _ in qs], B / np.linalg.norm(B, axis=0))
+    def quick(ax, ay, kind):
+        """The pictures that might fit at a spot, and where in its window (quarter size: y0, y1, x0, x1)."""
+        out = {}
+        for (kd, m, (h_, w_)), (ids, B) in banks.items():
+            if kd != kind: continue
+            x0 = int(round((ax - m - region[0]) * S)); y0 = int(round((ay - m - region[1]) * S)); n = int(round(2 * m * S))
+            if x0 < 0 or y0 < 0: continue
+            win = img[y0:y0 + n, x0:x0 + n]
+            if min(win.shape) < 16: continue
+            q = cv2.resize(win, (win.shape[1] // 4, win.shape[0] // 4), interpolation=cv2.INTER_AREA).astype(np.float32)
+            if q.shape[0] < h_ or q.shape[1] < w_: out.update((i, None) for i in ids); continue
+            V = np.lib.stride_tricks.sliding_window_view(q, (h_, w_)); ny, nx = V.shape[:2]
+            P = V.reshape(ny * nx, h_ * w_); P = P - P.mean(axis=1, keepdims=True)
+            d = np.sqrt(np.einsum('ij,ij->i', P, P)); on = np.nonzero(d > 0.5 * math.sqrt(h_ * w_))[0]     # (not blank paper)
+            if not len(on): continue
+            R = (P[on] / d[on][:, None]) @ B; top = R.max(axis=0)
+            for j in np.nonzero(top >= 0.27)[0].tolist():
+                w = on[R[:, j] >= top[j] - 0.12]; yy, xx = w // nx, w % nx
+                out[ids[j]] = (int(yy.min()), int(yy.max()), int(xx.min()), int(xx.max()))
+        return out
+    def part_of(win, t, box, f):
+        """The part of a window a picture was seen in at the size before (f times smaller), and its corner."""
+        a, b = max(0, f * box[0] - f), max(0, f * box[2] - f)
+        w = win[a:f * box[1] + 2 * f + t.shape[0], b:f * box[3] + 2 * f + t.shape[1]]
+        return (w, a, b) if w.shape[0] >= t.shape[0] and w.shape[1] >= t.shape[1] else (win, 0, 0)
     found = []; gang_slant = []
     def match_at(ax, ay, kind):
-        best = None; per = {}; soft = None; slant = None; halves = {}
-        for (ex, k, t), th in zip(T, TH):
-            if ex.kind != kind: continue
-            m = max(ex.half, getattr(ex, 'half_y', 0) or ex.half) + search      # turned, a tall box is a wide one
-            if kind == 'glyph': m += glyph_reach     # a letter of tiny strokes is often found by one of its parts (an S's bowl)
+        best = None; per = {}; soft = None; slant = None; halves = {}; might = quick(ax, ay, kind)
+        for i, (ex, k, t) in enumerate(T):
+            if ex.kind != kind or (i in small and i not in might): continue
+            m = TM[i]; th = TH[i]
             x0 = int(round((ax - m - region[0]) * S)); y0 = int(round((ay - m - region[1]) * S)); n = int(round(2 * m * S))
             if x0 < 0 or y0 < 0: continue
             win = img[y0:y0 + n, x0:x0 + n]
@@ -493,8 +529,15 @@ def classify(img, region, examples, anc, search=2.0, wall_bias=('wall_light', 'c
             if th is not None:
                 wh = halves.get((x0, y0, n))
                 if wh is None: wh = halves[(x0, y0, n)] = cv2.resize(win, (win.shape[1] // 2, win.shape[0] // 2), interpolation=cv2.INTER_AREA)
-                if wh.shape[0] >= th.shape[0] and wh.shape[1] >= th.shape[1] and \
-                        cv2.minMaxLoc(cv2.matchTemplate(wh, th, cv2.TM_CCOEFF_NORMED))[1] < 0.25: continue
+                if wh.shape[0] >= th.shape[0] and wh.shape[1] >= th.shape[1]:
+                    a = b = 0
+                    if might.get(i): wh, a, b = part_of(wh, th, might[i], 2)
+                    r_ = cv2.matchTemplate(wh, th, cv2.TM_CCOEFF_NORMED); top = float(r_.max())
+                    if top < 0.33: continue
+                    if top <= 1.0:            # (over 1: blank paper, where the score is noise)
+                        yy, xx = np.nonzero(r_ >= top - 0.12)
+                        win, a, b = part_of(win, t, (a + int(yy.min()), a + int(yy.max()), b + int(xx.min()), b + int(xx.max())), 2)
+                        x0 += b; y0 += a
             res = cv2.matchTemplate(win, t, cv2.TM_CCOEFF_NORMED)
             _, mx, _, loc = cv2.minMaxLoc(res)
             if isinstance(k, float) and mx < max(ex.threshold, DIAGONAL_MIN):

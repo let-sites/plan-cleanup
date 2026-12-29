@@ -1,0 +1,265 @@
+"""Learning from the review, checked before it counts.
+
+A correction made in the review (a symbol's type changed, an unsure one marked Looks right, one placed by hand) used to
+go straight into the builder: every later clean used it, good or bad, and the builder drifted (a picture of an S's tail
+or an arrowhead learned as a switch found switches on every curve). Now a correction is only a suggestion. A
+plan exported as finished is kept, with what was on it, as the builder's record of right answers. In the background
+(on the admin's computer, the one that writes the builders), each suggestion is tried on those finished plans: the
+builder with it against the builder without it. It goes into the builder only when it gets 2 or more finished plans,
+from 2 or more people, more right and none less right. A builder keeps about 3 pictures of each symbol: past that, a
+suggestion takes the place of its weakest picture, and only if that does better.
+
+All of it lives in the team folder, under Learning/<builder>/:
+  suggest/<id>.json      a suggestion (the picture, who, when, the finished plans it has been tried on)
+  finished/<key>.pdf     the one page of a finished plan, and <key>.json: its box, how it was cleaned, what was on it
+  checked/<key>-<v>.json what the builder version <v> found on a finished plan (so it's cleaned once per version)
+  kept/, turned_down/    suggestions decided
+  before/                the builder as it was before each one kept
+"""
+from __future__ import annotations
+import copy, getpass, hashlib, json, math, os, time
+from dataclasses import asdict
+from pathlib import Path
+
+from .profile import Profile, SymbolExample, safe_name, config_dir
+
+PER_SYMBOL = 3        # about this many pictures of each symbol
+NEED_PLANS = 2        # a suggestion is kept when it helps on this many finished plans,
+NEED_PEOPLE = 2       # from this many people, and makes none worse
+NEAR = 4.0            # page points: a symbol found this close to one on the finished plan is that one
+PLAN_KINDS = ('Electrical plan', 'Option')
+
+
+def who():
+    try: return getpass.getuser() or 'someone'
+    except Exception: return 'someone'
+
+
+def learning_dir(team_dir, builder):
+    base = Path(team_dir) if team_dir else config_dir()
+    d = base / 'Learning' / safe_name(builder)
+    for sub in ('suggest', 'finished', 'checked', 'kept', 'turned_down', 'before'): (d / sub).mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _write_json(path, d):
+    tmp = Path(str(path) + '.tmp'); tmp.write_text(json.dumps(d, indent=1)); tmp.replace(path)
+
+
+# ---------- what people do in the app
+def suggest(team_dir, builder, ex: SymbolExample, source=None):
+    """A correction from the review: kept as a suggestion until the finished plans say it helps."""
+    d = learning_dir(team_dir, builder)
+    e = asdict(ex); e['learned'] = True
+    _write_json(d / 'suggest' / f'{ex.id}.json', dict(example=e, who=who(), when=time.time(), source=source or [], tried={}))
+    return ex.id
+
+
+def record_finished(team_dir, builder, item, result, pdf_path=None):
+    """An area of a plan exported as finished: its page, its box, how it was cleaned and the symbols on it (where they
+    were drawn on the sheet). Exporting it again replaces it (the latest is the right answer)."""
+    import pymupdf
+    if item.kind != 'pdf' or item.area_type not in PLAN_KINDS: return None
+    args = (result.stats or {}).get('clean_args')
+    if not args or args.get('mode') not in ('plan', 'blank?'): return None
+    syms = [(s.cls, float(s.src[0]), float(s.src[1])) for s in result.symbols if getattr(s, 'src', None) and s.cls != 'remove']
+    pdf_path = pdf_path or item.file
+    key = hashlib.sha1(f'{Path(pdf_path).name}|{item.page}|{[round(v, 1) for v in item.region]}'.encode()).hexdigest()[:16]
+    d = learning_dir(team_dir, builder) / 'finished'
+    src = pymupdf.open(pdf_path)
+    # (two boxes on one sheet, or one sheet exported by two people, are one plan's worth of proof)
+    sheet = hashlib.sha1(src[item.page].read_contents() or b'').hexdigest()[:16]
+    one = pymupdf.open(); one.insert_pdf(src, from_page=item.page, to_page=item.page)
+    tmp = d / f'{key}.pdf.tmp'; one.save(str(tmp), garbage=3, deflate=True); tmp.replace(d / f'{key}.pdf')
+    _write_json(d / f'{key}.json', dict(region=list(item.region), args=args, symbols=syms, who=who(), when=time.time(),
+                                        label=item.label, sheet=sheet))
+    return key
+
+
+# ---------- the check
+def errors(found, truth, near=NEAR):
+    """How far a clean is from the finished plan: symbols it put where there were none, plus ones it missed
+    (or got the wrong type), matched closest first."""
+    pairs = sorted((math.hypot(a[1] - b[1], a[2] - b[2]), i, j) for i, a in enumerate(found) for j, b in enumerate(truth)
+                   if a[0] == b[0] and abs(a[1] - b[1]) <= near and abs(a[2] - b[2]) <= near)
+    ui, uj = set(), set()
+    for dd, i, j in pairs:
+        if dd <= near and i not in ui and j not in uj: ui.add(i); uj.add(j)
+    return (len(found) - len(ui)) + (len(truth) - len(uj))
+
+
+def version(profile):
+    """A builder's pictures and settings, as one short id (what was found is kept per version)."""
+    d = asdict(profile); d.pop('turns', None)
+    return hashlib.sha1(json.dumps(d, sort_keys=True, default=str).encode()).hexdigest()[:12]
+
+
+def clean_finished(rec_dir, key, profile):
+    """Clean a finished plan's area again with this builder, as the app cleaned it: the symbols found."""
+    import queue
+    from .jobs import _clean_pdf_worker
+    rec = json.loads((rec_dir / f'{key}.json').read_text())
+    prof = copy.deepcopy(profile)
+    prof.inches_per_pt = rec['args']['inches_per_pt']; prof.print_factor = rec['args'].get('print_factor', 1.0)
+    q = queue.Queue()
+    _clean_pdf_worker(str(rec_dir / f'{key}.pdf'), 0, tuple(rec['region']), prof, q, mode=rec['args']['mode'])
+    while True:
+        k, v = q.get()
+        if k != 'progress': break
+    if k != 'done': raise RuntimeError(str(v)[-300:])
+    return [(s.cls, float(s.src[0]), float(s.src[1])) for s in v.symbols if getattr(s, 'src', None)]
+
+
+def _found(d, key, profile, ver=None):
+    ver = ver or version(profile)
+    f = d / 'checked' / f'{key}-{ver}.json'
+    if f.exists():
+        try: return [tuple(x) for x in json.loads(f.read_text())]
+        except Exception: pass
+    got = clean_finished(d / 'finished', key, profile)
+    _write_json(f, got)
+    return got
+
+
+def finished(d):
+    out = {}
+    for f in (d / 'finished').glob('*.json'):
+        try:
+            r = json.loads(f.read_text())
+            if (d / 'finished' / f'{f.stem}.pdf').exists(): out[f.stem] = r
+        except Exception: pass
+    return out
+
+
+def with_suggestion(profile, ex: SymbolExample):
+    """The builder with the suggestion in: added, or in place of its weakest picture of that symbol when it has
+    enough already. None: it knows one just like it, or has as many taught pictures of it as it keeps (a taught
+    picture stays)."""
+    from .detect import look_alike, _alike, distinct
+    p = copy.deepcopy(profile)
+    same = [e for e in p.symbols if e.cls == ex.cls]
+    if len(distinct(same + [ex])) == len(distinct(same)): return None      # it knows one just like it
+    if len(same) >= PER_SYMBOL:
+        learned = [e for e in same if e.learned]
+        if not learned: return None
+        look_alike(same)                         # (works out how much each looks like a taught one)
+        weakest = min(learned, key=lambda e: _alike.get(e.id, 0.0))
+        p.symbols = [e for e in p.symbols if e.id != weakest.id]
+    p.symbols.append(ex)
+    return p
+
+
+def check(team_dir, profile, builder, save_profile, log=lambda m: None, stop=lambda: False, people=NEED_PEOPLE):
+    """Try each suggestion for one builder on its finished plans. save_profile(old, new) writes the builder (with a
+    copy of the old one kept) and returns it as it is now. Returns what it decided: [(id, 'kept' | 'turned down' | 'waiting')]."""
+    d = learning_dir(team_dir, builder)
+    recs = finished(d)
+    out = []
+    for f in sorted((d / 'suggest').glob('*.json'), key=lambda f: f.stat().st_mtime):
+        if stop(): break
+        try: s = json.loads(f.read_text())
+        except Exception: continue
+        ex = SymbolExample(**{k: v for k, v in s['example'].items() if k in SymbolExample.__dataclass_fields__})
+        new = with_suggestion(profile, ex)
+        if new is None:
+            f.replace(d / 'turned_down' / f.name); out.append((ex.id, 'turned down')); continue
+        base_v, new_v = version(profile), version(new)
+        tried = s.get('tried') or {}
+        better, worse, unsure = [], [], False
+        for key, rec in recs.items():
+            if stop(): break
+            if key in tried and tried[key].get('v') == base_v and tried[key].get('when') == rec.get('when'):
+                r = tried[key]
+            else:
+                truth = [tuple(t) for t in rec['symbols']]
+                try:
+                    a = errors(_found(d, key, profile, base_v), truth)
+                    b = errors(_found(d, key, new, new_v), truth)
+                except Exception as e:
+                    log(f'could not check {key}: {e}'); unsure = True; continue
+                r = tried[key] = dict(v=base_v, when=rec.get('when'), before=a, after=b)
+                s['tried'] = tried; _write_json(f, s)
+            if r['after'] > r['before']: worse.append(key)
+            elif r['after'] < r['before']: better.append((rec.get('sheet') or key, rec.get('who', '')))
+            if worse: break
+        if stop() and not worse: break            # (not tried on them all: nothing decided)
+        if worse:
+            f.replace(d / 'turned_down' / f.name); out.append((ex.id, 'turned down')); log(f'{ex.cls} {ex.id}: worse on {worse[0]}')
+        elif not unsure and len({b[0] for b in better}) >= NEED_PLANS and len({b[1] for b in better}) >= people:
+            profile = save_profile(profile, new)
+            f.replace(d / 'kept' / f.name); out.append((ex.id, 'kept')); log(f'{ex.cls} {ex.id}: kept ({len(better)} plans better)')
+        else:
+            out.append((ex.id, 'waiting'))
+    return out
+
+
+def run(team_dir, profiles_dir, log=print, stop=lambda: False, changed=lambda name: None):
+    """Check every builder's suggestions (the admin's computer, in the background)."""
+    base = Path(team_dir) if team_dir else config_dir()
+    root = base / 'Learning'
+    if not root.is_dir(): return []
+    done = []
+    for bd in sorted(root.iterdir()):
+        if stop(): break
+        pf = Path(profiles_dir) / f'{bd.name}.json'
+        if not bd.is_dir() or not pf.exists() or not any((bd / 'suggest').glob('*.json')): continue
+        profile = Profile.load(pf)
+        def save(old, new, pf=pf, bd=bd):
+            """Only the pictures it swapped: whatever was taught meanwhile stays."""
+            (bd / 'before' / f'{time.strftime("%Y-%m-%d %H%M%S")}.json').write_text(pf.read_text())
+            cur = Profile.load(pf); was = {e.id for e in old.symbols}; now = {e.id for e in new.symbols}
+            cur.symbols = [e for e in cur.symbols if e.id not in was - now] + [e for e in new.symbols if e.id not in was]
+            tmp = pf.with_name(pf.name + '.tmp'); cur.save(tmp); tmp.replace(pf); changed(bd.name)
+            return cur
+        done += [(bd.name,) + r for r in check(team_dir, profile, profile.name or bd.name, save, log, stop,
+                                                  people=NEED_PEOPLE if team_dir else 1)]     # (on your own: only you)
+    return done
+
+
+def _only_one():
+    """One check at a time on this computer, however many copies of the app are open (let go when it ends)."""
+    f = open(config_dir() / 'learning.lock', 'a+')
+    try:
+        if os.name == 'nt':
+            import msvcrt; f.seek(0); msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl; fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError: f.close(); return None
+    return f
+
+
+def _worker(team_dir, profiles_dir, q):
+    try:
+        lock = _only_one()
+        if lock is None: q.put(('done', [])); return
+        try: os.nice(15)                         # in the background: the app's own cleans come first
+        except Exception: pass
+        parent = os.getppid()
+        q.put(('done', run(team_dir, profiles_dir, log=lambda m: q.put(('log', m)), stop=lambda: os.getppid() != parent,
+                           changed=lambda name: q.put(('changed', name)))))
+    except Exception:
+        import traceback; q.put(('failed', traceback.format_exc()))
+
+
+class CheckJob:
+    """The check, in its own process. start(); poll() now and then."""
+    def __init__(self, team_dir, profiles_dir):
+        import multiprocessing as mp
+        self.ctx = mp.get_context('spawn'); self.q = self.ctx.Queue(); self.args = (str(team_dir or ''), str(profiles_dir))
+        self.proc = None
+
+    def start(self):
+        self.proc = self.ctx.Process(target=_worker, args=(*self.args, self.q), daemon=True); self.proc.start()
+
+    def poll(self):
+        out = []
+        try:
+            while True: out.append(self.q.get_nowait())
+        except Exception: pass
+        return out
+
+    def alive(self):
+        return self.proc is not None and self.proc.is_alive()
+
+    def cancel(self):
+        if self.alive(): self.proc.terminate()

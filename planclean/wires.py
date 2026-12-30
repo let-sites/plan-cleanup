@@ -106,3 +106,28 @@ def follow_symbol(res, old, new):
     remove(res, go)
     for q in new_pts: put(res, q[0], middle(q), q[-1])
     return len(new_pts)
+
+
+def carry(res, old, new):
+    """A symbol was set a little aside, from old to new: the wires that end on it keep the builder's curve, eased
+    over to its new place along their length (follow_symbol draws one plain arc instead)."""
+    go, add = [], []
+    for ref in pieces(res):
+        if ref in go: continue
+        chain, pts = whole(res, ref)
+        k = next((k for k in (0, -1) if math.hypot(pts[k][0] - old[0], pts[k][1] - old[1]) <= NEAR), None)
+        if k is None: continue
+        run = [_points(res, r) for r in chain]
+        size = [sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(q, q[1:])) for q in run]
+        total = sum(size) or 1.0; done = 0.0; at = pts[0]
+        def eased(q, f):
+            f = (f if k else total - f) / total
+            return (q[0] + (new[0] - old[0]) * f, q[1] + (new[1] - old[1]) * f)
+        for q, L in zip(run, size):
+            if math.hypot(q[0][0] - at[0], q[0][1] - at[1]) > math.hypot(q[-1][0] - at[0], q[-1][1] - at[1]): q = q[::-1]
+            add.append((eased(q[0], done), eased(middle(q), done + L / 2), eased(q[-1], done + L)))
+            done += L; at = q[-1]
+        go += chain
+    remove(res, go)
+    for a, m, b in add: put(res, a, m, b)
+    return len(go)

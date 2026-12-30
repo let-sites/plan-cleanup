@@ -1,3 +1,4 @@
+import math
 import pymupdf
 from planclean import tidy
 from planclean.engine import drawn_letters
@@ -90,3 +91,33 @@ def test_appliance_labels_are_no_notes():
     from planclean.engine import APPLIANCES
     assert all(APPLIANCES.fullmatch(t) for t in ('TVTD', 'GDDW42', 'MICRO', 'MCRO42'))
     assert not any(APPLIANCES.fullmatch(t) for t in ('SWITCHFOR', 'ALIGNSOFFIT', 'TVOUTLET'))
+
+
+def _garage(outlet=(0.0, -6.7), wire_from=(-60.0, 80.0)):
+    from planclean.result import Result, Sym
+    from planclean import wires
+    r = Result(); r.symbols += [Sym('ceiling_light', 0.0, 0.0, 0.9), Sym('ceiling_outlet', *outlet, 0.9)]
+    wires.put(r, wire_from, ((wire_from[0] + outlet[0]) / 2 + 9, (wire_from[1] + outlet[1]) / 2), outlet)
+    return r
+
+
+def test_ceiling_outlet_goes_beside_its_light():
+    from planclean import wires
+    from planclean.tidy import outlets_beside_lights
+    for x, side in ((-60.0, -1), (60.0, 1)):         # to the side its wire comes from
+        r = _garage(wire_from=(x, 80.0)); light, out = r.symbols
+        assert outlets_beside_lights(r) == 1 and out.x * side > 11 and (light.x, light.y) == (0.0, 0.0)
+        ends = wires._ends(r, wires.pieces(r)[0])      # its wire still runs from where it did, to the outlet
+        for want in ((x, 80.0), (out.x, out.y)):
+            assert min(math.hypot(e[0] - want[0], e[1] - want[1]) for e in ends) < 0.01
+        assert outlets_beside_lights(r) == 0
+    assert outlets_beside_lights(_garage(outlet=(30.0, 0.0))) == 0      # drawn clear of it: left where it is
+
+
+def test_loose_bits_outside():
+    from planclean.result import Result
+    from planclean.tidy import loose_bits
+    r = Result(); keep = [('misc', [(0, -20), (200, -20)], False), ('misc', [(50, -20), (50, -12)], False), ('misc', [(20, 20), (30, 20)], False)]
+    keep += [('misc', [(x, -40), (x + 6, -40)], False) for x in (0, 10, 20)]
+    r.lines += keep + [('misc', [(100, -8), (110, -8)], False)]
+    assert loose_bits(r, (0, 0, 200, 100)) == 1 and r.lines == keep

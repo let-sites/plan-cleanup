@@ -75,3 +75,18 @@ def test_stroke_groups():
     from planclean.hatch import speck_groups
     s = [line((0, 0), (1, 0)), line((9, 9), (9.5, 9)), line((1.5, 0.3), (2, 1)), line((2, 1.7), (3, 3)), line((30, 1), (31, 1)), line((9.9, 9.6), (11, 11))]
     assert speck_groups(s) == [[0, 2, 3], [1, 5], [4]] and speck_groups([]) == []
+
+
+def test_detector_letters_on_an_upright_sheet():
+    """On a sheet turned upright a detector's letters can run either way: its picture is tried all four ways."""
+    from types import SimpleNamespace as N
+    from planclean import detect
+    co, sw = N(cls='co_smoke', rotations=[0]), N(cls='switch', rotations=[0, 1])
+    assert detect.turns(co) == [0] and detect.turns(co, True) == [0, 1, 2, 3]
+    assert detect.turns(sw, True) == [0, 1]
+
+
+def test_appliance_labels_are_no_notes():
+    from planclean.engine import APPLIANCES
+    assert all(APPLIANCES.fullmatch(t) for t in ('TVTD', 'GDDW42', 'MICRO', 'MCRO42'))
+    assert not any(APPLIANCES.fullmatch(t) for t in ('SWITCHFOR', 'ALIGNSOFFIT', 'TVOUTLET'))

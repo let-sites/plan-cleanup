@@ -100,6 +100,9 @@ def usable_examples(page, profile, full, kept):
 # a symbol's own label words (they describe the builder's symbol, which the clean one replaces)
 SYMBOL_LABELS = {'GFCI', 'AFCI', 'GFI', 'WP', 'DISK', 'CLG', 'TYP', 'WPGFI', 'GFIWP', 'LED', 'RECEP', 'EXH', 'SD', 'COSD'}
 
+# appliance and TV labels, alone or run together ('TV TD', 'GD DW +42', 'MICRO' read as 'MCRO')
+APPLIANCES = re.compile(r'(?:TV|TD|GD|DW|MI?CRO|REF|HD|WD|\d{2})+')
+
 def optional_fireplaces(page, full, kept):
     """An optional fireplace (and its wiring and switch) stays on the plan for every builder: it's where the TV goes.
     The left-off paths gathered around a 'F.P.' / 'FIREPLACE' note come back."""
@@ -1031,7 +1034,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             m = re.fullmatch(r"(\d+) ?' ?- ?(\d+)( ?\d+/\d+)? ?\"?", n)
             if m: dims.append(w['bb'])
             if m or SHEET_REF.match(n.replace(' ', '')) or re.fullmatch(r'[\d. ]+', n) or re.match(r'\d+/\d+ ?"', n) \
-                    or (len(core) <= 3 and core not in SYMBOL_LABELS):
+                    or (len(core) <= 3 and core not in SYMBOL_LABELS) or APPLIANCES.fullmatch(core):
                 res.dropped_labels.append(n)
                 if SHEET_REF.match(n.replace(' ', '')) or re.fullmatch(r'[\d. ]+', n) or len(core) <= 1:
                     drawn_gone.append(w['bb'])   # its bubble or tag goes too (a lone letter: a grid bubble's)
@@ -1261,6 +1264,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
                                (r[..., 1] >= B[:, 1]) & (r[..., 3] <= B[:, 3])).any(axis=1)
         return out
     not_it = set()               # (hits that no wire brings back, if left off)
+    s_ink = 0.0                  # (how much of the builder's pen a switch's S has on this sheet, where that's known)
     if tiny and len(R):
         from planclean.hatch import light_fill
         # a symbol read off a few dots of the hatch, or off nothing (a triangle's corner): none of the builder's
@@ -1289,6 +1293,10 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             for i, v in inked:
                 if v < 0.6 * usual and hits[i]['score'] < 0.95:
                     hidden.add(i); not_it.add(i); removed['marks taken for symbols'] = removed.get('marks taken for symbols', 0) + 1
+        # a detector's letters are a word's too ('MICRO', 'GD'): a detector itself reads far better than those
+        for i, h in enumerate(hits):
+            if h['cls'] in ('smoke', 'co_smoke') and h['score'] < 0.75 and i not in hidden:
+                hidden.add(i); not_it.add(i); removed['marks taken for symbols'] = removed.get('marks taken for symbols', 0) + 1
         # a switch right on its S (its picture's match can sit beside it), and each S once
         sb_ = [b for b in sb if 9 <= max(b[2] - b[0], b[3] - b[1]) <= 11.7 and 4.5 <= min(b[2] - b[0], b[3] - b[1]) <= 7.6]
         sw_ = [i for i, h in enumerate(hits) if h['cls'] in ('switch', 'dimmer') and i not in hidden and not h.get('tdir')]
@@ -1301,6 +1309,14 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             else:
                 not_it.add(i)
                 if h['score'] < 0.5: hidden.add(i)
+        # (and nothing with less of the builder's pen on it than an S: a jamb, a 3, a grid line's end, a bit of hatch)
+        inked = {i: penned(hits[i]) for i in sw_ if i not in hidden}
+        usual = [v for i, v in inked.items() if hits[i]['score'] >= 0.75 and i not in not_it]
+        if len(usual) >= 3:
+            usual = s_ink = float(np.median(usual))
+            for i, v in inked.items():
+                if v < 0.82 * usual and hits[i]['score'] < 0.8:
+                    hidden.add(i); not_it.add(i); removed['marks taken for symbols'] = removed.get('marks taken for symbols', 0) + 1
         for i in sorted(sw_, key=lambda i: -hits[i]['score']):
             if i not in hidden and any(j != i and j not in hidden and (hits[j]['score'], -j) > (hits[i]['score'], -i)
                                        and math.hypot(hits[j]['x'] - hits[i]['x'], hits[j]['y'] - hits[i]['y']) < 4.0 for j in sw_):
@@ -1332,6 +1348,19 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         # an outlet in a square (in a floor or a counter), its small picture passed over by the sheet-wide search
         flat = [(min(a.x, b.x), max(a.x, b.x), a.y) for p in allp if p['type'] == 's' and len(p['items']) == 1 and p['items'][0][0] == 'l' and pen_of(p) == 'electrical'
                 for a, b in [p['items'][0][1:3]] if abs(a.y - b.y) < 0.2 and 9 <= abs(a.x - b.x) <= 18 and in_region(p, region)]
+        def ring_with_lines(cx, cy, r_):
+            """A ring filling most of a square, and two level (or upright) lines across it, in the builder's pen."""
+            on = set(); level, up = set(), set()
+            for k in np.nonzero((R[:, 0] >= cx - r_ - 6) & (R[:, 2] <= cx + r_ + 6) & (R[:, 1] >= cy - r_ - 6) & (R[:, 3] <= cy + r_ + 6))[0]:
+                if role(pl[k]) != 'electrical' or pl[k]['type'] != 's': continue
+                for q in polylines(pl[k]):
+                    for (ax, ay), (bx, by) in zip(q, q[1:]):
+                        for s in (0.0, 0.25, 0.5, 0.75, 1.0):
+                            x, y = ax + s * (bx - ax) - cx, ay + s * (by - ay) - cy
+                            if 0.65 * r_ <= math.hypot(x, y) <= 0.95 * r_: on.add(int((math.atan2(y, x) + math.pi) / (2 * math.pi) * 16) % 16)
+                        if abs(ay - by) < 0.2 and abs(ax - bx) >= r_ and abs(ay - cy) < 0.5 * r_: level.add(round(ay))
+                        if abs(ax - bx) < 0.2 and abs(ay - by) >= r_ and abs(ax - cx) < 0.5 * r_: up.add(round(ax))
+            return len(on) >= 14 and max(len(level), len(up)) >= 2
         for k, (l0, l1, t0) in enumerate(flat):      # (x0, y0 are the box's own corner: every place is measured from it)
             for u0, u1, t1 in flat[k + 1:]:
                 if abs(u0 - l0) > 0.7 or abs(u1 - l1) > 0.7 or abs(abs(t1 - t0) - (l1 - l0)) > 1.0: continue
@@ -1342,7 +1371,11 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
                 m = {c: v for c, v in m.items() if v}
                 if not m: continue
                 c = max(m, key=lambda c: m[c][0] + (0.05 if c == 'floor_outlet' else 0))
-                if m[c][0] < 0.6: continue
+                if m[c][0] < 0.6:
+                    # (a note's arrow drawn across it spoils the match: its ring and its two lines are there all the same)
+                    if inside or not ring_with_lines(cx, cy, r_): continue
+                    m[c] = (0.6, cx, cy) + tuple(m[c][3:])
+                    hidden |= {i for i, h in enumerate(hits) if h['score'] < 0.7 and max(abs(h['x'] - cx), abs(h['y'] - cy)) <= r_ + 3}
                 hidden |= set(inside)
                 hits.append(dict(cls=c, score=m[c][0], x=cx, y=cy, hw=m[c][3], hh=m[c][4], scores={}, mods=[], shape=c))
     # wires drawn solid, each one curve of short strokes end to end (from the sheet as drawn: a stroke of a wire
@@ -2531,6 +2564,23 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
                and math.hypot(g['x'] - h['x'], g['y'] - h['y']) < 0.9 * max(h.get('hw', 4), g.get('hw', 4))
                for j, g in enumerate(hits)):
             hidden.add(i)
+    # a wire that ends at nothing ends on an S another line crosses (a grid line, a cabinet's edge), so it read too
+    # poorly to be found by itself
+    if s_ink:
+        (ox, oy), (px, py) = tx(0.0, 0.0), tx(1.0, 1.0)
+        ends = [((cx + r_ * math.cos(math.radians(t)) - ox) / (px - ox), (cy + r_ * math.sin(math.radians(t)) - oy) / (py - oy))
+                for rl, cx, cy, r_, a0, a1 in res.arcs if rl == 'wiring' for t in (a0, a1)]
+        # (and a poor match that is on no S of its own, with no wire, is no switch: bits of a label and an outlet, a
+        # ceiling height's marker)
+        for i, h in enumerate(hits):
+            if h['cls'] in ('switch', 'dimmer') and i not in hidden and h['score'] < 0.7 and (i in not_it or penned(h) > 2 * s_ink) and not any(math.hypot(h['x'] - x, h['y'] - y) < 9 for x, y in ends):
+                hidden.add(i); removed['marks taken for symbols'] = removed.get('marks taken for symbols', 0) + 1
+        for x, y in ends:
+            if any(i not in hidden and math.hypot(h['x'] - x, h['y'] - y) < max(h.get('hw', 5), h.get('hh', 5)) + 3 for i, h in enumerate(hits)): continue
+            m = detect.score_at(img, region, examples, 'switch', x, y, search=2.5)
+            if not m or m[0] < 0.6: continue
+            s = dict(cls='switch', score=m[0], x=m[1], y=m[2], hw=m[3], hh=m[4], scores={}, mods=[], shape='switch')
+            if penned(s) >= 0.82 * s_ink and facing(s['x'], s['y'])[0] <= 18: hits.append(s)
     for hi, h in enumerate(hits):
         if hi in hidden or h.get('as_drawn'): continue
         X, Y = tx(h['x'], h['y'])
@@ -2554,6 +2604,14 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
                 if rays and all(wall_along(h['x'], h['y'], a, b_, 18.0) is None for a, b_ in rays): rays = None
         # (the S's own lie is surer than a nearby stroke: a wire or a door's swing passing its end)
         d, (ux, uy) = facing(h['x'], h['y'], hint=() if rays and not h.get('tdir') else hint_ends.get(hi, ()), rays=rays)
+        if tiny and s.cls == 'wall_light' and not h.get('bar') and len(walls):
+            # (on the wall itself, where one side of it has one and the other only a line: a soffit's, a porch's edge)
+            def solid(a, b):
+                rel = walls - (h['x'], h['y']); al = rel[:, 0] * a + rel[:, 1] * b; pe = np.abs(rel[:, 0] * b - rel[:, 1] * a)
+                m = (al > 3.0) & (al < 18.0) & (pe < 1.5); return float(al[m].min()) if m.any() else None
+            if solid(-ux, -uy) is None:
+                back = solid(ux, uy)
+                if back is not None: ux, uy, d = -ux, -uy, back
         if h.get('bar'):          # a vanity bar: its back is on the wall, its front (where its wire starts) in the room
             ux, uy = h['bar']; d = (h['hw'] if ux else h['hh'])
         elif s.cls == 'wall_light' and d <= 18:
@@ -2632,6 +2690,8 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         if hit:
             x, y = min(hit, key=lambda q: abs(q[1] - t.y))
             t.y = y + (hh + 8) * (1 if t.y > y else -1)
+    # (a speck read as a letter beside the title is no line of it)
+    titles = [w for w in titles if len(re.sub(r'[^A-Z0-9]', '', title_text(w['n']))) > 1]
     if titles:
         titles.sort(key=lambda w: (w['dbb'][1], w['dbb'][0]))      # top line first, as the sheet reads
         lines = [title_text(w['n']) for w in titles]

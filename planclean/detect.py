@@ -72,8 +72,10 @@ def ring_centres(paths):
 # picture is tried turned as well, whichever way round it was taught
 TURN_FREE = ('exhaust_fan',)
 
-def turns(ex):
-    return [0, 1, 2, 3] if ex.cls in TURN_FREE else ex.rotations
+def turns(ex, sheet_turned=False):
+    """sheet_turned: on a sheet drawn sideways and turned upright (Koelbel) the lettering runs either way, and so do the
+    letters on a detector."""
+    return [0, 1, 2, 3] if ex.cls in TURN_FREE or (sheet_turned and ex.cls in ('smoke', 'co_smoke')) else ex.rotations
 
 # a switch on a wall run at 45 degrees (a closet's cut corner) is drawn turned that way too: its S is tried on the
 # slant as well, every 5 degrees (a fireplace's or a bay's angled wall needn't be at 45: Opt. Fireplace, 55).
@@ -485,7 +487,7 @@ def classify(img, region, examples, anc, search=2.0, wall_bias=('wall_light', 'c
     for ex in distinct(examples):
         t = ex.image()
         if float(t.std()) < 1.0: continue               # a blank picture (taught where nothing was drawn): it would match anything
-        for k in turns(ex):
+        for k in turns(ex, bool(glyph_reach)):
             T.append((ex, k, np.ascontiguousarray(np.rot90(t, k))))
         # (at a slant, only the pictures taught for it: each is tried at every few degrees, and one saved from the
         # review, square to its wall, adds nothing there but time)

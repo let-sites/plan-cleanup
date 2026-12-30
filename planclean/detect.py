@@ -224,6 +224,62 @@ def cut_template(img, region, cx, cy, half, half_y=None):
     if sx1 > sx0 and sy1 > sy0: out[sy0 - y0:sy1 - y0, sx0 - x0:sx1 - x0] = img[sy0:sy1, sx0:sx1]
     return out
 
+RING_CLS = ('outlet', 'ceiling_light', 'wall_light', 'recessed_can', 'outlet_240')
+
+def ring_radius(ex):
+    """The radius (points) of the ring drawn in a circle example's picture: where the picture is darkest, on average,
+    going round its centre."""
+    t = ex.image(); h, w = t.shape
+    yy, xx = np.mgrid[0:h, 0:w]
+    R = np.hypot(xx - (w - 1) / 2, yy - (h - 1) / 2) / S
+    bins = np.arange(1.5, min(ex.half, 9.0), 0.1)
+    if not len(bins): return 0.0
+    prof = [float(t[(R >= b) & (R < b + 0.1)].mean()) for b in bins]
+    return float(bins[int(np.argmax(prof))] + 0.05)
+
+def sheet_rings(paths):
+    """Radii (points) of the whole circles drawn on the sheet (curves closing on themselves, about square)."""
+    out = []
+    for p in paths:
+        it = p['items']; r = p['rect']
+        if sum(i[0] == 'c' for i in it) < 4 or not _closed(p): continue
+        if 2.0 < min(r.width, r.height) / 2 < 9.0 and abs(r.width - r.height) <= 0.08 * max(r.width, r.height):
+            out.append((r.width + r.height) / 4)
+    return out
+
+def sized_to_sheet(examples, paths, least=4, off=0.15):
+    """A plan whose symbols are drawn smaller (or bigger) than the builder's usual ones, the walls and lettering the
+    same (American Legend's C426: outlets and lights 3.1 points round, not 5): every example's picture is shrunk to
+    the size drawn on this sheet. Told from the rings: most of the sheet's circles one size, and the builder's taught
+    outlets', lights' and cans' rings another. Returns (examples, factor); factor 1.0 = left as they are."""
+    rs = sheet_rings(paths)
+    if len(rs) < least: return examples, 1.0
+    rs = np.round(np.array(rs), 1)
+    vals = np.unique(rs)
+    mode = float(vals[int(np.argmax([((rs >= v - 0.2) & (rs <= v + 0.2)).sum() for v in vals]))])
+    near = rs[(rs >= mode - 0.2) & (rs <= mode + 0.2)]
+    if len(near) < least or len(near) < 0.5 * len(rs): return examples, 1.0
+    taught = [e for e in examples if e.kind == 'circle' and e.cls in RING_CLS and not e.learned] or \
+             [e for e in examples if e.kind == 'circle' and e.cls in RING_CLS]
+    refs = [r for r in (ring_radius(e) for e in taught) if r > 2.0]
+    if not refs: return examples, 1.0
+    f = float(np.median(near)) / float(np.median(refs))
+    if abs(f - 1.0) <= off or not 0.4 <= f <= 2.5: return examples, 1.0
+    import dataclasses
+    from .profile import img_to_b64
+    out = []
+    for ex in examples:
+        try: t = ex.image()
+        except Exception: out.append(ex); continue
+        n, m = max(8, int(round(t.shape[1] * f))), max(8, int(round(t.shape[0] * f)))
+        u = cv2.resize(t, (n, m), interpolation=cv2.INTER_AREA if f < 1 else cv2.INTER_LINEAR)
+        if f < 1:       # the lines are drawn as wide as ever: blurred back to the sheet's width, as dark as before
+            u = cv2.GaussianBlur(u, (0, 0), 1.2 * math.sqrt(1 - f * f))
+            u = u * (float(t.max()) / max(float(u.max()), 1e-6))
+        out.append(dataclasses.replace(ex, template=img_to_b64(np.clip(u, 0, 255)), half=ex.half * f,
+                                       half_y=(ex.half_y or 0.0) * f))
+    return out, f
+
 def similar(a, b):
     """How alike two symbol pictures are (-1..1), whatever their sizes."""
     if a.shape != b.shape: a = cv2.resize(a, (b.shape[1], b.shape[0]), interpolation=cv2.INTER_AREA)

@@ -572,6 +572,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
     if tiny: anc = detect.on_strokes(anc, symbolish)
     OUTLET_CLS = ('outlet', 'switched_outlet', 'outlet_240', 'ceiling_outlet', 'floor_outlet')
     examples = usable_examples(page, profile, full, allp)
+    examples, sym_f = detect.sized_to_sheet(examples, elec)       # symbols drawn smaller than the builder's usual ones
     hits = detect.classify(img, region, examples, anc, weak=0.12, weak_cls=OUTLET_CLS, glyph_reach=3.0 if tiny else 0.0)
     if tiny:
         hits += detect.gang_ends(img, region, examples, anc, hits)
@@ -2745,4 +2746,5 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         if len(res.lines) < n0: removed['arrowheads'] = n0 - len(res.lines)
     res.stats = dict(removed=removed, words=len(words), symbols=len(hits), blank=bool(blank))
     if blank_found: res.stats['blank_found'] = blank_found
+    if sym_f != 1.0: res.stats['symbol_size'] = round(sym_f, 3)
     return res

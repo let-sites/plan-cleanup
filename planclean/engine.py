@@ -1421,6 +1421,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         # the builder's symbol as big as the taught picture that matched it (a disk light with long spokes), else the usual size
         r = radius.get(h['cls'], 7.5)
         if h['cls'] == 'fan' and id(h) in hidden_ids: return max(r, min(h.get(k, 0), 30.0), 28.0)   # a left-off fan's blades reach far out
+        if h.get('bar_light'): return h[k] + 1.5              # the long light's whole outline
         if h.get('blades'): return h[k] + 1.0                 # the fan's whole drawing, blades and all
         return max(r, min(h.get(k, 0) + 1.0, 16.0)) if h['cls'] not in ('switch', 'dimmer') else r   # +1: the match can sit a point off
     hidden_ids = {id(hits[i]) for i in hidden}
@@ -1682,7 +1683,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             if at_end(it[0][1]) and at_end(it[-1][-1]): blade_sides.add(k)
     # outside the building there is only the architect's notation: grid lines (long dashes, out past the walls),
     # and leaders out to bubbles and notes. (drawn-in-strokes sheets: their notation is in the same thin pen as wires)
-    outside = set()
+    outside = set(); grid = set()
     if tiny and poche:
         bx0 = min(p['rect'].x0 for p in poche); by0 = min(p['rect'].y0 for p in poche)
         bx1 = max(p['rect'].x1 for p in poche); by1 = max(p['rect'].y1 for p in poche)
@@ -1695,10 +1696,12 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             if role(p) == 'wall' and max(out_by(a), out_by(b)) <= 8: continue   # (a wall's face: only one far out past them)
             if math.hypot(b.x - a.x, b.y - a.y) >= 3: straight[k] = (a, b)
         # grid lines: long dashes in a row (with short ones between), the row running out past the walls
+        # (a slab's thinner edge along one isn't its dash)
+        pw = lambda k: round(pl[k].get('width') or 0, 2)
         rows = {}
         for k, (a, b) in straight.items():
-            if abs(a.y - b.y) < 0.2: rows.setdefault(('h', round(a.y * 2)), []).append((min(a.x, b.x), max(a.x, b.x), k))
-            elif abs(a.x - b.x) < 0.2: rows.setdefault(('v', round(a.x * 2)), []).append((min(a.y, b.y), max(a.y, b.y), k))
+            if abs(a.y - b.y) < 0.2: rows.setdefault(('h', round(a.y * 2), pw(k)), []).append((min(a.x, b.x), max(a.x, b.x), k))
+            elif abs(a.x - b.x) < 0.2: rows.setdefault(('v', round(a.x * 2), pw(k)), []).append((min(a.y, b.y), max(a.y, b.y), k))
         for segs in rows.values():
             longs = sorted(g for g in segs if g[1] - g[0] >= 10)
             if len(longs) < 2: continue
@@ -1711,7 +1714,8 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
                 if sg is not None: grp = [sg]
             if spans:      # the same grid line across the building: its long dashes, and the short ones between them
                 lo, hi = min(x for x, _ in spans), max(y for _, y in spans)
-                outside.update(g[2] for g in segs if g[1] - g[0] >= 15 or (g[0] >= lo - 30 and g[1] <= hi + 30))
+                grid.update(g[2] for g in segs if g[1] - g[0] >= 15 or (g[0] >= lo - 30 and g[1] <= hi + 30))
+        outside |= grid
         # leaders: a straight stroke out past the walls, not to a symbol and not turning into another line
         # (its bubble or note is gone), and the short stroke it bends from
         ends = [(q.x, q.y, k) for k, p in enumerate(pl) if p['items'] and p['items'][0][0] in ('l', 'c') and p['items'][-1][0] in ('l', 'c')
@@ -1752,12 +1756,12 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
     # both ends, three or more of them joined, is drawing, not a leader (a note's arrow may end on it)
     outline = set()
     if tiny and (arch or outside):
-        def seg(p):
+        def seg(k, p):
             it = p['items']
-            if role(p) != 'misc' or len(it) != 1 or it[0][0] != 'l': return None
+            if role(p) not in ('misc', 'electrical') or k in grid or len(it) != 1 or it[0][0] != 'l': return None
             a, b = it[0][1], it[0][2]; L = math.hypot(b.x - a.x, b.y - a.y)
             return (a, b, L) if L >= 20 else None
-        S_ = {k: g for k, p in enumerate(pl) if (g := seg(p))}
+        S_ = {k: g for k, p in enumerate(pl) if (g := seg(k, p))}
         cell = {}
         for k, (a, b, L) in S_.items():
             for q in (a, b): cell.setdefault((int(q.x // 4), int(q.y // 4)), []).append((k, q))
@@ -1787,6 +1791,23 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
                     if j not in comp: comp.add(j); todo.append(j)
             seen |= comp
             if sum(S_[j][2] >= 60 for j in comp) >= 3: outline |= comp
+        # and the rest of it: a line with a corner at one end that runs out by another of its lines at the other (a step
+        # in the slab hides the last of it), and a short jog between it and a wall
+        wl = [p['rect'] for p in pl if role(p) == 'wall' and len(p['items']) == 1 and p['items'][0][0] == 'l']
+        on_wall = lambda q: any(r.x0 - 1 <= q.x <= r.x1 + 1 and r.y0 - 1 <= q.y <= r.y1 + 1 for r in wl)
+        for _ in range(4):
+            on_it = [S_[k] for k in outline if k in S_]
+            if not on_it: break
+            def by(q, tol, but=None):
+                for a, b, L in on_it:
+                    t_ = max(0.0, min(1.0, ((q.x - a.x) * (b.x - a.x) + (q.y - a.y) * (b.y - a.y)) / L ** 2))
+                    if math.hypot(a.x + t_ * (b.x - a.x) - q.x, a.y + t_ * (b.y - a.y) - q.y) <= tol: return True
+                return False
+            level = lambda k: min(abs(S_[k][0].x - S_[k][1].x), abs(S_[k][0].y - S_[k][1].y)) < 0.3      # (a slanted one: a note's leader)
+            more = {k for k in (arch | outside) - outline if k in S_ and S_[k][2] >= 20 and level(k)
+                    and all(corner(k, q) or by(q, 4.0) or on_wall(q) for q in S_[k][:2]) and any(by(q, 4.0) for q in S_[k][:2])}
+            if not more: break
+            outline |= more
     # wires drawn solid, each one curve of short strokes end to end: read whole, before any stroke of one is taken for
     # a leader, a letter or a symbol's stem
     drawn_wires = []                 # (symbol or -1, symbol or -1, the builder's curve)
@@ -2699,6 +2720,13 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         # sheet_layout() moves it (and the scale line) under the plan when the drawing is saved
         X, Y = tx(sum(w['cx'] for w in titles) / len(titles), sum(w['cy'] for w in titles) / len(titles))
         res.texts.append(Text('title', lines, X, Y))
+    from .tidy import outlets_beside_lights
+    outlets_beside_lights(res)
+    if tiny and poche:
+        from .tidy import loose_bits
+        (xa, ya), (xb, yb) = tx(bx0, by0), tx(bx1, by1)
+        n = loose_bits(res, (min(xa, xb), min(ya, yb), max(xa, xb), max(ya, yb)))
+        if n: removed['loose bits'] = n
     if tiny:
         # a leader's arrowhead left on its own (its leader and its tag went): a small closed triangle with no wire
         # running into it (a home run's arrow stays, on the end of its wire)

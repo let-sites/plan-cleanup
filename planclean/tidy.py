@@ -97,3 +97,71 @@ def specks(lines, small=3.0):
     held = {top(o) for o in held}; whole = {}
     for n in scrap: whole.setdefault(top(n), []).extend(lines[n][1])
     return [l for n, l in enumerate(lines) if not (n in scrap and top(n) not in held and size(whole[top(n)]) < 4.0)]
+
+
+# half a light's block with its ticks, in inches; a ceiling outlet's block stands on its insert point, its ring above it
+LIGHT_HALF = {'ceiling_light': 6.5, 'pendant': 6.5, 'disk_light': 6.5, 'recessed_can': 5.0}
+OUTLET_BOX = (-5.0, -1.0, 5.0, 13.0)
+
+def outlets_beside_lights(res, gap=2.0):
+    """A ceiling outlet (a garage door opener's) goes next to its light, never on it: a builder draws the two as small
+    as a few inches apart, closer than their blocks are wide. It goes to the side its wire comes from, its wire with it."""
+    from . import wires
+    def on(x, y, s, room=0.0):
+        r = LIGHT_HALF.get(s.cls, 6.0) + room
+        return x + OUTLET_BOX[0] < s.x + r and x + OUTLET_BOX[2] > s.x - r and y + OUTLET_BOX[1] < s.y + r and y + OUTLET_BOX[3] > s.y - r
+    moved = 0
+    for o in res.symbols:
+        if o.cls != 'ceiling_outlet': continue
+        lights = [s for s in res.symbols if s.cls in LIGHT_HALF and on(o.x, o.y, s)]
+        if not lights: continue
+        l = min(lights, key=lambda s: math.hypot(s.x - o.x, s.y - o.y))
+        far = o.x
+        for ref in wires.pieces(res):
+            pts = wires.whole(res, ref)[1]
+            for q in (pts, pts[::-1]):
+                if math.hypot(q[0][0] - o.x, q[0][1] - o.y) <= wires.NEAR:      # (where it is two feet before its end)
+                    far = next((v[0] for v in q if math.hypot(v[0] - o.x, v[1] - o.y) >= 24.0), q[-1][0])
+        side = 1 if (far if abs(far - l.x) > 1 else o.x) >= l.x else -1
+        step = LIGHT_HALF[l.cls] + OUTLET_BOX[2] + gap; y = l.y - (OUTLET_BOX[1] + OUTLET_BOX[3]) / 2
+        spots = [(l.x + sg * step, y) for sg in (side, -side)]
+        x, y = next((q for q in spots if not any(on(*q, s) for s in res.symbols if s is not o)), spots[0])
+        old = (o.x, o.y); o.x, o.y = x, y; moved += 1
+        wires.carry(res, old, (x, y))
+    return moved
+
+
+def loose_bits(res, box, longest=15.0):
+    """Out past the building: a bit of drawing no longer than this that touches nothing (one side of a downspout, a
+    speck of a slab's hatch), what is left of something that went. A dashed line's dashes stay. How many went."""
+    x0, y0, x1, y1 = box
+    out = lambda q: q[0] < x0 - 1 or q[0] > x1 + 1 or q[1] < y0 - 1 or q[1] > y1 + 1
+    bits, rest = [], []
+    for i, (role, pts, filled) in enumerate(res.lines):
+        xs, ys = [q[0] for q in pts], [q[1] for q in pts]
+        b = (min(xs), min(ys), max(xs), max(ys))
+        (bits if role in ('misc', 'electrical') and max(b[2] - b[0], b[3] - b[1]) <= longest and all(out(q) for q in pts) else rest).append((i, pts, b))
+    def close(a, b, tol=0.6):
+        """Any end of one on the other."""
+        if a[2][0] - tol > b[2][2] or a[2][2] + tol < b[2][0] or a[2][1] - tol > b[2][3] or a[2][3] + tol < b[2][1]: return False
+        for p, q in ((a[1], b[1]), (b[1], a[1])):
+            for e in (p[0], p[-1]):
+                for (ax, ay), (bx, by) in zip(q, q[1:]):
+                    L2 = (bx - ax) ** 2 + (by - ay) ** 2
+                    f = 0.0 if L2 == 0 else max(0.0, min(1.0, ((e[0] - ax) * (bx - ax) + (e[1] - ay) * (by - ay)) / L2))
+                    if math.hypot(ax + f * (bx - ax) - e[0], ay + f * (by - ay) - e[1]) <= tol: return True
+        return False
+    left = list(bits); gone = set()
+    while left:
+        comp = [left.pop()]; n = 0
+        while n < len(comp):
+            more = [b for b in left if close(comp[n], b)]; left = [b for b in left if b not in more]; comp += more; n += 1
+        b = (min(c[2][0] for c in comp), min(c[2][1] for c in comp), max(c[2][2] for c in comp), max(c[2][3] for c in comp))
+        if max(b[2] - b[0], b[3] - b[1]) > longest or any(close(c, r) for c in comp for r in rest): continue
+        mine = {c[0] for c in comp}
+        k = 1 if b[3] - b[1] < 0.3 else 0 if b[2] - b[0] < 0.3 else None
+        if k is not None and any(c[0] not in mine and c[2][k + 2] - c[2][k] < 0.3 and abs(c[2][k] - b[k]) < 0.3
+                                 and c[2][3 - k] - c[2][1 - k] >= 1 for c in bits + rest): continue      # (one of a row of dashes)
+        gone |= mine
+    if gone: res.lines[:] = [l for i, l in enumerate(res.lines) if i not in gone]
+    return len(gone)

@@ -59,7 +59,7 @@ def read_title(pdf_path, page_index, region):
         else: lines.append({'c': c, 'h': r.height, 'w': [(w, r)]})
     for L in lines: L['t'] = ' '.join(w['n'].upper() for w, r in sorted(L['w'], key=lambda wr: wr[1].x0))
     # the title: a line naming a drawing (ELEVATION, PLAN...), nearest the box's top or bottom edge
-    named = [L for L in lines if re.search(r'EL[EA]?[VY]AT|\bPLAN\b|ELECTR|LIGHTING', L['t'])] or lines
+    named = [L for L in lines if re.search(r'EL[EA]?[VY]AT|[A-Z]EVAT[A-Z]?[O0][NM]\b|\bPLAN\b|ELECTR|LIGHTING', L['t'])] or lines
     L = min(named, key=lambda L: min(abs(L['c'] - d.y0), abs(L['c'] - d.y1)))
     i = lines.index(L)
     title = L['t'] + (' ' + lines[i + 1]['t'] if i + 1 < len(lines) and lines[i + 1]['c'] - L['c'] < 1.8 * L['h']
@@ -72,7 +72,7 @@ def read_title(pdf_path, page_index, region):
 def kind_from_title(t):
     """What a drawn title says the area is: 'elevation', 'option', 'plan', 'blank', or '' when it can't tell."""
     import re
-    if re.search(r'EL[EA]?[VY]AT|ELEV\b|LEVATI[O0]N', t): return 'elevation'
+    if re.search(r'EL[EA]?[VY]AT|ELEV\b|LEVATI[O0]N|[A-Z]EVAT[A-Z]?[O0][NM]\b', t): return 'elevation'
     if re.search(r'\bOPT(\.|ION|IONAL)?\b', t): return 'option'
     if re.search(r'ELECTR|LIGHTING|POWER', t): return 'plan'
     if re.search(r'FL(OO|O0|0O|00)R\s*PLAN|\bPLAN\b', t): return 'blank'

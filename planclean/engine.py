@@ -671,7 +671,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
     VOCAB = ({t for k in profile.room_names for t in k.split()} |
              {'ELECTRICAL', 'ELECTRIC', 'PLAN', 'OPT.', 'OPTIONAL', 'CAR', 'BAY', 'SCALE', 'FLOOR', 'FIRST', 'SECOND', 'LIGHTING',
               'SPACE', 'READY', 'SPRINKLER', 'ABOVE', 'BELOW', 'LIGHT', 'SWITCH', 'FUTURE', 'PRE-WIRE', 'APPLIANCES',
-              'FIREPLACE', 'DOOR', 'WIRE', 'OUTLET', 'CEILING', 'FAN', 'GARAGE', 'DISCONNECT'})
+              'FIREPLACE', 'DOOR', 'WIRE', 'OUTLET', 'CEILING', 'FAN', 'GARAGE', 'DISCONNECT', 'FLR.', 'ALT.', 'LAYOUT'})
     def known(t): return t in VOCAB or (t[-1:] == 'S' and t[:-1] in VOCAB) or re.fullmatch(r'\d+(ST|ND|RD|TH)', t) is not None
     def split_words(tok):
         """'ELECTRICALPLAN-' -> 'ELECTRICAL PLAN -', '4THCARGARAGE' -> '4TH CAR GARAGE' (known words run together)."""
@@ -692,6 +692,11 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         n = re.sub(r'\bA(?=TH)', '4', n)                               # 'ATH' is 4TH
         n = re.sub(r'\bOP[T1I]?\.', 'OPT.', n)                         # 'OP.' is OPT.
         n = re.sub(r'(OPT\.)(?=\w)', r'\1 ', n)
+        n = re.sub(r'(?<=\b[A-Z]{3}\.)(?=[A-Z])', ' ', n)               # 'FLR.ELECTRICAL', 'ALT.KITCHEN' (C426-C)
+        n = re.sub(r'^ND\b', '2ND', n)                                  # and 'ND.FLR.' 2ND FLR. (its 2 dropped)
+        n = re.sub(r'(?<=\b\d(?:ST|ND|RD|TH)\.)(?=[A-Z])', ' ', n)         # '2ND.FLR.'
+        n = re.sub(r'\bIST\b', '1ST', n)                               # 'IST FLR.' is 1ST FLR.
+        n = re.sub(r'(?<=ELECTRICAL )[A-Z]?LAN\b', 'PLAN', n)            # 'ELECTRICAL LAN', its P dropped
         return ' '.join(fix_word(t) for t in n.split())
     def title_quality(w):
         toks = re.sub(r'[^A-Z0-9. ]', ' ', title_text(w['n'])).split()
@@ -903,6 +908,8 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
     for w in big:
         for v in big:
             if v is w or id(v) in used or id(w) in used: continue
+            # (a switch's S under it, read as '1&', is no second line: C426-C pantry)
+            if re.fullmatch(r'[\dIl| ]*[&$S][&$S\dIl| ]*', v['n']): continue
             hgt = w['bb'][3] - w['bb'][1]; gap = v['bb'][1] - w['bb'][3]
             if not (-0.2 * hgt <= gap < 0.8 * hgt and abs(v['cx'] - w['cx']) < 0.5 * max(w['bb'][2] - w['bb'][0], v['bb'][2] - v['bb'][0])): continue
             both = w['n'] + ' ' + v['n']
@@ -1165,8 +1172,12 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             bw, bh = b[2] - b[0], b[3] - b[1]
             if bw >= bh: ex = 2 * bw / nch
             else: ey = 2 * bh / nch
-        if nch <= 3 and w['score'] < 0.7 and id(w) not in room_ids:
-            b, pad, ex, ey = (1e9, 1e9, 1e9, 1e9), 0.0, 0.0, 0.0   # a doubtful 2-3 letter read (switch '$$' as 'DS') erases nothing
+        # a doubtful 2-3 letter read (switch '$$' as 'DS') erases nothing, nor a switch's own S and stem read as
+        # letters ('1&', C426-C pantry, read off its light too: its wire runs through them)
+        on_switch = len(w['n'].replace(' ', '')) <= 3 and re.fullmatch(r'[\dIl|&$S ]+', w['n']) and re.search(r'[&$S]', w['n']) \
+            and any(h['cls'] in ('switch', 'dimmer') and b[0] <= h['x'] <= b[2] and b[1] <= h['y'] <= b[3] for h in hits)
+        if ((nch <= 3 and w['score'] < 0.7) or on_switch) and id(w) not in room_ids:
+            b, pad, ex, ey = (1e9, 1e9, 1e9, 1e9), 0.0, 0.0, 0.0
         word_boxes.append((b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad))
         word_boxes_ext.append((b[0] - pad - ex, b[1] - pad - ey, b[2] + pad + ex, b[3] + pad + ey))
     in_hit, in_word, in_word_ext = contained(hit_boxes), contained(word_boxes), contained(word_boxes_ext)

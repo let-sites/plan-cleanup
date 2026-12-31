@@ -46,7 +46,8 @@
   "Plans: a tall BLOCK & WIRE FOR FAN note turns the light by its first line into a fan.",
   "Plans: a WP/GFCI written by an outlet, or a bare 220V by a range or dryer outlet, isn't kept as a note (the GFCI of the next outlet along isn't added to the range's 220V); a light's wire drawn past the edge of an exhaust fan box goes on to its switch.",
   "Ceiling Heights is several times faster when a plan has many sheets (the A, B and C files together): the sheets are read at the same time.",
-  "Plans: a BLOCK & WIRE FOR FAN note a little further from its light (C426-C bedroom 4) still turns that light into a fan, when it's plainly the nearest one."
+  "Plans: a BLOCK & WIRE FOR FAN note a little further from its light (C426-C bedroom 4) still turns that light into a fan, when it's plainly the nearest one.",
+  "Ceiling Heights with the A, B and C files in one plan: a basement option is found again (another copy of the electrical sheet hid the floor plan, and it said it couldn't find the option)."
  ],
  "everything": [
   "Koelbel is live: their plans (printed small, with grey walls) clean like any other builder.",
@@ -93,6 +94,7 @@
   "Plans: a tall BLOCK & WIRE FOR FAN note turns the light by its first line into a fan.",
   "Plans: a WP/GFCI written by an outlet, or a bare 220V by a range or dryer outlet, isn't kept as a note (the GFCI of the next outlet along isn't added to the range's 220V); a light's wire drawn past the edge of an exhaust fan box goes on to its switch.",
   "Ceiling Heights is several times faster when a plan has many sheets (the A, B and C files together): the sheets are read at the same time.",
-  "Plans: a BLOCK & WIRE FOR FAN note a little further from its light (C426-C bedroom 4) still turns that light into a fan, when it's plainly the nearest one."
+  "Plans: a BLOCK & WIRE FOR FAN note a little further from its light (C426-C bedroom 4) still turns that light into a fan, when it's plainly the nearest one.",
+  "Ceiling Heights with the A, B and C files in one plan: a basement option is found again (another copy of the electrical sheet hid the floor plan, and it said it couldn't find the option)."
  ]
 }

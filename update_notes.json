@@ -47,7 +47,8 @@
   "Plans: a sheet whose outlets and lights are drawn smaller than the builder's usual ones (American Legend C426) is matched at its own symbol size.",
   "Ceiling Heights is several times faster when a plan has many sheets (the A, B and C files together): the sheets are read at the same time.",
   "Plans: a BLOCK & WIRE FOR FAN note a little further from its light (C426-C bedroom 4) still turns that light into a fan, when it's plainly the nearest one.",
-  "Ceiling Heights with the A, B and C files in one plan: a basement option is found again (another copy of the electrical sheet hid the floor plan, and it said it couldn't find the option)."
+  "Ceiling Heights with the A, B and C files in one plan: a basement option is found again (another copy of the electrical sheet hid the floor plan, and it said it couldn't find the option).",
+  "Elevations: the title is kept when it sits beside the low end of the building (a walkout's slope) instead of under it, or runs past the edge of the box (it was dropped with every other word, C426-C)."
  ],
  "everything": [
   "Koelbel is live: their plans (printed small, with grey walls) clean like any other builder.",
@@ -105,6 +106,7 @@
   "Plans: a sheet whose outlets and lights are drawn smaller than the builder's usual ones (American Legend C426) is matched at its own symbol size.",
   "Ceiling Heights is several times faster when a plan has many sheets (the A, B and C files together): the sheets are read at the same time.",
   "Plans: a BLOCK & WIRE FOR FAN note a little further from its light (C426-C bedroom 4) still turns that light into a fan, when it's plainly the nearest one.",
-  "Ceiling Heights with the A, B and C files in one plan: a basement option is found again (another copy of the electrical sheet hid the floor plan, and it said it couldn't find the option)."
+  "Ceiling Heights with the A, B and C files in one plan: a basement option is found again (another copy of the electrical sheet hid the floor plan, and it said it couldn't find the option).",
+  "Elevations: the title is kept when it sits beside the low end of the building (a walkout's slope) instead of under it, or runs past the edge of the box (it was dropped with every other word, C426-C)."
  ]
 }

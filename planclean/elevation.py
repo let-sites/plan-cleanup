@@ -219,7 +219,7 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
         big = (b[3] - b[1]) >= 1.3 * med
         # ELEVATION in a small note on the building ('ELEVATION OVER GARAGE') isn't the title
         if re.match(r'SCALE', t): return True
-        if KEEP_WORDS.search(t) or re.search(r'ELEV|EVATION', t):     # (a title at the top of the view, in a cloud, too)
+        if KEEP_WORDS.search(t) or re.search(r'ELEV|EVATION|[A-Z]EVAT[A-Z]?[O0][NM]\b', t):     # (a title at the top of the view, in a cloud, too)
             return (b[3] - b[1]) >= 1.2 * med or b[1] >= Ybot - 4 or b[3] <= dregion[1] + 0.15 * (Ybot - dregion[1])
         return b[1] >= Ybot - 2 and big
     keep = [titleish(t, b) for t, b in boxes]
@@ -367,7 +367,8 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
         if max(rects[k][2] for k in on) - min(rects[k][0] for k in on) < 0.6 * w: continue      # a row along it, not a mark in it
         gone.add(i); gone.update(on); note_gone.update(on)
     # revision marks: clouds, and the numbered triangles (deltas) whose number was just taken off
-    gone |= {i for i in clouds if i not in below}
+    # (a cloud drawn tight round the title, C502-A: its scallops sit in the title's word boxes, but aren't its letters)
+    gone |= {i for i in clouds if i not in below or i in below_title}
     for i, p in enumerate(pl):
         if i in gone or i in below or pen_key(p) == opk: continue
         it = p['items']; r = rects[i]; size = max(r[2] - r[0], r[3] - r[1])
@@ -685,12 +686,13 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
             return tx(c.x, c.y)
         def tidy(t):
             t = re.sub(r'\bA(?=TH\b)', '4', t.upper()); t = re.sub(r'\bO[PD][T1I]?\.?(?=\s|$)', 'OPT.', t)
-            t = re.sub(r'EL[A-Z]?[VY]?AT[I1L]ON\b', ' ELEVATION', t)            # also glued on: 'RISHTELEVATION'
+            t = re.sub(r'EL[A-Z]?[VY]?AT[I1L]ON\b|[A-Z]EVAT[A-Z]?[O0][NM]\b', ' ELEVATION', t)     # also glued on: 'RISHTELEVATION', 'FRONTEMEVATON'
             t = re.split(r'\s*\(?\bTYP\b', t)[0]                 # '(TYP.)' starts a builder note that ran into the title
             t = re.sub(r'\bO[PD][T1I]?\.(?=\S)', 'OPT. ', t)          # 'OPT.RDCARGARAGE', 'ODT.WRD'
             toks = []
             t = re.sub(r'\b([A-Z]{6,})(\d)', r'\1 \2', t)          # words glued to a number: 'DROPGREATERTHAN3'
             t = re.sub(r'\b(\d)(CAR)', r'\1 \2', t)                 # and a number to a word: '4CARGARAGE'
+            t = re.sub(r'\b(\d(?:ND|RD|TH))(?=[A-Z]{3})', r'\1 ', t)     # '4THCARGARAGE'
             for tok in t.split():
                 if tok not in TITLE_VOCAB and len(tok) >= 3 and tok.isalpha():
                     parts = _split_words(tok)
@@ -790,7 +792,7 @@ def _title_lines(page, pl, M, dregion, Ybot, within=None, walls=None):
             if walls is None: return r[1] >= Ybot - 4
             over = [q[3] for q in walls if q[0] < r[2] and q[2] > r[0] and q[1] < r[1]]
             return r[1] >= (max(over) if over else Ybot) - 4
-        heads = [it for it in items if re.search(r'ELEV|EVATION|LEVAT|EL[EA]?[VY]?AT[I1L]ON', it[0]) and below(it[1])]
+        heads = [it for it in items if re.search(r'ELEV|EVATION|LEVAT|EL[EA]?[VY]?AT[I1L]ON|[A-Z]EVAT[A-Z]?[O0][NM]\b', it[0]) and below(it[1])]
         if within: heads = [it for it in heads if within[0] <= it[1][0] < within[2] and it[1][3] <= within[3] + 2]
         if not heads: continue
         head = max(heads, key=lambda it: it[2]['score'])
@@ -857,9 +859,9 @@ def looks_like_elevation(page, region, quick=False):
     if quick: return False if typed.strip() else None
     ps = [p for p in pl if in_region(p, b)]
     if not ps: return False
-    for sc in (1.5, 2.5):
+    for sc in (1.5, 2.5, 1.0):        # (big lettering, C502-A's FRONT ELEVATION, reads right only small)
         try: words = ocr._read_area(ps, b, page.rotation, sc)
         except Exception: return False
         txt = ' '.join(w['n'].upper() for w in words)
-        if re.search(r'ELEVAT|ELEV\b|EL[A-Z]?[VY]?AT[I1L]?[O0]N|LEVATI[O0]N', txt): return True     # misreads too: ELEYATION
+        if re.search(r'ELEVAT|ELEV\b|EL[A-Z]?[VY]?AT[I1L]?[O0]N|LEVATI[O0]N|[A-Z]EVAT[A-Z]?[O0][NM]\b|ELEV[A-Z]TI[O0]N', txt): return True     # misreads too: ELEYATION, FRONTEMEVATON, ELEVXTION
     return False

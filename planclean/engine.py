@@ -988,7 +988,10 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
                 if not near_note:
                     # a tall note ('BLOCK & / WIRE FOR / FAN') read from its last line: the light is by its first line
                     off = lambda h: min(gap((h['x'], h['y'], h['x'], h['y']), g['bb']) for g in group)
-                    h = min(cands, key=off); near_note = off(h) < 30
+                    ranked = sorted(cands, key=off); h = ranked[0]
+                    # a little further off (C426-C bedroom 4: 31 points above the note) when it's plainly the note's
+                    # light: the next one is more than twice as far
+                    near_note = off(h) < 30 or (off(h) < 45 and (len(ranked) == 1 or off(ranked[1]) > 2 * off(h)))
                 if near_note:
                     if h['cls'] != 'fan': h['review'] = 'Turned into a fan from the builder note'
                     h['cls'] = 'fan'; h['mods'].append('note: ' + ' '.join(g['text'] for g in group))

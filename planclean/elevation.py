@@ -577,7 +577,8 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
     # 7. level lines: a row of fine dashes along a level's label (PLATELINE, FLOORLINE) that was taken off, its
     #    dashes out past the walls (American Legend: each dash its own stroke, so none runs out past the house).
     #    The basement's are its foundation, drawn the same way: they stay.
-    lv = [b for t, b in drop_w if re.search(r'PLATE|FLOOR|LEVEL', t) and 'BASE' not in t]
+    # (a height written on the line, 13'-1 1/8" PL., is a plate line too: C502-A)
+    lv = [b for t, b in drop_w if re.search(r'PLATE|FLOOR|LEVEL|["\'] ?PL\b', t) and 'BASE' not in t]
     # a label the box cuts ('TELINE', 'OORLINE') marks a row only with a long dash in it: by a stone's hatch at the
     # sheet's edge its little strokes line up too
     lv_cut = [b for t, b in drop_w if re.search(r'TELINE|ORLINE', t) and not re.search(r'PLATE|FLOOR|LEVEL|BASE', t)]
@@ -662,6 +663,25 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
         if min(r[2] - r[0], r[3] - r[1]) < 8 or not any(_inside_frac(b, _grow(r, 1)) > 0.6 for b in drop_g.near(r)): continue
         inner = [k for k in range(len(pl)) if k != i and _inside_frac(rects[k], _grow(r, 0.5)) > 0.9]
         if inner and all(k in gone for k in inner): gone.add(i)
+    # a detail drawn in its own frame beside the elevation (C502-A: CORBEL BRACKET DETAIL 'A', N.T.S.): a closed box,
+    # small next to the box drawn, holding a note taken off that says DETAIL or N.T.S., and none of the building's
+    # outline running into it. All of it goes, its dimensions and its own bracket drawn in the outline's pen too.
+    # (the frame can reach past the box drawn, so it's looked for on the whole sheet)
+    darea = area(dregion)
+    tags = [b for t, b in drop_w if re.search(r'DETAIL|N\.?T\.?S\b', t)]
+    for p in (drawings if tags else ()):
+        if is_filled(p) or len(p['items']) != 1 or p['items'][0][0] not in ('re', 'qu'): continue
+        fr = _drect(p, M); fw, fh = fr[2] - fr[0], fr[3] - fr[1]
+        if min(fw, fh) < 40 or fw * fh > 0.3 * darea or inside(bx(p, 0)) < 0.5: continue
+        if not any(_inside_frac(b, _grow(fr, 1)) > 0.6 for b in tags): continue
+        inn = _grow(fr, -1)
+        def crosses(i):          # an outline stroke from outside that runs into the frame: the building, not a detail
+            if _inside_frac(rects[i], _grow(fr, 0.5)) > 0.9 or not touches(rects[i], fr, 0): return False
+            return any(inn[0] < x < inn[2] and inn[1] < y < inn[3]
+                       for q in polylines(pl[i]) for x, y in (tuple(pymupdf.Point(*v) * M) for v in q))
+        if any(i in below_title for i in range(len(pl)) if _inside_frac(rects[i], fr) > 0.5): continue
+        if any(crosses(i) for i, q in enumerate(pl) if pen_key(q) == opk): continue
+        gone.update(i for i in range(len(pl)) if i not in below and _inside_frac(rects[i], _grow(fr, 0.5)) > 0.9)
     tips = _Grid([(pt[0], pt[1], pt[0], pt[1]) for i in gone if not is_filled(pl[i]) for pt in ends[i]])
     for i, p in enumerate(pl):
         if i in gone or i in below or not is_filled(p): continue

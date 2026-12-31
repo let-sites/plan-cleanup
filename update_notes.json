@@ -52,7 +52,8 @@
   "Elevations: a revision cloud drawn tight round the title comes off too (its scallops were kept with the title's letters, C502-A front elevation).",
   "Elevations: a drawn FRONT ELEVATION title read with its L as an M or K ('FRONTEMEVATON') still counts, so the sheet is cleaned as an elevation, not a floor plan (C502-A 4th car garage), and '4THCARGARAGE' reads 4TH CAR GARAGE.",
   "Plans: a pantry switch right under its room name (C426-C alt. kitchen) is kept with its wire to the light, the room stays PANTRY (not PANTRY 1), and a hand-lettered title like '1ST FLR. ELECTRICAL PLAN - ALT. KITCHEN LAYOUT' is kept as the title.",
-  "Ceiling Heights: 8'-9 1/2\" CLG. read off drawn letters as 8'-Q I/2\" is read right (C426 Bath 4 and the basement rooms were given 8'-1 1/8\" or 8'-0\"), and a half-read 9'-1 1/8\" isn't snapped to a nearby 8'-9 1/8\"."
+  "Ceiling Heights: 8'-9 1/2\" CLG. read off drawn letters as 8'-Q I/2\" is read right (C426 Bath 4 and the basement rooms were given 8'-1 1/8\" or 8'-0\"), and a half-read 9'-1 1/8\" isn't snapped to a nearby 8'-9 1/8\".",
+  "Elevations: an elevation whose notes and dimensions are lettered with the same pen as the building is cleaned (C502-A rear elevation of the 4th car garage kept every note), and a dimension written up the side, or a two-line note's white patch, comes off too."
  ],
  "everything": [
   "Koelbel is live: their plans (printed small, with grey walls) clean like any other builder.",
@@ -115,6 +116,7 @@
   "Elevations: a revision cloud drawn tight round the title comes off too (its scallops were kept with the title's letters, C502-A front elevation).",
   "Elevations: a drawn FRONT ELEVATION title read with its L as an M or K ('FRONTEMEVATON') still counts, so the sheet is cleaned as an elevation, not a floor plan (C502-A 4th car garage), and '4THCARGARAGE' reads 4TH CAR GARAGE.",
   "Plans: a pantry switch right under its room name (C426-C alt. kitchen) is kept with its wire to the light, the room stays PANTRY (not PANTRY 1), and a hand-lettered title like '1ST FLR. ELECTRICAL PLAN - ALT. KITCHEN LAYOUT' is kept as the title.",
-  "Ceiling Heights: 8'-9 1/2\" CLG. read off drawn letters as 8'-Q I/2\" is read right (C426 Bath 4 and the basement rooms were given 8'-1 1/8\" or 8'-0\"), and a half-read 9'-1 1/8\" isn't snapped to a nearby 8'-9 1/8\"."
+  "Ceiling Heights: 8'-9 1/2\" CLG. read off drawn letters as 8'-Q I/2\" is read right (C426 Bath 4 and the basement rooms were given 8'-1 1/8\" or 8'-0\"), and a half-read 9'-1 1/8\" isn't snapped to a nearby 8'-9 1/8\".",
+  "Elevations: an elevation whose notes and dimensions are lettered with the same pen as the building is cleaned (C502-A rear elevation of the 4th car garage kept every note), and a dimension written up the side, or a two-line note's white patch, comes off too."
  ]
 }

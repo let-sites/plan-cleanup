@@ -16,6 +16,8 @@ def fix_reading(n):
     if not re.search(CLG, n.upper()): return n
     n = re.sub(r"(?<![A-Z0-9])[QqgO](?=' ?-)", '9', n)                 # Q'-1 1/8" CLG. -> 9'-1 1/8" CLG.
     n = re.sub(r"(?<=\d)[QqgO](?=' ?-)", '9', n)                       # 1Q'-0" -> 19'-0"
+    n = re.sub(r"(\d' ?- ?)[QqgO](?= ?(\d|[I1l|]/\d))", r'\g<1>9', n)       # 8'-Q I/2" CLG. -> 8'-9 I/2" CLG. (C426 Bath 4)
+    n = re.sub(r"(?<=\d )[I|l](?=/\d)", '1', n)                          # 8'-9 I/2" -> 8'-9 1/2"
     return re.sub(r'\bYARIES\b', 'VARIES', n)
 
 # Heights builders use again and again: a half-misread one snaps to the closest of these (or of the ones read
@@ -27,6 +29,11 @@ LOOSE_CLG = re.compile(r"C[L1I|][GC6]")
 def _squash(n):
     return re.sub(r'[^A-Z0-9/]', '', n.upper().replace('Q', '9'))
 
+def _ones(n):
+    """_squash, with an I, L, T or | among the figures (before the CLG.) read as the 1 it usually is."""
+    n = _squash(n); k = n.find('C')
+    return re.sub(r'[ILT|]', '1', n[:k] if k >= 0 else n) + (n[k:] if k >= 0 else '')
+
 def snap_heights(words):
     """OCR words that look like a ceiling height but don't read as one: snap them to the closest known height."""
     clean = [w['n'] for w in words if is_height(w['n'].upper())]
@@ -35,7 +42,9 @@ def snap_heights(words):
     for w in words:
         n = w['n'].upper()
         if not is_height(n) and LOOSE_CLG.search(n) and (re.search(r"\d|Q", n) or 'VAR' in n or 'YAR' in n):
-            best = max(stds, key=lambda t: difflib.SequenceMatcher(None, _squash(n), _squash(t)).ratio())
+            # (two as close: the one that matches when a 1 read as I, L or T is a 1, C407's 9'-T I/8" and 9'-L I/8")
+            best = max(stds, key=lambda t: (difflib.SequenceMatcher(None, _squash(n), _squash(t)).ratio(),
+                                            difflib.SequenceMatcher(None, _ones(n), _ones(t)).ratio()))
             if difflib.SequenceMatcher(None, _squash(n), _squash(best)).ratio() >= 0.6: w = dict(w, n=best, snapped=True)
         out.append(w)
     return out

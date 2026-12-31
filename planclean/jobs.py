@@ -59,7 +59,7 @@ def read_title(pdf_path, page_index, region):
         else: lines.append({'c': c, 'h': r.height, 'w': [(w, r)]})
     for L in lines: L['t'] = ' '.join(w['n'].upper() for w, r in sorted(L['w'], key=lambda wr: wr[1].x0))
     # the title: a line naming a drawing (ELEVATION, PLAN...), nearest the box's top or bottom edge
-    named = [L for L in lines if re.search(r'EL[EA]?[VY]AT|\bPLAN\b|ELECTR|LIGHTING|SECT[I1]', L['t'])] or lines
+    named = [L for L in lines if re.search(r'EL[EA]?[VY]AT|[A-Z]EVAT[A-Z]?[O0][NM]\b|\bPLAN\b|ELECTR|LIGHTING|SECT[I1]', L['t'])] or lines
     L = min(named, key=lambda L: min(abs(L['c'] - d.y0), abs(L['c'] - d.y1)))
     i = lines.index(L)
     title = L['t'] + (' ' + lines[i + 1]['t'] if i + 1 < len(lines) and lines[i + 1]['c'] - L['c'] < 1.8 * L['h']
@@ -75,7 +75,8 @@ def kind_from_title(t):
     if re.search(r'SECT[I1][O0]N', t) and not re.search(r'WALL\s*SECT', t): return 'section'
     if re.search(r'\bRCP\b|REFLECTED', t): return 'option' if re.search(r'\bOPT(\.|ION|IONAL)?\b', t) else 'plan'
     t = re.sub(r'EL[EA]?[VY]AT[O0]R', '', t)       # an elevator's plan isn't an elevation
-    if re.search(r'EL[EA]?[VY]AT|ELEV\b|LEVATI[O0]N', t): return 'elevation'
+    # (misreads too: the L of a drawn ELEVATION read as M or K, 'FRONTEMEVATON', C502-A)
+    if re.search(r'EL[EA]?[VY]AT|ELEV\b|LEVATI[O0]N|[A-Z]EVAT[A-Z]?[O0][NM]\b', t): return 'elevation'
     if re.search(r'\bOPT(\.|ION|IONAL)?\b', t): return 'option'
     if re.search(r'ELECTR|LIGHTING|POWER', t): return 'plan'
     if re.search(r'FL(OO|O0|0O|00)R\s*PLAN|\bPLAN\b', t): return 'blank'

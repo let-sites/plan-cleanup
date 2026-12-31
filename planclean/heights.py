@@ -150,44 +150,102 @@ def _bezier(it, T):
     a, b, c, d = (np.array(v) for v in it[1:5])
     return (1 - T) ** 3 * a + 3 * (1 - T) ** 2 * T * b + 3 * (1 - T) * T ** 2 * c + T ** 3 * d
 
+def _draw_sheet(page):
+    """A sheet's longer lines drawn half a pixel a point (before the blur), and the boxes of its small drawn writing."""
+    import cv2, numpy as np
+    r = page.rect if page.rotation % 180 == 0 else page.mediabox
+    img = np.zeros((int(r.height * 0.5) + 1, int(r.width * 0.5) + 1), np.uint8)
+    T = np.linspace(0, 1, 10)[:, None]
+    small = []
+    # every piece's points go in one list, turned into pixels all at once (the same sums as piece by piece)
+    pts, pieces, filled = [], [], []
+    for p in page.get_cdrawings():
+        x0, y0, x1, y1 = p['rect']
+        fill = p['type'] in ('f', 'fs')
+        if not fill and max(x1 - x0, y1 - y0) < 30: small.append((x0, y0, x1, y1))     # drawn letters (_letter_count)
+        if max(x1 - x0, y1 - y0) <= 12: continue
+        pcs = []
+        for it in p['items']:
+            c = it[0]
+            if c == 'l': pcs.append((it[1], it[2]))
+            elif c == 'c': pcs.append([tuple(v) for v in _bezier(it, T).tolist()])
+            elif c == 're':
+                a, b, cc, d = it[1]; pcs.append(((a, b), (cc, b), (cc, d), (a, d), (a, b)))
+            elif c == 'qu':
+                q = it[1]; pcs.append((q[0], q[1], q[3], q[2], q[0]))
+        if fill and len(pcs) > 3:     # a solid drawn as triangles: their shared edges aren't lines (vec.polylines)
+            keys = [tuple(sorted([(round(float(pc[0][0]), 2), round(float(pc[0][1]), 2)), (round(float(pc[-1][0]), 2), round(float(pc[-1][1]), 2))]))
+                    if len(pc) == 2 else None for pc in pcs]
+            seen = {}
+            for kk in keys:
+                if kk is not None: seen[kk] = seen.get(kk, 0) + 1
+            pcs = [pc for pc, kk in zip(pcs, keys) if kk is None or seen[kk] == 1] or pcs
+        for pc in pcs:
+            pieces.append((len(pts), len(pts) + len(pc))); filled.append(fill and len(pc) > 2)
+            pts.extend(pc)
+    P = ((np.array(pts, np.float64).reshape(-1, 2) - [r.x0, r.y0]) * 8).round().astype(np.int32)     # half a pixel a point, in 16ths
+    lines = [P[a:b] for a, b in pieces]
+    for q, f in zip(lines, filled):
+        if f: cv2.fillPoly(img, [q], 255, cv2.LINE_AA, shift=4)     # one by one: together, overlaps cancel out
+    if lines: cv2.polylines(img, lines, False, 255, 1, cv2.LINE_AA, shift=4)
+    return img, np.array(small, float).reshape(-1, 4), ocr.typed_words(page_text(page), page.rotation)
+
+def _keep(k, drawn):
+    import cv2, numpy as np
+    img, small, typed = drawn
+    _SHEETS[k] = (cv2.GaussianBlur(img.astype(np.float32), (0, 0), 1.5), typed)
+    _SMALL[k] = small
+
 def sheet_look(page):
     """A sheet's longer lines as a small blurred picture (half a pixel a point, in the sheet's own points: the same
     picture _blurred(_strokes(...)) makes) and its typed words. Drawn straight from the PDF's own list of lines,
     a few times quicker than reading each one in, and the same sheets are searched again for every box, so each
     is kept once made."""
-    import cv2, numpy as np
     k = (page.parent.name, page.number, page.rotation)
-    if k not in _SHEETS:
-        r = page.rect if page.rotation % 180 == 0 else page.mediabox
-        img = np.zeros((int(r.height * 0.5) + 1, int(r.width * 0.5) + 1), np.uint8)
-        T = np.linspace(0, 1, 10)[:, None]
-        lines, fills, small = [], [], []
-        for p in page.get_cdrawings():
-            x0, y0, x1, y1 = p['rect']
-            if p['type'] not in ('f', 'fs') and max(x1 - x0, y1 - y0) < 30: small.append((x0, y0, x1, y1))     # drawn letters (_letter_count)
-            if max(x1 - x0, y1 - y0) <= 12: continue
-            pcs = []
-            for it in p['items']:
-                if it[0] == 'l': pcs.append(np.array([it[1], it[2]]))
-                elif it[0] == 'c': pcs.append(_bezier(it, T))
-                elif it[0] == 're':
-                    a, b, c, d = it[1]; pcs.append(np.array([[a, b], [c, b], [c, d], [a, d], [a, b]]))
-                elif it[0] == 'qu':
-                    q = it[1]; pcs.append(np.array([q[0], q[1], q[3], q[2], q[0]]))
-            if p['type'] in ('f', 'fs') and len(pcs) > 3:     # a solid drawn as triangles: their shared edges aren't lines (vec.polylines)
-                key = lambda q: tuple(sorted([(round(float(q[0][0]), 2), round(float(q[0][1]), 2)), (round(float(q[-1][0]), 2), round(float(q[-1][1]), 2))]))
-                seen = {}
-                for pc in pcs:
-                    if len(pc) == 2: seen[key(pc)] = seen.get(key(pc), 0) + 1
-                pcs = [pc for pc in pcs if len(pc) != 2 or seen[key(pc)] == 1] or pcs
-            q = [((pc - [r.x0, r.y0]) * 8).round().astype(np.int32) for pc in pcs]     # half a pixel a point, in 16ths
-            lines += q
-            if p['type'] in ('f', 'fs'): fills += [x for x in q if len(x) > 2]
-        for f in fills: cv2.fillPoly(img, [f], 255, cv2.LINE_AA, shift=4)     # one by one: together, overlaps cancel out
-        if lines: cv2.polylines(img, lines, False, 255, 1, cv2.LINE_AA, shift=4)
-        _SHEETS[k] = (cv2.GaussianBlur(img.astype(np.float32), (0, 0), 1.5), ocr.typed_words(page_text(page), page.rotation))
-        _SMALL[k] = np.array(small, float).reshape(-1, 4)
+    if k not in _SHEETS: _keep(k, _draw_sheet(page))
     return _SHEETS[k]
+
+def _draw_pages(path, count, pages):
+    """In a helper process: the sheets [(number, rotation)] of one file, drawn as _draw_sheet does."""
+    import pymupdf
+    doc = pymupdf.open(path); out = []
+    if len(doc) != count: return out      # the file changed on disk since it was opened: drawn from the open copy
+    for n, rot in pages:
+        pg = doc[n]
+        if pg.rotation != rot: pg.set_rotation(rot)
+        out.append((n, rot, _draw_sheet(pg)))
+    return out
+
+def read_sheets(pages, progress=lambda m: None, workers=None):
+    """Draw the sheets not kept yet, several at once in helper processes (each sheet takes a good part of a
+    second, and a plan with three elevations' files has a hundred of them). The pictures are the very same
+    sheet_look makes; a sheet whose file can't be opened again from disk is drawn here."""
+    import os
+    todo, by_file, counts = [], {}, {}
+    for pg in pages:
+        k = (pg.parent.name, pg.number, pg.rotation)
+        if k in _SHEETS or k in todo: continue
+        todo.append(k)
+        if pg.parent.name and os.path.isfile(pg.parent.name):
+            by_file.setdefault(pg.parent.name, []).append(k); counts[pg.parent.name] = pg.parent.page_count
+    workers = workers or min(8, max((os.cpu_count() or 2) - 1, 1))
+    if sum(len(v) for v in by_file.values()) < 6 or workers < 2: return
+    chunks = []         # each file in a few runs of pages: a helper opens its file once for the lot
+    per = max(2, -(-sum(len(v) for v in by_file.values()) // (2 * workers)))
+    for path, ks in by_file.items():
+        for i in range(0, len(ks), per): chunks.append((path, [(n, rot) for _, n, rot in ks[i:i + per]]))
+    try:
+        import multiprocessing as mp
+        from concurrent.futures import ProcessPoolExecutor, as_completed
+        done, total = 0, sum(len(c[1]) for c in chunks)
+        with ProcessPoolExecutor(min(workers, len(chunks)), mp_context=mp.get_context('spawn')) as ex:
+            futs = {ex.submit(_draw_pages, path, counts[path], pgs): path for path, pgs in chunks}
+            for f in as_completed(futs):
+                for n, rot, drawn in f.result():
+                    _keep((futs[f], n, rot), drawn); done += 1
+                progress(f'Reading the sheets ({done} of {total})')
+    except Exception:
+        pass            # no helper processes here: what's left is drawn one by one as it's looked at
 
 _SMALL = {}
 
@@ -315,6 +373,7 @@ def _find_direct(area_paths, region, sheets, progress=lambda m: None, min_score=
     matches = []
     seen = set()        # the same page added twice (the same file in the plan again): searched and read once
     sheets = [sp for sp in sheets if (sp[1].parent.name, sp[1].number) not in seen and not seen.add((sp[1].parent.name, sp[1].number))]
+    read_sheets([pg for _, pg in sheets], progress)
     for n, (key, pg) in enumerate(sheets):
         progress(f'Looking for the floor plan ({n + 1} of {len(sheets)} sheets)')
         o, typed = sheet_look(pg)

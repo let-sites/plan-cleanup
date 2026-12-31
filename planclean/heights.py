@@ -392,7 +392,13 @@ def _find_direct(area_paths, region, sheets, progress=lambda m: None, min_score=
         s, key, pg, typed, (dx, dy) = m
         return s >= 0.9 and len(typed) < 20 and abs(_letter_count(pg, (region[0] - dx, region[1] - dy, region[2] - dx, region[3] - dy)) - mine_letters) <= 0.05 * mine_letters
     top = next((m[0] for m in matches if not copy(m)), matches[0][0])
-    matches = [m for m in matches if m[0] >= top - 0.3][:24]
+    near_top = [m for m in matches if m[0] >= top - 0.3][:24]
+    # a twin of this sheet that isn't a copy (the A file's basement electrical with less writing, C426-C) can set
+    # the top: when nothing near it is written like a floor plan, the floor plans further down still count
+    written = lambda m: _letter_count(m[2], (region[0] - m[4][0], region[1] - m[4][1], region[2] - m[4][0], region[3] - m[4][1])) >= 1.3 * mine_letters
+    if not any(len(m[3]) >= 20 or written(m) for m in near_top):
+        near_top = (near_top + [m for m in matches if m[0] < top - 0.3 and len(m[3]) < 20 and written(m)])[:24]
+    matches = near_top
     # Heights are words: a sheet of typed words says at once whether it has some there. Drawn letters have to be
     # read (seconds each), so the likeliest sheet goes first: the floor plan carries far more writing in the area
     # (dimensions, notes, the heights) than this sheet or its twins (the other electrical and plumbing sheets).

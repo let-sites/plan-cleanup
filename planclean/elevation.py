@@ -91,14 +91,20 @@ def outline_pen(paths, M, width):
     by = defaultdict(list)
     for p in paths:
         if not is_filled(p): by[pen_key(p)].append(p)
-    best = None
+    best = None; other = None
     for k, ps in by.items():
         rs = [_drect(p, M) for p in ps]
         span = max(r[2] for r in rs) - min(r[0] for r in rs)
         w = ps[0].get('width') or 0
         # (a pen of nothing but short strokes is lettering, the title's: never the building)
         if sum(1 for r in rs if max(r[2] - r[0], r[3] - r[1]) > 40) < 2: continue
-        if len(ps) >= 5 and span > 0.3 * width and (best is None or w > best[0]): best = (w, k)
+        if not (len(ps) >= 5 and span > 0.3 * width): continue
+        if best is None or w > best[0]: best = (w, k)
+        # (nor, when another pen runs across the box too, one that is nearly all letters with a few dimension lines:
+        # C502-A's rear elevation of the 4th car garage, its notes and the building drawn in the same width)
+        if len(ps) >= 50 and sum(1 for r in rs if max(r[2] - r[0], r[3] - r[1]) < 12) >= 0.9 * len(ps): continue
+        if other is None or w > other[0]: other = (w, k)
+    if best and other: best = other
     return best[1] if best else None
 
 
@@ -216,7 +222,7 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
     hs = sorted(b[3] - b[1] for _, b in boxes) or [0]
     med = hs[len(hs) // 2]
     def titleish(t, b):
-        big = (b[3] - b[1]) >= 1.3 * med
+        big = min(b[3] - b[1], b[2] - b[0]) >= 1.3 * med      # (a dimension written up the side is tall, its letters aren't: C502-A)
         # ELEVATION in a small note on the building ('ELEVATION OVER GARAGE') isn't the title
         if re.match(r'SCALE', t): return True
         if KEEP_WORDS.search(t) or re.search(r'ELEV|EVATION|[A-Z]EVAT[A-Z]?[O0][NM]\b', t):     # (a title at the top of the view, in a cloud, too)
@@ -359,7 +365,7 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
     for i, p in enumerate(pl):
         if i in gone or i in below or not is_filled(p) or pen_key(p) != 'fill #ffffff': continue
         r = rects[i]; w, h = r[2] - r[0], r[3] - r[1]
-        if not (4 <= h <= 14 and 2.5 * h <= w <= 120): continue
+        if not (4 <= h <= 30 and 2.5 * h <= w <= 120): continue      # (two lines of a note too: C502-A's SIDING AS / SPEC'D)
         on = [k for k in range(i + 1, len(pl)) if _inside_frac(rects[k], _grow(r, 0.5)) > 0.8]
         if len(on) < 5 or any(k in below or pen_key(pl[k]) == opk or is_filled(pl[k])
                               or max(rects[k][2] - rects[k][0], rects[k][3] - rects[k][1]) >= 10 for k in on): continue

@@ -257,14 +257,18 @@ def sample_lines_dir(paths, step=0.5):
     return np.vstack(pts), np.vstack(dirs)
 
 
-def working_page(path, index, f=1.0):
+def working_page(path, index, f=1.0, pens=1.0, turn=0):
     """The page as it's read for cleaning and teaching: upright (a turned sheet turned the right way, so the drawing
     and its words come out the way they're read) and f times bigger (a sheet printed small, read at full size).
+    pens: how heavy the sheet's lines are drawn next to the builder's usual ones; they're read as the usual weight.
+    turn: quarter turns (degrees) to give it on top of the page's own, where its words read sideways.
     Returns (page, M, keep): M maps the sheet's own points to the working page's; hold on to keep while using page.
     None when the sheet is upright and full size already."""
     import pymupdf
-    src = pymupdf.open(path); p = src[index]; rot = p.rotation
-    if not rot and abs(f - 1.0) < 1e-6: return None
+    src = pymupdf.open(path); p = src[index]
+    if turn: p.set_rotation((p.rotation + turn) % 360)
+    rot = p.rotation
+    if not rot and abs(f - 1.0) < 1e-6 and pens == 1.0: return None
     M = p.rotation_matrix * pymupdf.Matrix(f, f)
     W, H = p.rect.width * f, p.rect.height * f
     if rot: p.set_rotation(0)
@@ -276,12 +280,12 @@ def working_page(path, index, f=1.0):
         n.show_pdf_page(n.rect, src, index, rotate=-rot)
     finally:
         if squeeze: pymupdf.JM_compress_buffer = squeeze
-    return WorkingPage(n, f), M, (src, out)
+    return WorkingPage(n, f * pens), M, (src, out)
 
 
 class WorkingPage:
     """The working page, with each line's pen weight as drawn on the sheet itself: enlarging the page thickens every
-    line too, and the builder's pens (taught on the sheet) are known by their weight."""
+    line too, and the builder's pens (taught on the sheet) are known by their weight. f: how much heavier they come out."""
     def __init__(self, page, f):
         self._page, self._f, self._d = page, f, None
     def get_drawings(self, *a, **k):

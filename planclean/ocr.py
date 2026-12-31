@@ -176,6 +176,31 @@ def _read_area(paths, region, page_rotation, scale, holes=False, turns=(0, 1), m
                               size=min(dbb[2] - dbb[0], dbb[3] - dbb[1]), vert=vert))
     return words
 
+def sideways(page, region):
+    """The turn (90 or 270 degrees) that puts this page's words upright, when nearly all of them read sideways: a
+    sheet saved on its side. 0: they read across, as usual, or there are too few to say."""
+    from .vec import in_region, page_text
+    typed = [t for t in page_text(page, region) if len(t['text']) >= 4]
+    if len(typed) >= 12:
+        up = sum(abs(t['dir'][1]) > 0.9 for t in typed)
+        if up < 0.8 * len(typed): return 0
+        return 90 if sum(t['dir'][1] for t in typed) < 0 else 270
+    # drawn letters: letter-sized strokes that run together into words, longer across or longer up the page
+    ls = [p for p in page.get_drawings() if 2 <= max(p['rect'].width, p['rect'].height) <= 14 and in_region(p, region)]
+    im = cv2.dilate((raster(ls, region, 1.0) > 40).astype(np.uint8), np.ones((3, 3), np.uint8))
+    st = cv2.connectedComponentsWithStats(im, connectivity=8)[2][1:]; w, h = st[:, 2] - 2, st[:, 3] - 2
+    across = (w >= 25) & (h >= 5) & (h <= 16) & (w >= 2.2 * h); up = (h >= 25) & (w >= 5) & (w <= 16) & (h >= 2.2 * w)
+    if up.sum() < 12 or h[up].sum() < 4 * w[across].sum(): return 0
+    # which way up: the longest few, read both ways
+    score = {90: 0.0, 270: 0.0}
+    for x, y, bw, bh, _ in st[up][np.argsort(-h[up])[:8]]:
+        b = (region[0] + x - 10, region[1] + y - 10, region[0] + x + bw + 10, region[1] + y + bh + 10)
+        near = [p for p in ls if in_region(p, b)]
+        for t in score:
+            score[t] += sum(q['score'] * len(q['n']) for q in _read_area(near, b, t, 4, turns=(0,)) if len(q['n']) >= 3 and q['score'] >= 0.6)
+    t = max(score, key=score.get)
+    return t if score[t] > 1.5 * score[360 - t] and score[t] >= 12 else 0
+
 def typed_words(lines, page_rotation=0):
     """Typed PDF text as words, the same shape the text reader gives (exact, so no reading needed)."""
     out = []
@@ -203,7 +228,8 @@ def _axes(w):
     x0, y0, x1, y1 = w['dbb']
     return ((-y1, -y0), (x0, x1)) if w['vert'] else ((x0, x1), (y0, y1))
 
-def merge_same_line(words, gap_max=6, size_tol=3.5):
+def merge_same_line(words, zoom=1.0, gap_max=6, size_tol=3.5):
+    gap_max *= zoom; size_tol *= zoom       # (zoom: how much bigger than usual the sheet is being read)
     changed = True
     while changed:
         changed = False
@@ -220,7 +246,7 @@ def merge_same_line(words, gap_max=6, size_tol=3.5):
             if changed: break
     return words
 
-def stack_lines(words):
+def stack_lines(words, zoom=1.0):
     """Join stacked note lines (e.g. 'TO LIGHT' over 'ABV') into one multi-line note."""
     for w in words: w.setdefault('lines', [w['n']])
     merged = True
@@ -232,7 +258,7 @@ def stack_lines(words):
                 (aa, ap), (ba, bp) = _axes(a), _axes(b)
                 if ap[0] > bp[0]: continue          # a must be the upper line
                 ov = min(aa[1], ba[1]) - max(aa[0], ba[0]); gap = bp[0] - ap[1]
-                if ov > 5 and gap < 6:
+                if ov > 5 * zoom and gap < 6 * zoom:
                     a['lines'] = a['lines'] + b['lines']; _absorb(a, b)
                     words.remove(b); merged = True; break
             if merged: break

@@ -39,6 +39,32 @@ TITLE_H = 9.0          # inches: the sheet title's text height (Settings.text_he
 # a dimension or centre-line mark the builder typed (2'-6", (TYP.), CL): not a note
 DIMENSION = re.compile(r"\d+' ?(-? ?\d+( \d/\d)?\"?)?|\d+\"|\(TYP\.?\)|C/?L")
 
+def joined_on(building, rest, tol=0.35):
+    """The strokes of rest that carry on from the building's own lines, end to end (a wall's jog, a window's side, a
+    tub's edge), and what carries on from those. A wire runs from symbol to symbol: its ends are on no wall's end."""
+    cell = lambda v: (int(math.floor(v[0] / tol)), int(math.floor(v[1] / tol)))
+    def ends(p):
+        out = []
+        for q in polylines(p):
+            if len(q) > 1: out += [q[0], q[-1]] if len(q) > 5 else list(q)
+        return out
+    at = {}; E = {id(p): ends(p) for p in rest}
+    for p in building:
+        for v in ends(p): at[cell(v)] = 1
+    got = set(); grew = True
+    while grew:
+        grew = False
+        for p in rest:
+            if id(p) in got or not E[id(p)]: continue
+            for v in (E[id(p)][0], E[id(p)][-1]):
+                i, j = cell(v)
+                if any((i + a, j + b) in at for a in (-1, 0, 1) for b in (-1, 0, 1)):
+                    got.add(id(p)); grew = True
+                    for v in E[id(p)]: at[cell(v)] = 1
+                    break
+    return got
+
+
 def paired_walls(paths, K, thick=(3.0, 9.0), least=12.0):
     """ids of paths that are wall faces: straight, square to the sheet, with another such line a wall's thickness
     (3 to 9 inches) away running alongside it for at least a foot. K: inches per point."""
@@ -173,11 +199,11 @@ def blank_leaders_of(pl, boxes, role):
 SHEET_REF = re.compile(r'^[A-Z]{1,2}-?\d{1,2}(\.\d{1,2})?[A-Z]?$')
 
 
-def drawn_letters(pl):
+def drawn_letters(pl, most=20):
     """Letters drawn as filled outlines, one shape per letter (Koelbel's text): small filled shapes with many
     pieces, when there are enough of them to be lettering (a few dots or arrow heads aren't)."""
     g = [p for p in pl if is_filled(p) and p.get('fill') not in (None, (1.0, 1.0, 1.0))
-         and max(p['rect'].width, p['rect'].height) <= 20 and len(p['items']) >= 4]      # (a dash or an apostrophe is 4 lines)
+         and max(p['rect'].width, p['rect'].height) <= most and len(p['items']) >= 4]      # (a dash or an apostrophe is 4 lines)
     # lettering has letters with holes (A, B, D, O, 0, 8...): a plan's dots and arrow heads don't
     from .vec import contours
     if sum(len(p['items']) >= 6 and len(contours(p)) >= 2 for p in g) < 10: return []
@@ -507,11 +533,22 @@ def shows_electrical(hits):
     return len(good) >= 6 and sum(1 for v in n.values() if v >= 2) >= 2
 
 
+def true_size(paths, role, zoom):
+    """The same paths as they are on the sheet itself, for looking for its lettering's frames and marks by their size:
+    (paths, their role)."""
+    if zoom == 1.0: return paths, role
+    import pymupdf
+    m = pymupdf.Matrix(1 / zoom, 1 / zoom); of = {}
+    out = [dict(p, rect=p['rect'] * m, items=[tuple(v * m if hasattr(v, 'transform') else v for v in i) for i in p['items']]) for p in paths]
+    of = {id(q): p for q, p in zip(out, paths)}
+    return out, lambda q: role(of[id(q)])
+
 def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: None, blank=False) -> Result:
     """blank: a floor plan with no electrical on it. Only the building, room names and ceiling heights are kept
     (no symbols or wiring, no other notes or their leaders), ready for electrical to go on later.
     blank='auto': its title says floor plan, but switches, outlets and lights on it make it an electrical plan."""
     K = profile.inches_per_pt
+    zoom = getattr(profile, 'zoom', 1.0)     # (enlarged so its small symbols are the usual size: its lettering and marks are this much bigger)
     x0, y0 = region[0], region[1]
     def tx(x, y): return ((x - x0) * K, -(y - y0) * K)
     res = Result(); res.to_page = lambda X, Y: (X / K + x0, -Y / K + y0)
@@ -564,7 +601,8 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
     texts = page_text(page, region, exclude)            # typed text (some builders), not letters drawn as lines
     # only short typed text belongs to a symbol (the S of a switch, the D of a disk light): a note's letters
     # ('WALL LIGHT IS SELECTED') can line up like a symbol
-    sym_texts = [l for l in texts if len(l['text'].strip()) <= 3]
+    # (and an outlet's GFI or WP is a note beside it: printed over its ring, it would hide the outlet)
+    sym_texts = [l for l in texts if len(l['text'].strip()) <= 3 and not re.fullmatch(r'GF[CI]I?|WP|CLG', l['text'].strip().upper())]
     img = detect.symbol_image(symbolish, region, sym_texts)
     s_runs = s_boxes = []
     if tiny: s_boxes = detect.stroke_glyph_boxes(symbolish, tiny)
@@ -572,7 +610,6 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
     if tiny: anc = detect.on_strokes(anc, symbolish)
     OUTLET_CLS = ('outlet', 'switched_outlet', 'outlet_240', 'ceiling_outlet', 'floor_outlet')
     examples = usable_examples(page, profile, full, allp)
-    examples, sym_f = detect.sized_to_sheet(examples, elec)       # symbols drawn smaller than the builder's usual ones
     hits = detect.classify(img, region, examples, anc, weak=0.12, weak_cls=OUTLET_CLS, glyph_reach=3.0 if tiny else 0.0)
     if tiny:
         hits += detect.gang_ends(img, region, examples, anc, hits)
@@ -679,6 +716,10 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
     if bt: hits = [h for h in hits if not any(math.hypot(h['x'] - x, h['y'] - y) < 6 for x, y in bt)]
     hits += detectors_by_letter(hits, [p for p in symbolish if role(p) == 'electrical'], texts)
     hits += detectors_filled(hits, pl, lambda p: role(p) == 'electrical')
+    # three or more detectors within two feet of one another are a cooktop's burners
+    det = [h for h in hits if h['cls'] in ('smoke', 'co_smoke')]
+    burner = {id(h) for h in det if sum(math.hypot(h['x'] - g['x'], h['y'] - g['y']) * K < 24 for g in det) >= 3}
+    if burner: hits = [h for h in hits if id(h) not in burner]
     half = filled_outlets(pl, tiny)
     for x, y, hw, hh in half:
         # an outlet found there is this switched one
@@ -752,15 +793,15 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
     # written back as clean text, the same as any other builder lettering. Both readings run side by side (the
     # reader leaves half the computer idle); each gives just what it gave on its own.
     glyph_ids = set()
-    gl = drawn_letters(pl)
+    gl = drawn_letters(pl, 20 * zoom)
     lettering = None
     if gl:
         from concurrent.futures import ThreadPoolExecutor
         pool = ThreadPoolExecutor(1)
-        lettering = pool.submit(ocr.read_words, gl, region, page.rotation, holes=True); pool.shutdown(wait=False)
+        lettering = pool.submit(ocr.read_words, gl, region, page.rotation, 4 / zoom, holes=True); pool.shutdown(wait=False)
     # (Koelbel letters everything in filled outlines: its wiring pen holds no words)
-    words = ocr.read_words(elec, region, page.rotation) if len(texts) < 15 and not (tiny and gl) else []   # page-fixed tiles: the box drawn doesn't change a word
-    if texts: words = ocr.merge_same_line(words + ocr.typed_words(texts, page.rotation))
+    words = ocr.read_words(elec, region, page.rotation, 4 / zoom) if len(texts) < 15 and not (tiny and gl) else []   # page-fixed tiles: the box drawn doesn't change a word
+    if texts: words = ocr.merge_same_line(words + ocr.typed_words(texts, page.rotation), zoom)
     # (a lone letter or digit is left for the marks around it: a grid bubble's A, a keynote's 2)
     if gl:
         progress('Reading lettering')
@@ -768,11 +809,11 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         for w in gw: w['drawn'] = True
         for p in pl:
             r = p['rect']
-            if not is_filled(p) or max(r.width, r.height) > 20: continue
+            if not is_filled(p) or max(r.width, r.height) > 20 * zoom: continue
             cx, cy = (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2
             if any(w['bb'][0] - 1.5 <= cx <= w['bb'][2] + 1.5 and w['bb'][1] - 1.5 <= cy <= w['bb'][3] + 1.5 for w in gw):
                 glyph_ids.add(id(p))
-        words = ocr.merge_same_line(words + gw)
+        words = ocr.merge_same_line(words + gw, zoom)
     # the builder's section callouts go, with the sheet numbers written in them
     marks, rings = section_marks(pl, words)
     if rings: words = [w for w in words if not any(math.hypot(w['cx'] - x, w['cy'] - y) < r for x, y, r in rings)]
@@ -783,7 +824,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
     # Sheet titles ('ELECTRICAL PLAN - OPT. 4TH CAR GARAGE') are often lettered with the wall pen: read big
     # lettering from short open strokes of the other pens too, and turn it into a clean title.
     letters = [p for p in pl if role(p) in ('wall', 'misc', 'casework') and not is_filled(p)
-               and max(p['rect'].width, p['rect'].height) < 30]
+               and max(p['rect'].width, p['rect'].height) < 30 * zoom]
     VOCAB = ({t for k in profile.room_names for t in k.split()} |
              {'ELECTRICAL', 'ELECTRIC', 'PLAN', 'OPT.', 'OPTIONAL', 'CAR', 'BAY', 'SCALE', 'FLOOR', 'FIRST', 'SECOND', 'LIGHTING',
               'SPACE', 'READY', 'SPRINKLER', 'ABOVE', 'BELOW', 'LIGHT', 'SWITCH', 'FUTURE', 'PRE-WIRE', 'APPLIANCES',
@@ -823,8 +864,8 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         # sizes and keep, for each spot, the reading that makes the most sense
         cands = []
         for sc in (1.5, 2.0, 2.5):
-            cands += [w for w in ocr.merge_same_line(ocr._read_area(letters, region, page.rotation, sc, turns=(0,), least=8.0))
-                      if w['size'] >= 12 and len(re.sub(r'[^A-Z0-9]', '', w['n'])) >= 6 and w['score'] >= 0.5]
+            cands += [w for w in ocr.merge_same_line(ocr._read_area(letters, region, page.rotation, sc / zoom, turns=(0,), least=8.0 * zoom), zoom)
+                      if w['size'] >= 12 * zoom and len(re.sub(r'[^A-Z0-9]', '', w['n'])) >= 6 and w['score'] >= 0.5]
         for w in sorted(cands, key=title_quality, reverse=True):
             if not any(ocr._overlap(w['bb'], t['bb']) > 0.4 for t in titles):
                 titles.append(w)
@@ -878,6 +919,11 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             return True
         plain = {id(p) for p in elec if id(p) not in paired and _plain(p)}
         role = lambda p: 'wall' if id(p) in paired else 'misc' if id(p) in plain else pen_role(p)
+        # (no layers in the file to tell them by, below: the short bits that carry on from the building's lines are it too)
+        if paired and not tiny and not any((p.get('layer') or '').split('|')[-1].strip().upper().startswith('E-') for p in pl):
+            joined = joined_on([p for p in pl if id(p) in paired or id(p) in plain or pen_role(p) in ('wall', 'opening', 'casework')],
+                               [p for p in elec if id(p) not in paired and id(p) not in plain])
+            plain |= joined
     # CAD layers, where the file has them: the electrical pen on a building or dimension layer (a door swing,
     # a centerline) is the drawing, never a wire
     _lay = lambda p: (p.get('layer') or '').split('|')[-1].strip().upper()
@@ -1119,7 +1165,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             w['room_lines'] = [q['room'] if q is w else q['n'] for q in stack]
             w['room_c'] = ((min(q['bb'][0] for q in stack) + max(q['bb'][2] for q in stack)) / 2,
                            (stack[0]['bb'][1] + stack[-1]['bb'][3]) / 2)
-    notes = ocr.stack_lines(notes)
+    notes = ocr.stack_lines(notes, zoom)
     # a note the box cuts through (its letters run on past the box's edge: the room size and floor of the room
     # next door, a cut-off CO/SD) belongs to what's outside the box: it goes
     def _crosses(r):
@@ -1231,7 +1277,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         def _d(E, h): return float(np.hypot(E[:, 0] - h['x'], E[:, 1] - h['y']).min()) if len(E) else 1e9
         for i, h in enumerate(hits):
             # the left-off wire starts right at it, and nothing kept starts as close
-            if h['cls'] in ('switch', 'dimmer') and i not in hidden and _d(dro, h) <= 8.0 and _d(dro, h) + 1.0 < _d(kep, h):
+            if h['cls'] in ('switch', 'dimmer') and i not in hidden and _d(dro, h) <= 8.0 * zoom and _d(dro, h) + 1.0 < _d(kep, h):
                 hidden.add(i)
 
     # 5. which paths stay
@@ -1378,7 +1424,7 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
                 cx, cy, r_ = (l0 + l1) / 2, (t0 + t1) / 2, (l1 - l0) / 2
                 inside = [i for i, h in enumerate(hits) if i not in hidden and max(abs(h['x'] - cx), abs(h['y'] - cy)) <= r_]
                 if any(hits[i]['cls'] != 'outlet' or hits[i]['score'] >= 0.75 for i in inside): continue
-                m = {c: detect.score_at(img, region, examples, c, cx, cy, search=2.5, scan=True) for c in ('floor_outlet', 'ceiling_outlet')}
+                m = {c: detect.score_at(img, region, examples, c, cx, cy, search=2.5, scan=True, turned=True) for c in ('floor_outlet', 'ceiling_outlet')}
                 m = {c: v for c, v in m.items() if v}
                 if not m: continue
                 c = max(m, key=lambda c: m[c][0] + (0.05 if c == 'floor_outlet' else 0))
@@ -1464,18 +1510,20 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         # the architect's marks around the lettering dropped (and around single letters and digits the reader
         # passes over: grid bubbles, keynote triangles): bubbles, flags, tags, clouds, with their leaders and grid lines
         from .marks import frames_and_leaders
-        lone = [p for p in gl if id(p) not in glyph_ids and len(p['items']) >= 6 and max(p['rect'].width, p['rect'].height) <= 20]
-        arch, framed, fboxes = frames_and_leaders(pl, role, drawn_gone + [tuple(p['rect']) for p in lone],
+        lone = [p for p in gl if id(p) not in glyph_ids and len(p['items']) >= 6 and max(p['rect'].width, p['rect'].height) <= 20 * zoom]
+        mpl, mrole = true_size(pl, role, zoom); small = lambda bs: [tuple(v / zoom for v in b) for b in bs]
+        arch, framed, fboxes = frames_and_leaders(mpl, mrole, small(drawn_gone + [tuple(p['rect']) for p in lone]),
                                           keep={k for k in range(len(pl)) if in_hit[k]}, wire_runs=bool(tiny))
+        fboxes = [tuple(v * zoom for v in b) for b in fboxes]
         glyph_ids |= {id(lone[n - len(drawn_gone)]) for n in framed if n >= len(drawn_gone)}     # the bubble's letter goes with it
         for p in lone:                    # and the number over a sheet reference in its bubble
             c = ((p['rect'].x0 + p['rect'].x1) / 2, (p['rect'].y0 + p['rect'].y1) / 2)
             if any(b[0] <= c[0] <= b[2] and b[1] <= c[1] <= b[3] for b in fboxes): glyph_ids.add(id(p))
         from .marks import clouds, dimension_lines
-        arch |= clouds(pl, role, keep={k for k in range(len(pl)) if in_hit[k]})
-        if dims: arch |= dimension_lines(pl, role, dims, keep={k for k in range(len(pl)) if in_hit[k]})
+        arch |= clouds(mpl, mrole, keep={k for k in range(len(pl)) if in_hit[k]})
+        if dims: arch |= dimension_lines(mpl, mrole, small(dims), keep={k for k in range(len(pl)) if in_hit[k]})
         from .marks import section_bars
-        arch |= section_bars(pl, role, keep={k for k in range(len(pl)) if in_hit[k]})
+        arch |= section_bars(mpl, mrole, keep={k for k in range(len(pl)) if in_hit[k]})
         # a 'symbol' that is only the architect's marks (the end of a grid line, where a grid line crosses a leader,
         # a bubble) isn't one: left off, and its lines go with the marks
         if hits:
@@ -1486,8 +1534,8 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
                 cx, cy = (r[0] + r[2]) / 2, (r[1] + r[3]) / 2
                 return any((b[0] <= cx <= b[2] and b[1] <= cy <= b[3]) or (r[0] <= hits[i]['x'] <= r[2] and r[1] <= hits[i]['y'] <= r[3])
                            for i, b in enumerate(hit_boxes) if i not in hidden)
-            free, _, _ = frames_and_leaders(pl, role, [r for r in drawn_gone + [tuple(p['rect']) for p in lone] if not in_symbol(r)], wire_runs=bool(tiny))
-            free |= clouds(pl, role)
+            free, _, _ = frames_and_leaders(mpl, mrole, small([r for r in drawn_gone + [tuple(p['rect']) for p in lone] if not in_symbol(r)]), wire_runs=bool(tiny))
+            free |= clouds(mpl, mrole)
             for i, b in enumerate(hit_boxes):
                 if i in hidden or hits[i].get('bar'): continue      # (a vanity bar is a white fill: no lines of its own)
                 ink = [k for k, p in enumerate(pl) if b[0] <= p['rect'].x0 and p['rect'].x1 <= b[2] and b[1] <= p['rect'].y0
@@ -1708,8 +1756,8 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             it = p['items']
             if len(it) != 1 or it[0][0] != 'l' or role(p) not in ('electrical', 'misc', 'wall'): continue
             a, b = it[0][1], it[0][2]
-            if role(p) == 'wall' and max(out_by(a), out_by(b)) <= 8: continue   # (a wall's face: only one far out past them)
-            if math.hypot(b.x - a.x, b.y - a.y) >= 3: straight[k] = (a, b)
+            if role(p) == 'wall' and max(out_by(a), out_by(b)) <= 8 * zoom: continue   # (a wall's face: only one far out past them)
+            if math.hypot(b.x - a.x, b.y - a.y) >= 3 * zoom: straight[k] = (a, b)
         # grid lines: long dashes in a row (with short ones between), the row running out past the walls
         # (a slab's thinner edge along one isn't its dash)
         pw = lambda k: round(pl[k].get('width') or 0, 2)
@@ -1718,18 +1766,18 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
             if abs(a.y - b.y) < 0.2: rows.setdefault(('h', round(a.y * 2), pw(k)), []).append((min(a.x, b.x), max(a.x, b.x), k))
             elif abs(a.x - b.x) < 0.2: rows.setdefault(('v', round(a.x * 2), pw(k)), []).append((min(a.y, b.y), max(a.y, b.y), k))
         for segs in rows.values():
-            longs = sorted(g for g in segs if g[1] - g[0] >= 10)
+            longs = sorted(g for g in segs if g[1] - g[0] >= 10 * zoom)
             if len(longs) < 2: continue
             grp = [longs[0]]; spans = []
             for sg in longs[1:] + [None]:
-                if sg is not None and sg[0] - grp[-1][1] < 30: grp.append(sg); continue
-                if len(grp) >= 2 and grp[-1][1] - grp[0][0] >= 40 and any(y[0] - x[1] >= 1.0 for x, y in zip(grp, grp[1:])) \
-                        and any(out_by(q) > 2 for g in grp for q in straight[g[2]]):
+                if sg is not None and sg[0] - grp[-1][1] < 30 * zoom: grp.append(sg); continue
+                if len(grp) >= 2 and grp[-1][1] - grp[0][0] >= 40 * zoom and any(y[0] - x[1] >= zoom for x, y in zip(grp, grp[1:])) \
+                        and any(out_by(q) > 2 * zoom for g in grp for q in straight[g[2]]):
                     spans.append((grp[0][0], max(g[1] for g in grp)))
                 if sg is not None: grp = [sg]
             if spans:      # the same grid line across the building: its long dashes, and the short ones between them
                 lo, hi = min(x for x, _ in spans), max(y for _, y in spans)
-                grid.update(g[2] for g in segs if g[1] - g[0] >= 15 or (g[0] >= lo - 30 and g[1] <= hi + 30))
+                grid.update(g[2] for g in segs if g[1] - g[0] >= 15 * zoom or (g[0] >= lo - 30 * zoom and g[1] <= hi + 30 * zoom))
         outside |= grid
         # leaders: a straight stroke out past the walls, not to a symbol and not turning into another line
         # (its bubble or note is gone), and the short stroke it bends from
@@ -1752,19 +1800,19 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         for k, (a, b) in straight.items():
             if k in outside or k in dash_keep: continue
             for o, i in ((a, b), (b, a)):
-                if out_by(o) > 3 and (out_by(i) > -45 or out_by(o) > 8) and near_hit((o.x, o.y), 6) < 0 and no_corner(o, k) \
+                if out_by(o) > 3 * zoom and (out_by(i) > -45 * zoom or out_by(o) > 8 * zoom) and near_hit((o.x, o.y), 6) < 0 and no_corner(o, k) \
                         and not (carries_on(o, k) and carries_on(i, k) and math.hypot(o.x - i.x, o.y - i.y) < 12):
                     outside.add(k)
                     for j, (c, d) in straight.items():
                         if j in outside or j == k or j in dash_keep: continue
                         for e, f in ((c, d), (d, c)):
-                            if math.hypot(e.x - i.x, e.y - i.y) < 1.0 and math.hypot(f.x - e.x, f.y - e.y) < 45:
+                            if math.hypot(e.x - i.x, e.y - i.y) < 1.0 and math.hypot(f.x - e.x, f.y - e.y) < 45 * zoom:
                                 outside.add(j); break
                     break
         # a title's or a bubble's circle, out on its own past the building
         for k, p in enumerate(pl):
             r = p['rect']
-            if max(r.width, r.height) <= 50 and any(i[0] == 'c' for i in p['items']) \
+            if max(r.width, r.height) <= 50 * zoom and any(i[0] == 'c' for i in p['items']) \
                     and max(bx0 - r.x1, r.x0 - bx1, by0 - r.y1, r.y0 - by1) > 5:
                 outside.add(k)
     # an outline out past the walls (a slab, a deck): long straight lines that turn a corner into another line at
@@ -2760,5 +2808,4 @@ def clean_pdf(page, region, profile: Profile, exclude=(), progress=lambda msg: N
         if len(res.lines) < n0: removed['arrowheads'] = n0 - len(res.lines)
     res.stats = dict(removed=removed, words=len(words), symbols=len(hits), blank=bool(blank))
     if blank_found: res.stats['blank_found'] = blank_found
-    if sym_f != 1.0: res.stats['symbol_size'] = round(sym_f, 3)
     return res

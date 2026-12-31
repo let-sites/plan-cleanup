@@ -24,8 +24,42 @@ def near_pen(roles):
                 c = tuple(int(m.group(2)[i:i + 2], 16) for i in (0, 2, 4))
                 for c2, r in parsed.get(m.group(1), []):
                     if max(abs(a - b) for a, b in zip(c, c2)) <= 3: cache[k] = r; break
+                if cache[k] is None and m.group(1) != 'fill':       # a weight a little off a taught one (1.20 for 1.14): that pen
+                    w = float(m.group(1))
+                    near = [(abs(float(q) - w), r) for q, l in parsed.items() if q != 'fill' and abs(float(q) - w) <= 0.08 * w
+                            for c2, r in l if max(abs(a - b) for a, b in zip(c, c2)) <= 3]
+                    if near: cache[k] = min(near, key=lambda q: q[0])[1]
         return cache[k] if cache[k] is not None else default
     return role
+
+
+def pen_weight(roles, paths):
+    """How heavy this sheet's lines are drawn next to the builder's usual ones (1.6: the same pens, all plotted that
+    much thicker): the one factor that turns the sheet's line weights into the taught ones. 1.0: the usual, or can't tell."""
+    from .vec import pen_key
+    known = {k for k in roles if not k.startswith('fill')}
+    n = defaultdict(int)
+    for p in paths:
+        w = p.get('width') or 0
+        if w > 0 and p['type'] == 's': n[round(w, 4), pen_key(p).split()[1]] += 1
+    total = sum(n.values())
+    if total < 50 or not known: return 1.0
+    def share(g):
+        """(the part of the sheet's lines, and how many of its pens, that are the builder's at this factor)"""
+        hit = [(c, w) for w, c in n if any(abs(w / g - t) <= max(0.0051, 0.02 * t) for t, tc in taught if tc == c)]
+        return sum(n[w, c] for c, w in hit) / total, len(hit)
+    taught = [(float(k.split()[0]), k.split()[1]) for k in known]
+    one = share(1.0)
+    # (its pens can land on others of the builder's by chance, a thin one plotted heavy on the next one up: every pen
+    # it's drawn with has to be the builder's, not just most of its lines)
+    many = sum(1 for c in n.values() if c >= 5)
+    if one[0] >= 0.9 and one[1] >= 0.6 * many: return 1.0
+    top = [w for w, c in sorted(n, key=n.get, reverse=True)[:4]]
+    tries = {round(w / t, 3) for w in top for t, _ in taught if t > 0.05 and 0.3 <= w / t <= 3.5}
+    g = max(tries, key=lambda q: (*(round(s, 2) for s in share(q)), -abs(q - 1)), default=1.0)
+    s = share(g)
+    if s[0] >= 0.85 and s[0] >= one[0] + 0.15 and s[1] >= max(3, one[1] + 1): return g
+    return g if s[0] >= 0.97 and s[1] >= max(4, one[1] + 2, 0.8 * many) else 1.0
 
 
 def light_fill(p):

@@ -224,62 +224,6 @@ def cut_template(img, region, cx, cy, half, half_y=None):
     if sx1 > sx0 and sy1 > sy0: out[sy0 - y0:sy1 - y0, sx0 - x0:sx1 - x0] = img[sy0:sy1, sx0:sx1]
     return out
 
-RING_CLS = ('outlet', 'ceiling_light', 'wall_light', 'recessed_can', 'outlet_240')
-
-def ring_radius(ex):
-    """The radius (points) of the ring drawn in a circle example's picture: where the picture is darkest, on average,
-    going round its centre."""
-    t = ex.image(); h, w = t.shape
-    yy, xx = np.mgrid[0:h, 0:w]
-    R = np.hypot(xx - (w - 1) / 2, yy - (h - 1) / 2) / S
-    bins = np.arange(1.5, min(ex.half, 9.0), 0.1)
-    if not len(bins): return 0.0
-    prof = [float(t[(R >= b) & (R < b + 0.1)].mean()) for b in bins]
-    return float(bins[int(np.argmax(prof))] + 0.05)
-
-def sheet_rings(paths):
-    """Radii (points) of the whole circles drawn on the sheet (curves closing on themselves, about square)."""
-    out = []
-    for p in paths:
-        it = p['items']; r = p['rect']
-        if sum(i[0] == 'c' for i in it) < 4 or not _closed(p): continue
-        if 2.0 < min(r.width, r.height) / 2 < 9.0 and abs(r.width - r.height) <= 0.08 * max(r.width, r.height):
-            out.append((r.width + r.height) / 4)
-    return out
-
-def sized_to_sheet(examples, paths, least=4, off=0.15):
-    """A plan whose symbols are drawn smaller (or bigger) than the builder's usual ones, the walls and lettering the
-    same (American Legend's C426: outlets and lights 3.1 points round, not 5): every example's picture is shrunk to
-    the size drawn on this sheet. Told from the rings: most of the sheet's circles one size, and the builder's taught
-    outlets', lights' and cans' rings another. Returns (examples, factor); factor 1.0 = left as they are."""
-    rs = sheet_rings(paths)
-    if len(rs) < least: return examples, 1.0
-    rs = np.round(np.array(rs), 1)
-    vals = np.unique(rs)
-    mode = float(vals[int(np.argmax([((rs >= v - 0.2) & (rs <= v + 0.2)).sum() for v in vals]))])
-    near = rs[(rs >= mode - 0.2) & (rs <= mode + 0.2)]
-    if len(near) < least or len(near) < 0.5 * len(rs): return examples, 1.0
-    taught = [e for e in examples if e.kind == 'circle' and e.cls in RING_CLS and not e.learned] or \
-             [e for e in examples if e.kind == 'circle' and e.cls in RING_CLS]
-    refs = [r for r in (ring_radius(e) for e in taught) if r > 2.0]
-    if not refs: return examples, 1.0
-    f = float(np.median(near)) / float(np.median(refs))
-    if abs(f - 1.0) <= off or not 0.4 <= f <= 2.5: return examples, 1.0
-    import dataclasses
-    from .profile import img_to_b64
-    out = []
-    for ex in examples:
-        try: t = ex.image()
-        except Exception: out.append(ex); continue
-        n, m = max(8, int(round(t.shape[1] * f))), max(8, int(round(t.shape[0] * f)))
-        u = cv2.resize(t, (n, m), interpolation=cv2.INTER_AREA if f < 1 else cv2.INTER_LINEAR)
-        if f < 1:       # the lines are drawn as wide as ever: blurred back to the sheet's width, as dark as before
-            u = cv2.GaussianBlur(u, (0, 0), 1.2 * math.sqrt(1 - f * f))
-            u = u * (float(t.max()) / max(float(u.max()), 1e-6))
-        out.append(dataclasses.replace(ex, template=img_to_b64(np.clip(u, 0, 255)), half=ex.half * f,
-                                       half_y=(ex.half_y or 0.0) * f))
-    return out, f
-
 def similar(a, b):
     """How alike two symbol pictures are (-1..1), whatever their sizes."""
     if a.shape != b.shape: a = cv2.resize(a, (b.shape[1], b.shape[0]), interpolation=cv2.INTER_AREA)
@@ -302,13 +246,13 @@ def distinct(examples, same=0.92):
         if not dup: keep.append((ex, im))
     return [e for e, _ in keep]
 
-def score_at(img, region, examples, cls, x, y, search=0.6, scan=False):
+def score_at(img, region, examples, cls, x, y, search=0.6, scan=False, turned=False):
     """The best match of a type's examples right at a spot (barely moved): (score, x, y, hw, hh) or None."""
     best = None
     for ex in distinct([e for e in examples if e.cls == cls and (scan or e.kind != 'scan')]):
         t0 = ex.image()
         if float(t0.std()) < 1.0: continue
-        for k in turns(ex):
+        for k in ((0, 1, 2, 3) if turned else turns(ex)):       # (turned: on a sheet saved on its side they lie that way too)
             t = np.ascontiguousarray(np.rot90(t0, k))
             hx, hy = t.shape[1] / 2 / S, t.shape[0] / 2 / S
             x0 = int(round((x - hx - search - region[0]) * S)); y0 = int(round((y - hy - search - region[1]) * S))
@@ -344,16 +288,16 @@ def gang_ends(img, region, examples, anc, hits, floor=0.3):
                 add.append(dict(cls=a['cls'], score=m[0], x=m[1], y=m[2], hw=m[3], hh=m[4], scores={a['cls']: round(m[0], 3)}))
     return add
 
-def segment_rings(paths, tiny=frozenset()):
+def segment_rings(paths, tiny=frozenset(), z=1.0):
     """Circles drawn as a ring of short straight strokes end to end (Koelbel's lights and outlets: each side its
-    own path): (x, y, r) of each."""
+    own path): (x, y, r) of each. z: the sizes looked for, times this."""
     from collections import defaultdict
     segs = []
     for p in paths:
         it = p['items']
         if p['type'] != 's' or len(it) != 1 or it[0][0] != 'l' or id(p) in tiny: continue
         a, b = it[0][1], it[0][2]
-        if 0.6 <= math.hypot(b.x - a.x, b.y - a.y) <= 4.5: segs.append(((a.x, a.y), (b.x, b.y)))
+        if 0.6 * z <= math.hypot(b.x - a.x, b.y - a.y) <= 4.5 * z: segs.append(((a.x, a.y), (b.x, b.y)))
     key = lambda q: (round(q[0] * 4), round(q[1] * 4))
     at = defaultdict(list)
     for k, (a, b) in enumerate(segs):
@@ -382,7 +326,7 @@ def segment_rings(paths, tiny=frozenset()):
         if 8 <= len(comp) <= 32 and all(v == 2 for v in deg.values()):    # a closed loop, nothing branching off
             xs = [q[0] for j in comp for q in segs[j]]; ys = [q[1] for j in comp for q in segs[j]]
             w, h = max(xs) - min(xs), max(ys) - min(ys)
-            if 5 <= w <= 16 and abs(w - h) <= 0.12 * w: found = ((max(xs) + min(xs)) / 2, (max(ys) + min(ys)) / 2, w / 2)
+            if 5 * z <= w <= 16 * z and abs(w - h) <= 0.12 * w: found = ((max(xs) + min(xs)) / 2, (max(ys) + min(ys)) / 2, w / 2)
         if not found and 8 <= len(whole) <= 160:
             # a ring with more drawn onto it (a wall pack's bar, hatched, meets it at the bottom): the strokes that
             # are chords of one circle, going all the way round
@@ -720,3 +664,66 @@ def classify(img, region, examples, anc, search=2.0, wall_bias=('wall_light', 'c
                for k in keep): keep.append(h)
     for h in keep: h.pop('turn', None)
     return keep
+
+GAUGE_CLS = ('outlet', 'outlet_240', 'switched_outlet', 'ceiling_light', 'wall_light', 'recessed_can', 'disk_light', 'pendant',
+             'smoke', 'co_smoke', 'ceiling_outlet', 'floor_outlet', 'exhaust_fan', 'switch')
+
+def loops(paths):
+    """Every round thing drawn on the sheet, whatever its size: (x, y, radius)."""
+    out = []
+    for p in paths:
+        r = p['rect']; it = p['items']
+        if not 3 < r.width < 34 or abs(r.width - r.height) > 0.08 * r.width: continue
+        if sum(i[0] == 'c' for i in it) >= 4 or (sum(i[0] == 'l' for i in it) >= 10 and _closed(p)):
+            out.append(((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2, (r.width + r.height) / 4))
+    one = [p for p in paths if p['type'] == 's' and len(p['items']) == 1 and p['items'][0][0] == 'l']
+    for z in (0.55, 1.0, 1.7):
+        for x, y, r, _ in segment_rings(one, z=z):
+            if not any(abs(x - u) < 1 and abs(y - v) < 1 for u, v, _ in out): out.append((x, y, r))
+    return out
+
+def gauge(ls, paths, examples, sizes):
+    """How well the builder's pictures fit the round things on the sheet, if its symbols were drawn at each of these
+    sizes: {size: [best fit at each]}."""
+    T = {}
+    for e in distinct([e for e in examples if e.cls in GAUGE_CLS and not e.learned]):
+        t = e.image()
+        if float(t.std()) < 1: continue
+        for k in range(4):
+            q = np.ascontiguousarray(np.rot90(t, k)); T.setdefault(q.shape, []).append(cv2.resize(q, (q.shape[1] // 2, q.shape[0] // 2), interpolation=cv2.INTER_AREA))
+    out = {}
+    X = np.array([(p['rect'].x0, p['rect'].y0, p['rect'].x1, p['rect'].y1) for p in paths]).reshape(-1, 4)
+    for f in sizes:
+        best = []
+        for x, y, r in ls:
+            top = 0.0
+            m = 24 * f; box = (x - m, y - m, x + m, y + m)
+            near = np.flatnonzero((X[:, 0] < box[2]) & (X[:, 2] > box[0]) & (X[:, 1] < box[3]) & (X[:, 3] > box[1]))
+            im = cv2.GaussianBlur(raster([paths[i] for i in near], box, S / f).astype(np.float32), (0, 0), 1.2)
+            im = cv2.resize(im, (im.shape[1] // 2, im.shape[0] // 2), interpolation=cv2.INTER_AREA); c = im.shape[0] / 2
+            for (h, w), ts in T.items():
+                a, b = h / 4 + 6, w / 4 + 6
+                win = im[max(0, int(c - a)):int(c + a), max(0, int(c - b)):int(c + b)]
+                for t in ts:
+                    if win.shape[0] < t.shape[0] or win.shape[1] < t.shape[1]: continue
+                    v = float(cv2.matchTemplate(win, t, cv2.TM_CCOEFF_NORMED).max())
+                    if 1.0 >= v > top: top = v
+            best.append(top)
+        out[f] = best
+    return out
+
+def symbol_scale(paths, examples, most=40, off=0.08):
+    """How big this sheet's symbols are drawn next to the builder's usual ones (0.7: a third smaller), told by trying
+    the builder's pictures on the sheet's round things at every size: at the right one they fit, at any other hardly
+    one does. 1.0: the usual size, or can't tell."""
+    ls = loops(paths)
+    if len(ls) < 4: return 1.0
+    if len(ls) > most: ls = [ls[i] for i in np.linspace(0, len(ls) - 1, most).astype(int)]
+    fits = lambda b: sum(v > 0.75 for v in b); sure = lambda b: sum(max(0.0, v - 0.6) for v in b)
+    one = gauge(ls, paths, examples, [1.0])[1.0]
+    if fits(one) >= 0.4 * len(ls): return 1.0
+    G = gauge(ls, paths, examples, [round(1.065 ** k, 3) for k in range(-10, 8) if k])
+    f = max(G, key=lambda q: sure(G[q]))
+    for step in (0.032, 0.016): G.update(gauge(ls, paths, examples, [f * (1 - step), f * (1 + step)])); f = max(G, key=lambda q: sure(G[q]))
+    if abs(f - 1) <= off or fits(G[f]) < max(4, 0.1 * len(ls)) or sure(G[f]) < 1.35 * sure(one): return 1.0
+    return float(f)

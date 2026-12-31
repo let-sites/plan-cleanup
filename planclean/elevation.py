@@ -16,7 +16,8 @@ from .result import Result, Text
 
 TITLE_VOCAB = ['FRONT', 'REAR', 'LEFT', 'RIGHT', 'SIDE', 'AND', 'DROP', 'GREATER', 'THAN', 'ELEVATION', 'OPTIONAL', 'CAR', 'GARAGE', 'CRAWL', 'SPACE',
                'BASEMENT', 'WALKOUT', 'GARDEN', 'LEVEL', 'PORCH', 'COVERED', 'PATIO', 'DECK', 'EXTENDED', 'TANDEM', 'FULL',
-               'PARTIAL', 'FINISHED', 'UNFINISHED', 'INTERIOR', 'KITCHEN', 'BATH', 'MASTER', 'PRIMARY', 'FIREPLACE', 'STAIR']
+               'PARTIAL', 'FINISHED', 'UNFINISHED', 'INTERIOR', 'KITCHEN', 'BATH', 'MASTER', 'PRIMARY', 'FIREPLACE', 'STAIR',
+               'ENHANCED', 'OUTDOOR', 'LIVING']
 KEEP_WORDS = re.compile(r'ELEVATION|^SCALE')
 
 
@@ -235,6 +236,14 @@ def clean_elevation(page, region, inches_per_pt, progress=lambda m: None) -> Res
     progress('Reading the title')
     text_lines, scale_ln = _typed_title_lines(typed, M, Ybot) if typed else ([], [])
     if not text_lines: text_lines, scale_ln = _title_lines(page, pl, M, dregion, Ybot)
+    if not text_lines:
+        # a title beside the low end of the building (under a walkout's slope, C426-C) rather than under all of it:
+        # below the walls above it is enough. And the box drawn through it ('ENHANCED LEFT ELE|VATION'): its whole
+        # line is read off the sheet, as long as the title starts in the box
+        w = dregion[2] - dregion[0]
+        text_lines, scale_ln = _title_lines(page, pl, M, dregion, Ybot, walls=wr)
+        if not text_lines:
+            text_lines, scale_ln = _title_lines(page, drawings, M, (dregion[0] - 0.5 * w, dregion[1], dregion[2] + 0.5 * w, dregion[3]), Ybot, within=dregion, walls=wr)
     text_boxes = [_grow(b, 1.5) for ln in text_lines for _, b, _ in ln]
     for ln in text_lines:            # the whole line, a little past its ends (a dash the reader skipped: 'ELEVATION -')
         bs = [b for _, b, _ in ln]; h = max(b[3] - b[1] for b in bs)
@@ -760,9 +769,11 @@ def _typed_title_lines(typed, M, Ybot):
     scale_lines = [[min(scale, key=lambda z: abs(z[1][1] - head[1][3]))]] if scale else []
     return lines + scale_lines, scale_lines
 
-def _title_lines(page, pl, M, dregion, Ybot):
+def _title_lines(page, pl, M, dregion, Ybot, within=None, walls=None):
     """The title's lines and the scale line under the building, each [(text, display box, word)], read from
-    a picture of just that band (big lettering reads best on its own, at a small size)."""
+    a picture of just that band (big lettering reads best on its own, at a small size). within: the box the title
+    must start in, when the band reaches past it. walls (display boxes of the outline): the title need only be
+    below those over it, not below the whole building."""
     band = pymupdf.Rect(dregion[0], max(Ybot - 120, dregion[1]), dregion[2], dregion[3]) * page.derotation_matrix   # some of the house too: a thin strip reads badly
     band.normalize(); b = (band.x0, band.y0, band.x1, band.y1)
     ps = [p for p in pl if in_region(p, b)]
@@ -775,7 +786,12 @@ def _title_lines(page, pl, M, dregion, Ybot):
         def box(w):
             r = pymupdf.Rect(w['bb']) * M; r.normalize(); return (r.x0, r.y0, r.x1, r.y1)
         items = [(w['n'].upper().strip(), box(w), w) for w in ws]
-        heads = [it for it in items if re.search(r'ELEV|EVATION|LEVAT|EL[EA]?[VY]?AT[I1L]ON', it[0]) and it[1][1] >= Ybot - 4]
+        def below(r):
+            if walls is None: return r[1] >= Ybot - 4
+            over = [q[3] for q in walls if q[0] < r[2] and q[2] > r[0] and q[1] < r[1]]
+            return r[1] >= (max(over) if over else Ybot) - 4
+        heads = [it for it in items if re.search(r'ELEV|EVATION|LEVAT|EL[EA]?[VY]?AT[I1L]ON', it[0]) and below(it[1])]
+        if within: heads = [it for it in heads if within[0] <= it[1][0] < within[2] and it[1][3] <= within[3] + 2]
         if not heads: continue
         head = max(heads, key=lambda it: it[2]['score'])
         h = head[1][3] - head[1][1]
@@ -788,7 +804,14 @@ def _title_lines(page, pl, M, dregion, Ybot):
             if any(it in ln for ln in lines) or re.search(r'SCALE|SCALF|5CALE', it[0]): continue
             gy = it[1][1] - lines[-1][0][1][3]
             if 0 <= gy < 1.0 * h and 0.7 < (it[1][3] - it[1][1]) / max(h, 1e-6) < 1.4 and it[1][0] < head[1][2] + 2 * h and it[1][2] > head[1][0] - 2 * h:
-                lines.append(sorted([v for v in items if same_line(v, it)], key=lambda z: z[1][0]))
+                # (a title beside the building: the labels out along the same line, FLOORLINE @ BASEMENT, aren't its)
+                ln = sorted([v for v in items if same_line(v, it)], key=lambda z: z[1][0])
+                if walls is not None:       # only the words running on from it, a space or two apart
+                    k = ln.index(it); a = b = k
+                    while a > 0 and ln[a][1][0] - ln[a - 1][1][2] < 2 * h: a -= 1
+                    while b < len(ln) - 1 and ln[b + 1][1][0] - ln[b][1][2] < 2 * h: b += 1
+                    ln = ln[a:b + 1]
+                lines.append(ln)
             if len(lines) == 3: break
         scale = [it for it in items if re.search(r'SCALE|SCALF|5CALE', it[0]) and it[1][1] >= head[1][1]]
         scale_lines = [sorted([v for v in items if same_line(v, scale[0])], key=lambda z: z[1][0])] if scale else []
